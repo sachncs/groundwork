@@ -69,12 +69,30 @@ An oracle is where a gold answer comes from.
 |---|---|---|
 | `construction` | The data was generated, so the truth is known. A seeded synthetic finance universe (`questions/universes/finance.yaml`) expands into groups of filers with checked facts and planted traps: restatements, losses, missing periods, restricted entities, look-alike names, mixed units. | Implemented for every finance family. |
 | `authority` | A value a regulator published, such as an XBRL filing, or a question people verified. | People's questions read by `questions.load` (the gold pool) carry it. The XBRL source reads filed facts, but no family produces authority gold yet. |
-| `dual` | Two independently written queries, from different models, that agree. | Placeholder only. The `retail` family gets questions with no gold value and `gates: false`; the solvers are not implemented. |
+| `dual` | Two independently written queries, from different models, that agree. | The solvers are not implemented: the `retail` family gets questions with no gold value and `gates: false`. Its audits are computed (see [Audits](#audits)), so dual gold from solvers can gate once they exist. |
 | `metamorphic` | A relation between answers that must hold, such as four quarters summing to the year. | The relation checks are implemented (`union`, `difference`, `parts`, `quarters`, `trailing`, `identity`, `top`). Each construction case carries the related quantities they read. |
 
 ### Why no model decides gold
 
-A model that writes the gold can share the blind spots of the model being tested. If both are wrong the same way, the test passes. So gold comes only from construction, from a published authority, or from agreement checked by relations and audits. The families file states the gating rule: construction and authority may gate; dual may gate only when its metamorphic relations hold and its audit sample passes; agreement between language models alone never gates. In code, the report applies this rule (`Report.counts`): construction and authority gold count; dual gold counts only when its family has metamorphic relations and the report's `audits` record both that they hold and that the audit sample passed; anything else, and every question marked `gates: false`, never counts. Every question outside the finance universe is still created with `gates: false`. Nothing in `evaluate` records audits yet, so the evidence it writes carries none and dual gold never gates; `evidence.json` keeps whatever audits a report holds.
+A model that writes the gold can share the blind spots of the model being tested. If both are wrong the same way, the test passes. So gold comes only from construction, from a published authority, or from agreement checked by relations and audits. The families file states the gating rule: construction and authority may gate; dual may gate only when its metamorphic relations hold and its audit sample passes; agreement between language models alone never gates. In code, the report applies this rule (`Report.counts`): construction and authority gold count; dual gold counts only when its family has metamorphic relations and the report's `audits` record both that they hold and that the audit sample passed; anything else, and every question marked `gates: false`, never counts. Every question outside the finance universe is still created with `gates: false`. `evaluate` computes the audits (below), and `evidence.json` keeps them for the gate.
+
+### Audits
+
+For each family whose questions use the `dual` oracle, `evaluate` builds the report's audit from two checks:
+
+| Check | Holds when |
+|---|---|
+| `relations` | The family has metamorphic relations (`families/metamorphic.py`), and every one of its dual questions carries gold quantities (`Gold.terms`) that let at least one relation be evaluated and break none. |
+| `passed` | The file `evaluation.audits` names records a person's audit of the family with `passed: true`. |
+
+The audits file holds one key, `families`, listing one entry per family. Every key is required and no other is allowed; the date is a YAML date and the sample a positive count. A missing file, an unknown or missing key, a repeated family or a value of the wrong type fails `evaluate`.
+
+```yaml
+families:
+  - {name: retail, auditor: ana@example.com, date: 2026-11-30, sample: 25, passed: true}
+```
+
+A family with no entry has not passed. Only a family whose relations hold and whose audit passed lets its dual questions count toward the gate. The `retail` placeholder's gold carries no quantities, so its relations never hold.
 
 ## The judges
 
@@ -131,7 +149,13 @@ Each mutation returns a new list and leaves its input untouched.
 
 `sensitivity.measure(harness, questions, concepts, mutations, publish)` runs the self-test, and `evaluate` calls it when `evaluation.mutations` is true. The mutations it applies are the plan's `mutations`, then each pack's `by` mutations, each once; a name the code does not provide is `Invalid`, and turning the self-test on with no mutation named is `Invalid` too. It publishes the original concepts through `publish` and asks every holdout question once of the product arm. Then, for each mutation, it publishes the mutated concepts, asks again the holdout questions that touch a changed concept (one the gold names, or one the original answer consulted), and publishes the original again, even when asking fails. A mutation is caught when the product gets at least one fewer of those questions right, or when an access case that passed now fails. A mutation that cannot apply to the bundle is described but not counted. The result is `Sensitivity(caught, total, detail)` with its `ratio`; `evaluate` prints it and keeps it in `evidence.json`, and evidence that carries one blocks the gate when the ratio is below `deploy.gate.sensitivity` (0.8).
 
-`evaluate` publishes by writing the concepts into the configured bundle folder (and regenerating its indexes), then writing the originals back. The self-test therefore measures something only when the full arm's server reads that folder as it answers, as a local `groundwork serve` over the same folder does for concept reads. A server whose search index was built at start-up, or a deployed one serving its image's copy, does not see the defects, and the self-test reports them missed. This has not been verified against a deployed server.
+`evaluate` never runs the self-test against a deployed server, which cannot see a mutation. It serves the mutations itself (`groundwork/cli/selftest.py`):
+
+1. The bundle folder is copied to a temporary folder, and search, access and tools are built over the copy with the configured sources and credentials.
+2. For each principal the questions run as, the MCP app (`server.build` and `server.web`) is served on 127.0.0.1, on a free port, in a background thread. Each names its caller with the development authenticator, enabled here and nowhere else; only this process can reach the port. The development authenticator names one caller, so each principal gets its own server and access cases still run as the identity they name.
+3. The product arm's agent (`models.agent`, or the one a test supplies) is pointed at those servers, in a harness that reuses the evaluation's judges, runner and principals. `evaluation.endpoints` is never called.
+4. Publishing writes the concepts into the copy, removes the concept files they leave out, and rebuilds the search, access and tools the request handlers read, so the next call sees the change.
+5. The originals are published back after each mutation, every server is stopped and the copy is removed at the end. The configured bundle is never written.
 
 A pack's `evaluation/mutations.yaml` describes domain defects in words. An entry whose `by` key names a mutation above is run by it; one without `by` is documentation. `suites.select(pack, available)` picks a pack's judges, adversaries and mutations this way, and raises `Invalid` for any judge name, or `by` name, the code does not provide. `evaluate` calls it for every pack in `packs:`: the packs' judges, plus every judge a question names and grounding, are the judges the harness gets; the packs' adversaries join the plan's in the adversarial pool; and the packs' mutations join the plan's in the self-test.
 

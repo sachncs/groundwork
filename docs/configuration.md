@@ -110,6 +110,9 @@ A collection named after a pack's document kind, or its plural (`statements` for
 | `xbrl` | *word* | none | The name of an `xbrl` source in `sources`. When set, each figure is compared with the entity's filed fact (check V7). Checked at load: it must name a source of kind `xbrl`. |
 | `basis` | `standalone` or `consolidated` | `standalone` | The basis every document of the collection reports on. |
 | `currency` | text | `""` | The ISO currency code the documents report in, such as `INR`. Required by `extract`. |
+| `readers` | map of *word* to list of text | `{}` | Who holds each role a pack's row access policies grant, by role. Each entry is `group:<email>` or `user:<email>`; anything else fails at load. A pack names only the role, never the principals. A policy whose role has no reader here stops `extract`, since its rows would be granted to no one. |
+
+Before reading a collection, `extract` creates the `ledger` tables and view if they are missing, adds the `published` column to an existing `ledger.entities`, and applies every loaded pack's row access policies (see [packs](packs.md#sensitivity)).
 
 Every collection's facts are also audited by the pack's `checks.sql` after they load; see [packs](packs.md#the-checks).
 
@@ -196,8 +199,9 @@ A concept's lease is seven days and the fact lane always applies; neither is con
 | `endpoints` | map of *word* to text | `{}` | The MCP endpoint each arm's agent calls. `full` defaults to `server.url` + `/mcp`; `stripped` must be set. |
 | `managed` | text | none | The managed arm's data agent: `projects/…/locations/…/dataAgents/…`. Required by the `managed` arm. |
 | `identities` | map of *word* to identity | `{}` | Test identities, by the name questions use. `default` serves questions that name none. |
-| `mutations` | true/false | `false` | `true` runs the mutation self-test after the trials, so the evidence carries the harness's sensitivity and the gate weighs it. The plan or a pack must name at least one mutation. |
+| `mutations` | true/false | `false` | `true` runs the mutation self-test after the trials, so the evidence carries the harness's sensitivity and the gate weighs it. The plan or a pack must name at least one mutation. The self-test serves a temporary copy of the bundle on 127.0.0.1 itself and never calls `endpoints`. |
 | `archive` | text | none | A `gs://` prefix. When set, each run's `report.md`, `report.json` and `evidence.json` are copied to `<archive>/<run folder>/`. |
+| `audits` | text | none | The YAML file of the audits people recorded for families whose gold is dual (see [evaluation](evaluation.md#audits)). Without it, no dual gold gates. A missing or malformed file fails `evaluate`. |
 
 An identity:
 
@@ -224,7 +228,7 @@ Which questions are holdout is decided by the families file and each gold questi
 | `cache` | duration | `300s` | How long a visibility decision is reused. |
 | `groups` | map of group email to service account | `{}` | Required and non-empty when `mode` is `group`. Each key must be a group's email, as IAP's directory names groups. |
 
-Visibility is always decided by the sources, as the caller. Column sensitivity comes from BigQuery policy tags and from the loaded packs' `sensitivity.yaml`.
+Visibility is always decided by the sources, as the caller. Column sensitivity comes from BigQuery policy tags and from the loaded packs' `sensitivity.yaml`, and so does whether an asset is restricted.
 
 ## `deploy`
 
@@ -313,6 +317,9 @@ documents:
     xbrl: filings
     basis: consolidated
     currency: USD
+    readers:
+      analysts: ["group:analysts@acme.example"]
+      auditors: ["user:controller@acme.example"]
 
 server:
   transport: streamable-http
@@ -349,6 +356,7 @@ evaluation:
     restricted: {name: outsider@acme.example}
   mutations: true
   archive: gs://acme-runs/groundwork
+  audits: questions/audits.yaml
 
 access:
   mode: group

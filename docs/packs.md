@@ -11,7 +11,7 @@ What the commands do with a pack today:
 | `documents/<kind>/` | `extract`: the locator, normalizer and checks read the kind's rules, and `checks.sql` audits the loaded facts. |
 | `glossary/`, `metrics/` | `build` publishes them into the bundle as written, each metric with its `.sql` and `.attest.sql`; a copy a person has verified is kept and the difference proposed. The server's `metric` tool runs a metric from the bundle. |
 | `evaluation/` | `evaluate`, through `suites.select`: judges, adversaries and mutations. |
-| `sensitivity.yaml` | `build`: its `columns` mark matching columns sensitive. `patterns` and `restricted` are validated only. |
+| `sensitivity.yaml` | `build`: `columns` mark matching columns sensitive and `restricted` marks matching assets restricted. Every command that sends text to a model: `patterns` redact it first, and `build` redacts the concepts it writes. `extract`: `policies` become BigQuery row access policies on the ledger. |
 
 ## The layout
 
@@ -43,7 +43,7 @@ The loader checks the whole layout before anything uses the pack. A missing requ
 | `metrics/<m>.sql` | The computation. | Present. |
 | `metrics/<m>.attest.sql` | The attester: proves a result may be trusted. Returns one row; the result is attested only when every value is true. | Present; uses only declared parameters. |
 | `evaluation/*.yaml` | Which judge scores which question tags; domain attack probes; domain defects. | Exactly the three files; each holds one list under its own key, every entry with a one-word `name`. |
-| `sensitivity.yaml` | Column names and text patterns that must never enter the bundle or a prompt; restricted rows. | A mapping. |
+| `sensitivity.yaml` | Column names and text patterns that must never enter the bundle or a prompt; restricted assets; row access policies. | Keys are `columns`, `patterns`, `restricted` and `policies`, each optional. `columns` is a list of non-empty text. Each `patterns` entry has exactly `name` (one word) and `regex`, which must compile and must not match empty text. Each `restricted` entry has exactly `asset` and `reason`, both non-empty text. Each `policies` entry has exactly `name` and `readers` (one word each), `table` (`dataset.table`, one word each) and `filter` (one condition, no `;`); policy names are unique. |
 
 ## Worked example: the finance pack
 
@@ -116,11 +116,36 @@ identities:
 
 V7 runs when the collection's `documents.<name>.xbrl` names an `xbrl` source: the entity's filed facts are fetched once per document and each value compared with the filing's.
 
-### Evaluation and sensitivity
+### Evaluation
 
 `evaluation/judges.yaml` maps question tags to judges, `adversaries.yaml` describes domain probes (a fifth quarter, a look-alike entity, a missing basis), and `mutations.yaml` describes domain defects (lakhs for crores, swapped bases). The loader validates them. The harness's judges, adversaries and mutations are code. Every judge name in `judges.yaml` is a judge the code provides. An adversary or mutation entry with a `by` key is run by the code adversary or mutation it names; one without `by` describes the domain's intent for people. `suites.select` checks these names and raises `Invalid` for unknown ones. `evaluate` calls it for every loaded pack: the judges it picks are given to the harness, the `by` adversaries join the adversarial pool, and the `by` mutations join the self-test.
 
-`sensitivity.yaml` lists columns such as `pan`, `account` and `aadhaar`, and regular expressions for identifiers that must never be sent anywhere. `build` applies the `columns`: a column whose name matches one, as a whole, as its last dotted part, or as one of its words, is treated as sensitive in drafts and join proofs even when BigQuery did not tag it. The `patterns` and `restricted` entries are validated but no command applies them yet.
+### Sensitivity
+
+`sensitivity.yaml` says what must never enter the bundle or a prompt. Every key is optional.
+
+```yaml
+columns: [pan, account, ifsc, aadhaar, salary]
+patterns:
+  - {name: pan, regex: "[A-Z]{5}[0-9]{4}[A-Z]"}
+restricted:
+  - {asset: "*.ledger.facts", reason: rows of entities whose statements are unpublished}
+policies:
+  - name: published
+    table: ledger.facts
+    filter: "entity IN (SELECT entity FROM `ledger.entities` WHERE published)"
+    readers: analysts
+  - {name: unpublished, table: ledger.facts, filter: "TRUE", readers: auditors}
+```
+
+| Key | Applied by | Effect |
+|---|---|---|
+| `columns` | `build` | A column whose name matches one, as a whole, as its last dotted part, or as one of its words, is treated as sensitive in drafts and join proofs even when BigQuery did not tag it. |
+| `patterns` | every writer the commands build, and `build`'s output | Each match is replaced with `[redacted:<name>]` before the text reaches a model: drafting prompts, query-history shapes and the pages the `gemini` extractor sends. The command line wraps every writer it builds in `redaction.Writer`, the one choke point. `build` also redacts the title, description, body and tags of every concept it drafts before writing it, so the bundle never holds a match either. |
+| `restricted` | `build` | An asset whose name matches the glob (case ignored) is treated as restricted, exactly like a table with a row access policy: it is described by its structure only, its profile reports no row count, no value is read from it and join proofs never sample it. The binding's fingerprint stays the source's own. |
+| `policies` | `extract` | Each becomes `CREATE OR REPLACE ROW ACCESS POLICY <name> ON <table> GRANT TO (<readers>) FILTER USING (<filter>)`, run by the ledger's `create` before the collection is read. `readers` in the pack is a role; `documents.<name>.readers.<role>` in `groundwork.yaml` lists the `group:` and `user:` principals who hold it, so a pack never names people. A role with no reader stops `extract`. |
+
+Once a table has any row access policy, BigQuery shows each principal only the rows some policy grants them, and nothing to a principal no policy names. The finance pack therefore grants analysts the facts of entities whose `ledger.entities.published` is true, and auditors every row. The ledger's `create` adds the `published BOOL` column to `ledger.entities`; who fills it is up to you.
 
 ## The proof: the retail pack
 
@@ -150,7 +175,7 @@ Two parts of the code are still shaped by finance, and you should know them:
 2. Write a glossary concept for every term people confuse. Say what the term is *not*.
 3. For each metric, write the concept, the computation and an attester that fails loudly when the inputs cannot be trusted. Declare every parameter; the loader rejects a mismatch.
 4. If you read documents, add a folder per kind with the four files. Put every unit, sign rule, period cue, line mapping and identity in `normalize.yaml`.
-5. Fill `evaluation/` and `sensitivity.yaml`.
+5. Fill `evaluation/` and `sensitivity.yaml`. Give each policy role readers in `documents.<name>.readers`.
 6. Add the pack to `packs:` in `groundwork.yaml` and run `uv run python -m tools.lint.names` to check the names.
 7. Run `groundwork build`: it publishes the glossary and metrics into the bundle. `verify` them once a person has reviewed them.
 

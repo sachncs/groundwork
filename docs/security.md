@@ -32,7 +32,7 @@ Credentials are issued per request and never handed from one principal to anothe
 
 In `user` and `group` mode, answering a caller needs no BigQuery, Logging or Storage read roles on the server's own account. Every data call and every visibility check runs with the caller's credentials. The server needs only what lets it act for callers: permission to impersonate the group accounts in group mode, and access to the vault (the Firestore collections and the Cloud KMS key) in user mode. In `service` mode the server's account must hold data roles itself, which is one reason that mode is never deployed.
 
-Surveying is different. `build`, `watch`, `extract` and `preflight` read metadata, and `extract` reads documents, as the running identity's own application default credentials, narrowed to the read-only scopes. That identity needs read access to every source. In a deployed system the Cloud Run job runs as `deploy.worker`, which must differ from the server's `deploy.account`; the deployer refuses a release without a worker or whose worker is the server's account. So the data roles go to the worker alone, and the serving identity holds none. The worker also writes: it pushes the watch branch (`watch.remote`), loads the `ledger` dataset and copies runs to `evaluation.archive`, so grant it exactly those.
+Surveying is different. `build`, `watch`, `extract` and `preflight` read metadata, and `extract` reads documents, as the running identity's own application default credentials, narrowed to the read-only scopes. That identity needs read access to every source. In a deployed system the Cloud Run job runs as `deploy.worker`, which must differ from the server's `deploy.account`; the deployer refuses a release without a worker or whose worker is the server's account. So the data roles go to the worker alone, and the serving identity holds none. The worker also writes: it pushes the watch branch (`watch.remote`), creates and loads the `ledger` dataset and applies its row access policies, and copies runs to `evaluation.archive`, so grant it exactly those.
 
 ### Hidden concepts read as "not found"
 
@@ -119,7 +119,8 @@ Prompts go to the builder model (drafting) and the extractor model (reading docu
 |---|---|
 | Data values from tables | Drafting prompts carry declared metadata only: names, types, keys, declared descriptions and references. |
 | Descriptions of sensitive columns | A column with a BigQuery policy tag is marked sensitive. Its name and type are used; its description is not, since a description may quote a value. |
-| Row counts and values of restricted tables | A table with a row access policy is restricted. It is described by structure only, its profile reports no row count, and value claims are never read from it. |
+| Row counts and values of restricted tables | A table with a row access policy is restricted, and so is any asset whose name matches a pack's `restricted` glob. It is described by structure only, its profile reports no row count, and value claims are never read from it. |
+| Text a pack's patterns match | Every writer the commands build is wrapped so each prompt is redacted first: a match of a pack's `patterns` becomes `[redacted:<name>]` in drafting prompts, query-history shapes and document pages alike. `build` redacts the concepts it drafts the same way before writing them to the bundle. |
 | Samples from sensitive or restricted columns | Join proofs never sample a sensitive or restricted side; such a candidate is rejected with its reason. |
 | Literals from query history | History is off by default. When enabled, every string and number literal is replaced with `?` and comments are dropped before anything else sees the statement. |
 | Refresh tokens | Kept only in the vault, sealed with a Cloud KMS key. The principal's name is bound in as additional authenticated data, so a token moved to another principal's record cannot be opened. |
@@ -128,10 +129,14 @@ Prompts go to the builder model (drafting) and the extractor model (reading docu
 
 Two things do enter prompts on purpose, and you should know them:
 
-- **Document pages.** The `gemini` extractor sends the text of the located statement pages to the model. Page text is fenced and declared to be content, not instructions. Every extracted value is then checked against its page (check V1), so an invented or injected number is held for review, not loaded.
-- **Query shapes.** With history enabled, normalized, literal-free statement shapes are sent to the writer to name and describe.
+- **Document pages.** The `gemini` extractor sends the text of the located statement pages to the model, after the packs' patterns redact it. Page text is fenced and declared to be content, not instructions. Every extracted value is then checked against its page (check V1), so an invented or injected number is held for review, not loaded.
+- **Query shapes.** With history enabled, normalized, literal-free statement shapes are sent to the writer to name and describe, after the packs' patterns redact them.
 
-A pack's `sensitivity.yaml` lists column names and text patterns that must never enter the bundle or a prompt. `build` applies its `columns`: a column whose name matches one is treated as sensitive in drafts and join proofs, exactly like a policy-tagged column, even where the source did not tag it. Its `patterns` and `restricted` entries are validated but not applied by any command; column sensitivity otherwise comes from BigQuery policy tags.
+A pack's `sensitivity.yaml` lists column names and text patterns that must never enter the bundle or a prompt, assets that are restricted, and row access policies (see [packs](packs.md#sensitivity)). `build` applies its `columns` and `restricted`: a column whose name matches one is treated as sensitive in drafts and join proofs, and an asset whose name matches a glob as restricted, exactly as if BigQuery had said so. Its `patterns` are applied to every prompt and to every drafted concept. A pattern only finds what its expression describes: a value printed in a form the pack did not foresee is not redacted.
+
+### Row access policies on the ledger
+
+A pack's `policies` are applied by `extract` before it reads a collection, as BigQuery row access policies on the ledger: `CREATE OR REPLACE ROW ACCESS POLICY <name> ON <table> GRANT TO (<readers>) FILTER USING (<filter>)`. The pack names a role; the principals come only from `documents.<name>.readers.<role>`, each a `group:` or `user:` email checked at load and again before the statement is written, since SQL cannot take names as parameters. The policy name and table must be one-word identifiers and the filter one condition. A role with no reader stops `extract` instead of leaving the table unguarded. Once a table has a policy, BigQuery shows each principal only the rows some policy grants, so data calls made as the caller see exactly those rows. Creating policies needs `bigquery.rowAccessPolicies.create` and `bigquery.tables.setIamPolicy` on the ledger tables, so grant them to the worker that runs `extract`.
 
 Document pages also leave the process on purpose when `documents.<name>.ocr` is set: a PDF whose pages have no text layer is sent, with the page numbers, to that Document AI OCR processor in your project.
 
@@ -155,4 +160,5 @@ These are the risks we know of, stated plainly.
    - IAP signs `x-goog-iap-jwt-assertion` for the Cloud Run audience `/projects/<number>/locations/<region>/services/<service>`, and Cloud Identity's `searchTransitiveGroups` answers the server's own credentials with the caller's group emails.
    - The job's worker can push the watch branch to `watch.remote` with the credentials it is given, and can upload to `evaluation.archive`.
    - Document AI's Enterprise OCR returns page numbers as the PDF numbers them.
+   - BigQuery accepts the finance pack's row access policy filter, which reads `ledger.entities` in a subquery, and the worker's roles let it create and replace row access policies on `ledger.facts`.
    - The exact flags of the `add-iam-policy-binding` commands in the release plan; the code says they are to be verified against the gcloud release in use.

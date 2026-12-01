@@ -40,15 +40,15 @@ Each package under `groundwork/` is a chapter.
 | `credentials` | The three credential modes (`service`, `group`, `user`), the read-only scopes, and the vault that keeps users' refresh tokens. |
 | `bundle` | Reading and writing OKF concept files, frontmatter, links, `log.md`, trust tiers and OKF validation. |
 | `documents` | Statement documents turned into checked ledger facts: the reader of page text and OCR, locator, extractors, normalizer, checks, `checks.sql` assertions, ledger and pipeline. |
-| `packs` | Loading and validating a domain pack. It holds no domain rules itself. |
+| `packs` | Loading and validating a domain pack, with typed sensitivity rules, and the redaction that keeps a pack's patterns out of every prompt (`redaction`). It holds no domain rules itself. |
 | `retrieval` | An in-memory BM25 index and the search that ranks hits by status, trust and freshness. No vector store. |
 | `build` | The builder: survey, draft, prove joins, publish, validate. Also `verify`, query-history shapes, and the ADK model that writes text. |
 | `watch` | The watcher: classify changes, find dependents, route each change to the fact lane or the review lane, renew leases; and the publisher that pushes a reconcile's edits on a dated branch. |
 | `server` | The six MCP tools, the access model, metric parameters, the grounding rule, the authenticators that name each caller (bearer token, IAP assertion with directory groups, or development), and the OAuth facade with its tokens. |
-| `evaluation` | The harness, arms, judges, runners, question families, mutations, adversaries, statistics and the report. |
+| `evaluation` | The harness, arms, judges, runners, question families, mutations, adversaries, statistics, the audits dual gold must pass, and the report. |
 | `evolve` | Classifies failed development trials and proposes the kind of bundle edit that would fix each. |
 | `release` | The gate that admits a release, the plan of exact deploy commands, the deployer, and the archive that keeps evaluation runs in Cloud Storage. |
-| `cli` | The composition root: the `groundwork` command and its ten sub-commands (`main`), the factories that choose every implementation (`wiring`), and the evidence file the gate reads (`evidence`). |
+| `cli` | The composition root: the `groundwork` command and its ten sub-commands (`main`), the factories that choose every implementation (`wiring`), the mutation self-test's local servers over a copy of the bundle (`selftest`), and the evidence file the gate reads (`evidence`). |
 
 ## Layers
 
