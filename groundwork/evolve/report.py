@@ -5,8 +5,11 @@ Evolve learns only from the development split. Holdout verdicts
 belong to the deploy gate, so summarize ignores them, along with
 every verdict that passed. Each remaining failure is explained by an
 injected callable, usually classify.classify over the trial's gold
-and trajectory, and paired with the proposal for its class. The
-summary renders as Markdown for the person who writes the fix.
+and trajectory, and paired with the proposal for its class. With a
+triage, a model also explains each failure; its note is evidence for
+people, flagged when it disagrees with the class or cites a call the
+answer never made, and never changes the class reported. The summary
+renders as Markdown for the person who writes the fix.
 
 For example:
 
@@ -35,6 +38,7 @@ from collections.abc import Callable, Sequence
 from groundwork.core import values
 from groundwork.evolve import classify
 from groundwork.evolve import proposals
+from groundwork.evolve import triage as triages
 
 Explain = Callable[[values.Verdict], tuple[classify.Class, Sequence[str]]]
 
@@ -47,11 +51,14 @@ class Finding:
         verdict: The failing verdict.
         cause: The failure's class.
         proposal: The kind of edit that would fix it.
+        note: A model's checked explanation, for people only, when a
+            triage ran.
     """
 
     verdict: values.Verdict
     cause: classify.Class
     proposal: proposals.Proposal
+    note: triages.Note | None = None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -102,10 +109,57 @@ class Summary:
                 f" | {finding.cause.value} | {proposal.edit} | {targets}"
                 f" | {proposal.rationale} |"
             )
-        return "\n".join(lines) + "\n"
+        return "\n".join(lines + self.triage()) + "\n"
+
+    def triage(self) -> list[str]:
+        """Renders the triage notes, if any, as a Markdown section.
+
+        Returns:
+            The section's lines, or none when no triage ran. The
+            class column is the deterministic one; the model's class
+            and explanation are evidence for people only.
+        """
+        notes = [f for f in self.findings if f.note is not None]
+        if not notes:
+            return []
+        counts = triages.explanations(
+            [f.note for f in notes if f.note is not None]
+        )
+        lines = [
+            "",
+            "## Triage",
+            "",
+            "A model's explanations, for people only. The class column"
+            " is the deterministic one, and the one reported.",
+            "",
+            f"Flagged: {counts[triages.DISAGREE]} disagree,"
+            f" {counts[triages.INVALID]} invalid citations.",
+            "",
+            "| Question | Arm | Run | Class | Stated | Call | Flags"
+            " | Explanation |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+        for finding in notes:
+            note, trial = finding.note, finding.verdict.trial
+            if note is None:
+                continue
+            call = "-" if note.call is None else str(note.call)
+            text = note.text.replace("|", "\\|") or "-"
+            stated = note.stated or "-"
+            flags = ", ".join(note.flags()) or "-"
+            lines.append(
+                f"| {trial.question.name} | {trial.arm} | {trial.run}"
+                f" | {finding.cause.value} | {stated} | {call}"
+                f" | {flags} | {text} |"
+            )
+        return lines
 
 
-def summarize(verdicts: Sequence[values.Verdict], explain: Explain) -> Summary:
+def summarize(
+    verdicts: Sequence[values.Verdict],
+    explain: Explain,
+    triage: triages.Triage | None = None,
+) -> Summary:
     """Classifies the development failures and proposes their fixes.
 
     Args:
@@ -113,9 +167,11 @@ def summarize(verdicts: Sequence[values.Verdict], explain: Explain) -> Summary:
             are ignored.
         explain: Gives a failing verdict's class and the concept
             paths involved.
+        triage: Asks a model to explain each failure, if given; one
+            writer call per failure.
 
     Returns:
-        The summary.
+        The summary, each finding with its deterministic class.
 
     Raises:
         groundwork.core.errors.Invalid: explain could not classify a
@@ -126,11 +182,15 @@ def summarize(verdicts: Sequence[values.Verdict], explain: Explain) -> Summary:
         if verdict.passed or verdict.trial.question.split != values.Split.DEV:
             continue
         cause, paths = explain(verdict)
+        note = None
+        if triage is not None:
+            note = triage.explain(verdict, verdict.answer, cause)
         findings.append(
             Finding(
                 verdict=verdict,
                 cause=cause,
                 proposal=proposals.propose(cause, paths),
+                note=note,
             )
         )
     return Summary(findings=tuple(findings))
