@@ -5,6 +5,7 @@ import datetime
 import decimal
 from typing import Any
 
+import httpx
 import pytest
 
 from groundwork.core import errors
@@ -241,3 +242,93 @@ def test_fingerprint() -> None:
     second = wider.fingerprint(wider.survey()[0])
     assert first.structure != second.structure
     assert first.identity == second.identity
+
+
+URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{entity}.json"
+AGENT = "Acme Finance ops@acme.example"
+
+
+def test_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Build fetches over HTTPS, naming the caller in User-Agent.
+
+    Args:
+        monkeypatch: Routes httpx clients to a fake transport.
+    """
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        """Answers 0001 with the canned document, others with 404.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The response.
+        """
+        requests.append(request)
+        if request.url.path.endswith("CIK0001.json"):
+            return httpx.Response(200, json=DOCUMENT)
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(respond)
+    original = httpx.Client
+
+    def client(**options: Any) -> httpx.Client:
+        """Builds a real client over the fake transport.
+
+        Args:
+            **options: The options the source passes.
+
+        Returns:
+            The client.
+        """
+        return original(**(options | {"transport": transport}))
+
+    monkeypatch.setattr(httpx, "Client", client)
+    subject = xbrl.Xbrl.build("filings", ["0001"], ELEMENTS, URL, AGENT)
+    assert [fact.line for fact in subject.facts("0001")][:1] == ["pat"]
+    assert len(subject.facts("0001")) == 5
+    assert not subject.facts("0002")
+    assert str(requests[0].url) == URL.replace("{entity}", "0001")
+    assert requests[0].headers["User-Agent"] == AGENT
+    assert subject.entities == ("0001",)
+
+
+def test_remote() -> None:
+    """Failed or malformed replies are invalid, never empty facts."""
+    replies = iter([httpx.Response(500), httpx.Response(200, json=[1, 2])])
+    remote = xbrl.Remote(
+        URL, AGENT, httpx.MockTransport(lambda request: next(replies))
+    )
+    for _ in range(2):
+        with pytest.raises(errors.Invalid):
+            remote.fetch("0001")
+    escaped: list[str] = []
+
+    def record(request: httpx.Request) -> httpx.Response:
+        """Records the requested path.
+
+        Args:
+            request: The request.
+
+        Returns:
+            An empty document.
+        """
+        escaped.append(request.url.raw_path.decode())
+        return httpx.Response(200, json={})
+
+    xbrl.Remote(URL, AGENT, httpx.MockTransport(record)).fetch("a/b")
+    assert escaped == ["/api/xbrl/companyfacts/CIKa%2Fb.json"]
+
+
+def test_settings() -> None:
+    """Build needs an HTTPS template with {entity} and a contact."""
+    for url, agent in (
+        ("https://data.sec.gov/api/xbrl/companyfacts.json", AGENT),
+        ("http://data.sec.gov/{entity}.json", AGENT),
+        (URL, "  "),
+    ):
+        with pytest.raises(errors.Invalid):
+            xbrl.Xbrl.build("filings", ["0001"], ELEMENTS, url, agent)
+    with pytest.raises(errors.Invalid):
+        xbrl.Xbrl.build("filings", [], {"pat": "ProfitLoss"}, URL, AGENT)

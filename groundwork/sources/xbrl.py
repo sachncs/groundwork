@@ -9,6 +9,11 @@ where each entry has "val", "start", "end", "fy", "fp", "form",
 pat, owners, minority) to elements, and facts turns the entries of
 those elements into ledger facts on a consolidated basis.
 
+Xbrl.build makes the source from plain settings: its fetch is a
+Remote, which GETs a URL template such as the SEC's
+"https://data.sec.gov/api/xbrl/companyfacts/CIK{entity}.json" and
+names its caller in the User-Agent header, as the SEC requires.
+
 Typical use:
 
     >>> import datetime
@@ -18,10 +23,14 @@ Typical use:
     'Q'
 """
 
+import dataclasses
 import datetime
 import decimal
+import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
+
+import httpx
 
 from groundwork.core import errors
 from groundwork.core import values
@@ -43,6 +52,10 @@ COLUMNS = (
     "element",
     "restated",
 )
+
+PLACEHOLDER = "{entity}"
+TIMEOUT = 30.0
+MISSING = 404
 
 Document = Mapping[str, Any]
 
@@ -105,6 +118,58 @@ def order(entry: Mapping[str, Any]) -> tuple[str, int]:
     return str(entry.get("filed", "")), int(entry.get("fy") or 0)
 
 
+@dataclasses.dataclass(frozen=True)
+class Remote:
+    """Fetches an entity's companyfacts document over HTTPS.
+
+    Attributes:
+        url: The URL template; "{entity}" is replaced by the entity
+            identifier, escaped for a URL path.
+        agent: The User-Agent header: who is calling and how to reach
+            them, such as "Acme Finance ops@acme.example".
+        transport: The HTTP transport; None for the network.
+    """
+
+    url: str
+    agent: str
+    transport: httpx.BaseTransport | None = None
+
+    def fetch(self, entity: str) -> Document:
+        """Fetches one entity's facts with an HTTP GET.
+
+        Side effects: one HTTPS request.
+
+        Args:
+            entity: The entity identifier, such as a ten-digit CIK.
+
+        Returns:
+            The parsed JSON document; for an entity the service has
+            no facts for (HTTP 404), a document with no facts.
+
+        Raises:
+            errors.Invalid: The request failed, or the reply is not a
+                JSON object.
+        """
+        address = self.url.replace(
+            PLACEHOLDER, urllib.parse.quote(entity, safe="")
+        )
+        headers = {"User-Agent": self.agent, "Accept": "application/json"}
+        try:
+            with httpx.Client(
+                transport=self.transport, headers=headers, timeout=TIMEOUT
+            ) as client:
+                response = client.get(address)
+                if response.status_code == MISSING:
+                    return {"facts": {}}
+                response.raise_for_status()
+                found = response.json()
+        except (httpx.HTTPError, ValueError) as error:
+            raise errors.Invalid(f"xbrl: {address}: {error}") from error
+        if not isinstance(found, dict):
+            raise errors.Invalid(f"xbrl: {address} is not a JSON object")
+        return found
+
+
 class Xbrl:
     """An XBRL source bound to some reporting entities.
 
@@ -143,6 +208,42 @@ class Xbrl:
         self.fetch = fetch
         self.entities = tuple(sorted(entities))
         self.elements = dict(sorted(elements.items()))
+
+    @classmethod
+    def build(
+        cls,
+        name: str,
+        entities: Sequence[str],
+        elements: Mapping[str, str],
+        url: str,
+        agent: str,
+    ) -> "Xbrl":
+        """Makes the source from plain settings, fetching over HTTPS.
+
+        Args:
+            name: The configured source name.
+            entities: The entity identifiers to bind.
+            elements: Maps lines in LINES to qualified elements.
+            url: The companyfacts URL template, with an "{entity}"
+                placeholder.
+            agent: The User-Agent header naming the caller and a
+                contact, which the SEC requires of automated clients.
+
+        Returns:
+            The source, whose fetch is a Remote over the URL.
+
+        Raises:
+            errors.Invalid: The URL has no "{entity}" placeholder or
+                is not HTTPS, the agent is empty, a line is not
+                canonical or an element has no taxonomy prefix.
+        """
+        if PLACEHOLDER not in url or not url.startswith("https://"):
+            raise errors.Invalid(
+                f"xbrl {name}: url must be https:// with {PLACEHOLDER}"
+            )
+        if not agent.strip():
+            raise errors.Invalid(f"xbrl {name}: agent must name a contact")
+        return cls(name, Remote(url, agent.strip()).fetch, entities, elements)
 
     def entries(
         self, document: Document, line: str
