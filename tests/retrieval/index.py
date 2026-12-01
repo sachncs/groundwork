@@ -1,0 +1,97 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+"""Tests: tokenizing, field extraction and BM25 ranking."""
+
+from groundwork.core import values
+from groundwork.retrieval import index
+
+BODY = """# Orders table
+
+## Columns
+
+| Column | Type | Description |
+|:-------|------|-------------|
+| `order_id` | STRING | The order. |
+| amount | NUMERIC | Its value. |
+
+Not a column | after the table.
+
+col | kind
+--- | ---
+region | STRING
+"""
+
+
+def test_tokenize() -> None:
+    """Words are lowercase runs of letters and digits."""
+    assert index.tokenize("Order_ID, FY2026 & net-profit!") == [
+        "order",
+        "id",
+        "fy2026",
+        "net",
+        "profit",
+    ]
+
+
+def test_headings() -> None:
+    """Every ATX heading's text is found without its hashes."""
+    assert index.headings(BODY + "#Not a heading\n### Closed ###\n") == [
+        "Orders table",
+        "Columns",
+        "Closed",
+    ]
+
+
+def test_columns() -> None:
+    """The first cell of each table body row names a column."""
+    assert index.columns(BODY) == ["order_id", "amount", "region"]
+
+
+def test_words() -> None:
+    """Title, description, tags, headings and columns are indexed."""
+    concept = values.Concept(
+        path="sales/orders",
+        kind="Table",
+        title="Orders",
+        description="One row per order.",
+        tags=("purchases",),
+        body=BODY,
+    )
+    words = index.words(concept)
+    for word in ("orders", "row", "purchases", "columns", "amount", "id"):
+        assert word in words
+    assert "value" not in words
+
+
+def test_rank() -> None:
+    """Matches in more fields, and rarer words, score higher."""
+    concepts = [
+        values.Concept(path="a", kind="T", title="Orders", tags=("orders",)),
+        values.Concept(path="b", kind="T", title="Orders archive"),
+        values.Concept(path="c", kind="T", title="Refunds"),
+        values.Concept(path="d", kind="T", title="Orders", body=BODY),
+    ]
+    scores = index.Index(concepts).score("orders")
+    assert [path for path, _ in scores] == ["a", "b", "d"]
+    assert all(score > 0 for _, score in scores)
+    assert index.Index(concepts).score("refunds")[0][0] == "c"
+    assert not index.Index(concepts).score("unknown words")
+    assert not index.Index(concepts).score("")
+
+
+def test_ties() -> None:
+    """Equal scores are ordered by path."""
+    concepts = [
+        values.Concept(path="z", kind="T", title="Profit"),
+        values.Concept(path="y", kind="T", title="Profit"),
+    ]
+    assert [path for path, _ in index.Index(concepts).score("profit")] == [
+        "y",
+        "z",
+    ]
+
+
+def test_empty() -> None:
+    """An empty index, or concepts without words, score nothing."""
+    assert not index.Index([]).score("orders")
+    blank = [values.Concept(path="a", kind="T")]
+    assert not index.Index(blank).score("orders")
