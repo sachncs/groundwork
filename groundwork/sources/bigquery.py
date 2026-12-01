@@ -107,6 +107,16 @@ CONTAINED = (
     " LEFT JOIN (SELECT DISTINCT {field} AS value FROM `{target}`) AS p"
     " USING (value)"
 )
+JOBS = (
+    "SELECT query, creation_time"
+    " FROM `{project}.region-{region}.INFORMATION_SCHEMA.JOBS`"
+    " WHERE creation_time >="
+    " TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {days} DAY)"
+    " AND job_type = 'QUERY' AND state = 'DONE'"
+    " AND error_result IS NULL AND statement_type = 'SELECT'"
+    " ORDER BY creation_time DESC LIMIT {cap}"
+)
+CAP = 5000
 AGE = (
     "SELECT TIMESTAMP_DIFF(CURRENT_TIMESTAMP(),"
     " TIMESTAMP(MAX({column})), SECOND) AS age FROM `{table}`"
@@ -424,6 +434,7 @@ class Bigquery:
         project: The project that holds the datasets and runs jobs.
         datasets: The bound dataset names.
         connect: Builds a Client from a caller's credentials.
+        cap: The most queries history returns.
     """
 
     def __init__(
@@ -433,6 +444,7 @@ class Bigquery:
         project: str,
         datasets: Sequence[str],
         connect: Callable[[Any, str], Client] = reach,
+        cap: int = CAP,
     ) -> None:
         """Binds the source to its datasets.
 
@@ -442,12 +454,14 @@ class Bigquery:
             project: The project that holds the datasets.
             datasets: The dataset names to survey.
             connect: Builds a Client from a caller's credentials.
+            cap: The most queries history returns.
         """
         self.name = name
         self.client = client
         self.project = project
         self.datasets = tuple(datasets)
         self.connect = connect
+        self.cap = cap
 
     def survey(self) -> list[values.Asset]:
         """Reads every table and view in the bound datasets.
@@ -557,6 +571,45 @@ class Bigquery:
                     )
                 )
         return tables
+
+    def history(self, days: int) -> tuple[str, ...]:
+        """Reads the text of recent successful SELECT jobs.
+
+        History holds other users' queries, raw and with their
+        literals, so it must be opt-in, and it needs project-level job
+        listing permission (bigquery.jobs.listAll). It runs with the
+        build or server client given to the constructor, never a
+        caller's. Jobs come from the JOBS view of each region that
+        holds a bound dataset.
+
+        Args:
+            days: How many days back to read; at least one.
+
+        Returns:
+            Query texts, newest first, at most cap of them.
+
+        Raises:
+            errors.Invalid: days is not a positive whole number.
+        """
+        if isinstance(days, bool) or not isinstance(days, int) or days < 1:
+            raise errors.Invalid(f"history needs whole days, not {days!r}")
+        regions = sorted(
+            {
+                self.client.locate(f"{self.project}.{dataset}").lower()
+                for dataset in self.datasets
+            }
+        )
+        found: Records = []
+        for region in regions:
+            statement = JOBS.format(
+                project=check(self.project),
+                region=check(region),
+                days=days,
+                cap=self.cap,
+            )
+            found.extend(self.client.run(statement).records())
+        found.sort(key=lambda row: row["creation_time"], reverse=True)
+        return tuple(str(row["query"]) for row in found[: self.cap])
 
     def fingerprint(self, asset: values.Asset) -> values.Fingerprint:
         """Hashes the asset's identity, structure and meaning.

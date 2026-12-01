@@ -119,6 +119,7 @@ class Fake:
         plans: Every statement dry-run, with its limits.
         runs: Every statement run, with its limits.
         checks: Every permission tested, with its table.
+        regions: Dataset locations; any other dataset is in the US.
     """
 
     def __init__(
@@ -140,6 +141,7 @@ class Fake:
         self.plans: list[tuple[str, values.Limits]] = []
         self.runs: list[tuple[str, values.Limits | None]] = []
         self.checks: list[tuple[str, str]] = []
+        self.regions: dict[str, str] = {}
 
     def plan(self, statement: str, limits: values.Limits) -> bigquery.Result:
         """Reports the configured byte estimate.
@@ -201,16 +203,15 @@ class Fake:
         return True
 
     def locate(self, dataset: str) -> str:
-        """Places every dataset in the US multi-region.
+        """Places a dataset in its configured region.
 
         Args:
             dataset: The dataset.
 
         Returns:
-            "US".
+            The configured region, or "US".
         """
-        del dataset  # Unused: every dataset is in the US.
-        return "US"
+        return self.regions.get(dataset, "US")
 
 
 def source(fake: Fake, caller: Fake | None = None) -> bigquery.Bigquery:
@@ -694,3 +695,62 @@ def test_reach() -> None:
     assert isinstance(adapter, bigquery.Cloud)
     assert adapter.client.project == "acme"
     assert adapter.config.__name__ == "QueryJobConfig"
+
+
+def test_history() -> None:
+    """History reads successful SELECT jobs per region, newest first."""
+    day = datetime.timedelta(days=1)
+    fake = Fake(
+        {
+            "region-us.INFORMATION_SCHEMA.JOBS": answer(
+                "query creation_time",
+                ("SELECT 1", WRITTEN),
+                ("SELECT 2", WRITTEN - 3 * day),
+            ),
+            "region-eu.INFORMATION_SCHEMA.JOBS": answer(
+                "query creation_time", ("SELECT 3", WRITTEN - day)
+            ),
+        }
+    )
+    fake.regions = {"acme.ledger": "EU"}
+
+    def refuse(credentials: object, project: str) -> bigquery.Client:
+        """Fails, since history must never use a caller's client.
+
+        Args:
+            credentials: The caller's credentials.
+            project: The project.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError(f"connected for {project} as {credentials}")
+
+    subject = bigquery.Bigquery(
+        "warehouse", fake, "acme", ["sales", "ledger"], refuse, cap=2
+    )
+    assert subject.history(7) == ("SELECT 1", "SELECT 3")
+    statements = [run for run, limits in fake.runs if limits is None]
+    assert [run.split("`")[1] for run in statements] == [
+        "acme.region-eu.INFORMATION_SCHEMA.JOBS",
+        "acme.region-us.INFORMATION_SCHEMA.JOBS",
+    ]
+    for clause in (
+        "INTERVAL 7 DAY",
+        "job_type = 'QUERY'",
+        "state = 'DONE'",
+        "error_result IS NULL",
+        "statement_type = 'SELECT'",
+        "ORDER BY creation_time DESC LIMIT 2",
+    ):
+        assert clause in statements[0]
+
+
+def test_days() -> None:
+    """History needs positive whole days; the cap defaults to 5000."""
+    subject = source(Fake())
+    assert subject.cap == 5000
+    assert not subject.history(1)
+    for days in (0, -1, True, 1.5):
+        with pytest.raises(errors.Invalid):
+            subject.history(days)  # type: ignore[arg-type]
