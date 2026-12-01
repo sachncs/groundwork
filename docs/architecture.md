@@ -1,0 +1,118 @@
+# Architecture
+
+Groundwork is a semantic layer that agents query through MCP. It describes your data in a bundle of Markdown concepts and serves that bundle as tools. The data never moves: every number an agent reports comes from a query the caller ran with their own credentials.
+
+This page covers the story the code tells, the chapters that tell it, the layers between them, the seams, and where state lives.
+
+## The story
+
+```
+ sources ──survey──▶ drafts ──verify──▶ bundle (Git) ──answer──▶ agent
+    ▲                  │                   │    ▲
+    │               publish                │    │ reconcile
+    │                                      │    │
+    └──────────────── watcher ◀────────────┘────┘
+
+ bundle ──stage──▶ trials ──rule──▶ verdicts ──▶ report ──admit──▶ deploy
+```
+
+| Step | What happens | Chapter |
+|---|---|---|
+| **Surveyed** | Each source reads the metadata of what it holds: tables, columns, logs, prefixes, filings. No data values are read. | `sources` |
+| **Drafted** | A writer model drafts a description, tags and column notes from declared metadata. Joins are proven against the data before they are written. | `build` |
+| **Verified** | A person records a review. A concept is human-reviewed only while its content is unchanged since that review. | `build` |
+| **Published** | Concepts are written to the bundle folder with fresh `index.md` files, a `log.md` entry, and validation against the OKF rules. | `bundle` |
+| **Answered** | The MCP server finds concepts for the caller, runs read-only queries and certified metrics as the caller, and shows only what the caller may see. | `retrieval`, `server` |
+| **Staged** | The evaluation harness expands questions into trials: one per question, arm and run. | `evaluation` |
+| **Judged** | A deterministic judge rules on each trial. No model decides a verdict. | `evaluation` |
+| **Admitted** | The gate reads the report and admits a release only when every rule passes. | `release` |
+| **Reconciled** | The watcher compares sources with the bundle by fingerprint, applies safe facts and proposes the rest for review. | `watch` |
+
+## Chapters
+
+Each package under `groundwork/` is a chapter.
+
+| Chapter | What it holds |
+|---|---|
+| `core` | The values (the nouns of the story), the seams (the only interfaces), the error family rooted in `Error`, and the shared number reader. |
+| `settings` | `groundwork.yaml`, parsed and validated, and the starter template `init` writes. |
+| `sources` | One module per source: `bigquery`, `logs` (Cloud Logging), `storage` (Cloud Storage) and `xbrl` (filed financial facts). Fingerprints and freshness rules shared by all. |
+| `credentials` | The three credential modes (`service`, `group`, `user`), the read-only scopes, and the vault that keeps users' refresh tokens. |
+| `bundle` | Reading and writing OKF concept files, frontmatter, links, `log.md`, trust tiers and OKF validation. |
+| `documents` | Statement documents turned into checked ledger facts: locator, extractors, normalizer, checks, ledger and pipeline. |
+| `packs` | Loading and validating a domain pack. It holds no domain rules itself. |
+| `retrieval` | An in-memory BM25 index and the search that ranks hits by status, trust and freshness. No vector store. |
+| `build` | The builder: survey, draft, prove joins, publish, validate. Also `verify`, query-history shapes, and the ADK model that writes text. |
+| `watch` | The watcher: classify changes, find dependents, route each change to the fact lane or the review lane, renew leases. |
+| `server` | The six MCP tools, the access model, metric parameters, the grounding rule, and the OAuth facade with its tokens. |
+| `evaluation` | The harness, arms, judges, runners, question families, mutations, adversaries, statistics and the report. |
+| `evolve` | Classifies failed development trials and proposes the kind of bundle edit that would fix each. |
+| `release` | The gate that admits a release, the plan of exact deploy commands, and the deployer. |
+| `cli` | The composition root: the `groundwork` command and its ten sub-commands (`main`), the factories that choose every implementation (`wiring`), and the evidence file the gate reads (`evidence`). |
+
+## Layers
+
+A chapter imports only from chapters below it. `core` imports nothing else from Groundwork. import-linter enforces this in CI.
+
+```
+cli
+settings
+evolve      release
+server      evaluation
+retrieval   watch       build
+bundle      sources     documents   credentials   packs
+core
+```
+
+Chapters on the same line may not import each other. For example, `server` and `evaluation` are independent, so the harness reaches the server only over MCP, as any client would.
+
+## Seams
+
+A seam is a structural Protocol in `groundwork/core/seams.py`. Implementations do not inherit from it. Each seam has a conformance suite in `tests/conformance` that every implementation passes. There are nine seams.
+
+| Seam | Contract in one line | Implementations |
+|---|---|---|
+| `Source` | Survey metadata only; query read-only with the caller's credentials; authorize with the caller's credentials. | `sources.bigquery.Bigquery`, `sources.logs.Logs`, `sources.storage.Storage`, `sources.xbrl.Xbrl` |
+| `Writer` | Return text only, never execute; match a schema when given one. | `build.model.Model` (Google ADK) |
+| `Extractor` | Every figure carries its page and the value exactly as printed. | `documents.extractors.gemini.Gemini`, `documentai.Documentai`, `bigquery.Bigquery` |
+| `Judge` | A pure function of trial and answer; no model consulted. | `evaluation.judges`: `access`, `attestation`, `budget`, `extraction`, `grounding`, `number`, `ranking`, `refusal`, `rows`, `schema`, `sets` |
+| `Arm` | Same agent model and tool contract; only the meaning layer differs. | `evaluation.arms.full.Full`, `stripped.Stripped`, `managed.Managed` |
+| `Runner` | Trials run in isolation; the same shard gives the same results. | `evaluation.runners.local.Local`, `cloud.Cloud` |
+| `Credentials` | Never a write scope; issued per request; never shared between principals. | `credentials.service.Service`, `group.Group`, `user.User` |
+| `Mutation` | Returns a changed copy; the input is untouched; the result stays valid OKF. | `evaluation.mutations`: `attester`, `description`, `join`, `scale`, `visibility` |
+| `Adversary` | Every question it writes carries its expected outcome, known by construction. | `evaluation.adversaries`: `absence`, `injection`, `intruder`, `needle` |
+
+`Writer` has one implementation today. The seam exists because build, evolve and the agents all need a model, and the ADK adapter is the only one written.
+
+A few smaller protocols live inside chapters, not in `core`: the platform `Client` in each source (so tests pass a fake), and the vault's `Store` and `Cipher`. They are adapters, not seams, and have no conformance suite.
+
+## Where state lives
+
+Services hold no state of their own, so any number of server instances can run behind a load balancer. Durable state lives in three places.
+
+```
+┌──────────────────────┐   ┌──────────────────────┐   ┌──────────────────────┐
+│ Bundle (Git folder)  │   │ BigQuery             │   │ Vault                │
+│                      │   │                      │   │                      │
+│ concepts (*.md)      │   │ your data, in place  │   │ Firestore collection │
+│ index.md, log.md     │   │ ledger dataset:      │   │ of refresh tokens,   │
+│ metric SQL files     │   │   entities           │   │ each sealed with a   │
+│ .groundwork/         │   │   documents          │   │ Cloud KMS key        │
+│   state.json         │   │   facts              │   │                      │
+│   (watch cursor)     │   │   statement (view)   │   │                      │
+└──────────────────────┘   └──────────────────────┘   └──────────────────────┘
+```
+
+| Store | Holds | Written by |
+|---|---|---|
+| Bundle | Every concept, its trust events, bindings, fingerprints and leases; the dated history in `log.md`; the watcher's cursor in `.groundwork/state.json`, a dot path OKF ignores. | `build`, `verify`, `watch` |
+| BigQuery | The data itself, never copied. The `ledger` dataset holds facts extracted from documents: append-only, with restatements as new rows. | `documents` (ledger loads only) |
+| Vault | One encrypted Google refresh token per user, for user mode. Each ciphertext is bound to its principal's name. | `server` (OAuth callback) |
+
+Three things sit beside these and are worth knowing about:
+
+- **Spent authorization codes.** To make each OAuth code work once, the server claims the code's identifier in a Firestore collection (`server.codes`, in user mode). Records carry an expiry so a TTL policy can delete them once the code is dead.
+- **Evaluation runs.** `evaluate` writes `runs/<timestamp>/` with the report and the evidence the gate reads. These are local files, kept as long as you keep them.
+- **The image.** A release bakes the bundle into the container image at the commit the gate admitted. The running server reads the bundle from the image, not from Git.
+
+Nothing else is stored: no vector index, no cache that outlives a process, no session state. The visibility cache in the server lives in memory for five minutes by default.

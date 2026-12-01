@@ -4,7 +4,7 @@ Groundwork is a semantic layer that agents query through MCP. It reads the metad
 
 ## The story
 
-Sources are **surveyed**. Drafts are **written**, **verified** and **published** as a bundle. A server **answers** questions from it. A harness **stages** trials, judges **rule** on each, and a gate **admits** what ships. A watcher **reconciles** the bundle when sources change.
+Sources are **surveyed**. Concepts are **drafted**, **verified** and **published** as a bundle. A server **answers** questions from it. A harness **stages** trials, judges **rule** on each, and a gate **admits** what ships. A watcher **reconciles** the bundle when sources change.
 
 ## Commands
 
@@ -14,12 +14,23 @@ Sources are **surveyed**. Drafts are **written**, **verified** and **published**
 | `groundwork preflight` | checks read access, the absence of write access, and expected cost |
 | `groundwork build` | surveys sources and writes draft concepts |
 | `groundwork verify` | records a person's review of concepts |
+| `groundwork serve` | serves the bundle as an MCP server |
 | `groundwork watch` | reconciles the bundle with changed sources |
 | `groundwork extract` | turns statement documents into checked ledger facts |
-| `groundwork serve` | serves the bundle as an MCP server |
 | `groundwork evaluate` | runs the evaluation harness |
 | `groundwork evolve` | classifies evaluation failures |
 | `groundwork deploy` | ships a release that passed the gate |
+
+## Documentation
+
+| Read | For |
+|---|---|
+| [Architecture](docs/architecture.md) | the story, the chapters, the layers, the seams, and where state lives |
+| [Configuration](docs/configuration.md) | every `groundwork.yaml` key, with its default and rule |
+| [Security](docs/security.md) | the access model, the OAuth facade, guardrails, and known residuals |
+| [Evaluation](docs/evaluation.md) | the harness, arms, oracles, judges, statistics, and the gate |
+| [Packs](docs/packs.md) | how to write a domain pack, with finance and retail as examples |
+| [Operations](docs/operations.md) | the commands in order, the image, schedules, deploy and rollback |
 
 ## Development
 

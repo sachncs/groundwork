@@ -1,0 +1,142 @@
+# Security
+
+Groundwork's rule is simple: the data platform decides who sees what. Groundwork never widens access, and it narrows it wherever it can. This page describes the access model, the OAuth facade, the guardrails on every data call, what never enters a prompt or the bundle, and the residual risks we know of.
+
+## The access model
+
+### Read-only scopes
+
+Every credential Groundwork issues carries exactly these Google scopes, and no others:
+
+| Scope | Allows |
+|---|---|
+| `bigquery.readonly` | BigQuery reads |
+| `logging.read` | Cloud Logging reads |
+| `devstorage.read_only` | Cloud Storage reads |
+
+The scopes are fixed in `groundwork/credentials/scopes.py`. Whatever roles an identity holds, a call made with these scopes cannot write. For BigQuery, every job goes through `jobs.query`, the method the read-only scope admits, so Google refuses any write and Groundwork reports the refusal as a `Breach`. A first-keyword check (`SELECT` or `WITH` only) runs before the call; it gives a clearer error sooner but is not what stops writes.
+
+### Caller credentials in three modes
+
+Every data call runs as the caller. `access.mode` chooses how.
+
+| Mode | Data calls run as | Use |
+|---|---|---|
+| `user` | The caller, with their own Google grant. The server keeps each user's refresh token in the vault and builds fresh credentials from it on every call, through its own OAuth client and the read-only scopes. | Production. Row-level security and column policies apply to the person. |
+| `group` | A service account mapped to the caller's group in `access.groups`. The server impersonates it for five minutes at a time, narrowed to the read-only scopes. The first of the caller's groups with a mapping wins. | Production, when roles are granted per group. |
+| `service` | The server's own application default credentials, narrowed to the read-only scopes, for every caller alike. | Development and evaluation only. `deploy` refuses it. |
+
+Credentials are issued per request and never handed from one principal to another. This is the `Credentials` seam's contract, and its conformance suite checks it.
+
+### The server holds no data roles
+
+In `user` and `group` mode, answering a caller needs no BigQuery, Logging or Storage read roles on the server's own account. Every data call and every visibility check runs with the caller's credentials. The server needs only what lets it act for callers: permission to impersonate the group accounts in group mode, and access to the vault (the Firestore collections and the Cloud KMS key) in user mode. In `service` mode the server's account must hold data roles itself, which is one reason that mode is never deployed.
+
+Surveying is different. `build`, `watch` and `preflight` read metadata as the running identity's own application default credentials, narrowed to the read-only scopes. That identity needs metadata read access to every source. As the release plan stands, the Cloud Run job that runs `watch` uses the same service account as the server (`deploy.account`), so in a deployed system that account does hold read roles. Keep surveying on a separate account if you want the serving identity to hold none.
+
+### Hidden concepts read as "not found"
+
+A concept bound to an asset is visible only when the asset's source, asked with the caller's own credentials, says the caller may read it:
+
+| Source | Check |
+|---|---|
+| BigQuery | `tables.testIamPermissions` for `bigquery.tables.getData` |
+| Cloud Storage | `buckets.testIamPermissions` for `storage.objects.get` |
+| Cloud Logging | listing one entry of the log |
+
+A concept whose `x-groundwork-visibility` frontmatter lists groups is also hidden from callers in none of them. A concept with neither a binding nor that list is visible to everyone.
+
+Every failure hides: an unknown source, credentials that cannot be issued, or a source that cannot answer all leave the concept hidden. A hidden concept is left out of search results, link walks, conflict lists and the counts that `about` reports. Asking for it by path returns exactly the same "concept not found" message as asking for one that does not exist.
+
+Each decision is reused per caller and asset for `access.cache` (five minutes by default), so a search does not ask the platform again for every hit. A revoked grant can therefore stay visible for up to that long.
+
+## The OAuth facade
+
+The MCP server is its own OAuth authorization server. It sits in front of the MCP endpoint at `/mcp`.
+
+| Endpoint | Does |
+|---|---|
+| `/.well-known/oauth-protected-resource` | Tells MCP clients where to authorize. |
+| `/.well-known/oauth-authorization-server` | Describes the authorization server. |
+| `/register` | Registers a public client. |
+| `/authorize` | Starts sign-in and sends the user to Google for consent. |
+| `/callback` | Receives Google's answer, keeps the refresh token in the vault, and returns a code to the client. |
+| `/token` | Exchanges a code or a refresh token for an access token. |
+
+### Server-issued tokens only
+
+Every access token is an HS256 JWT that this server signed. Its issuer is the server's public URL and its audience is the `/mcp` endpoint. On every request, and again inside every tool, the token is checked for signature, algorithm, issuer, audience, intended use and expiry. Access tokens live at most one hour.
+
+### Foreign tokens are rejected
+
+A Google token, or any token this server did not sign, fails validation. A token signed for another use (a code, a state, a client ID or a refresh token) fails too. So a client's token is never passed on to Google, and a Google token can never be used as a Groundwork token.
+
+### Single-use codes
+
+The authorization code is a signed token that lives five minutes. It is bound to the client, the redirect URI and the client's PKCE challenge (S256 only). Each code carries a random identifier. Redeeming the code claims that identifier in a Firestore collection; the claim is atomic, so of any number of concurrent attempts exactly one succeeds. A second redemption is refused.
+
+### Client registration
+
+Clients register themselves and get a client ID that is a signed token listing their redirect URIs. Registration therefore needs no storage. Only plain HTTP loopback addresses and redirect URIs the operator configured may register, with at most ten per client.
+
+Pending sign-ins travel to Google and back inside a signed state token that lives ten minutes. OAuth JSON replies carry `Cache-Control: no-store`. The HTTP app serves only requests whose `Host` is the server's own, to refuse DNS rebinding.
+
+### Refresh
+
+A refresh token from this server lives 30 days. Each renewal checks that the user's Google grant is still in the vault; if it has been revoked there, renewal fails.
+
+## Guardrails on every data call
+
+`server.limits` caps every call. The source enforces each cap before or during the call.
+
+| Guardrail | How |
+|---|---|
+| **Dry runs and byte caps** (BigQuery) | Each statement is dry-run first. It runs only when the estimate fits `limits.bytes`, and then with `maximum_bytes_billed` set, so BigQuery itself stops a run that would bill more. |
+| **Row caps** | At most `limits.rows` rows come back to the caller. |
+| **Bound prefixes** (Cloud Storage) | A query is `list gs://…` or `read gs://…` and must stay inside a bound prefix. A read returns at most `limits.size` bytes. |
+| **Log windows** (Cloud Logging) | A query names a filter and a time window. The window may not exceed `limits.window`, the filter is confined to the bound logs, and at most `limits.entries` entries come back. |
+| **Bound parameters** (metrics) | Metric values travel as BigQuery query parameters beside the SQL, never written into it, so no value can change what the SQL means. |
+| **Checked names** | Names written into SQL text (datasets, tables, columns) are checked first, since SQL cannot take them as parameters. |
+
+The evaluation harness has its own byte cap, `evaluation.limits.bytes`.
+
+## What never enters prompts or the bundle
+
+Prompts go to the builder model (drafting) and the extractor model (reading documents). The bundle is a Git folder people read and share.
+
+| Never enters | How the code keeps it out |
+|---|---|
+| Data values from tables | Drafting prompts carry declared metadata only: names, types, keys, declared descriptions and references. |
+| Descriptions of sensitive columns | A column with a BigQuery policy tag is marked sensitive. Its name and type are used; its description is not, since a description may quote a value. |
+| Row counts and values of restricted tables | A table with a row access policy is restricted. It is described by structure only, its profile reports no row count, and value claims are never read from it. |
+| Samples from sensitive or restricted columns | Join proofs never sample a sensitive or restricted side; such a candidate is rejected with its reason. |
+| Literals from query history | History is off by default. When enabled, every string and number literal is replaced with `?` and comments are dropped before anything else sees the statement. |
+| Refresh tokens | Kept only in the vault, sealed with a Cloud KMS key. The principal's name is bound in as additional authenticated data, so a token moved to another principal's record cannot be opened. |
+| Secrets | `groundwork.yaml` holds none. A secret key holds only an environment variable name or a Secret Manager resource name; anything else fails validation. The value is read only when a command needs it. |
+| Prompts outside Google Cloud | With `models.egress: deny` (the default), only providers on Vertex are allowed. |
+
+Two things do enter prompts on purpose, and you should know them:
+
+- **Document pages.** The `gemini` extractor sends the text of the located statement pages to the model. Page text is fenced and declared to be content, not instructions. Every extracted value is then checked against its page (check V1), so an invented or injected number is held for review, not loaded.
+- **Query shapes.** With history enabled, normalized, literal-free statement shapes are sent to the writer to name and describe.
+
+A pack's `sensitivity.yaml` lists column names and text patterns that must never enter the bundle or a prompt. The pack loader reads and validates it. Column sensitivity in the code today comes from BigQuery policy tags.
+
+## Known residuals
+
+These are the risks we know of, stated plainly.
+
+1. **Search statistics include hidden concepts.** The BM25 index is built over every concept, so word rarity and average length include concepts a caller cannot see. Hidden concepts never appear in results, but the scores of visible hits are computed with them in the counts. A determined caller comparing scores could, in principle, infer that some hidden concept uses a word.
+2. **App-level token checks under user mode.** In user mode the MCP client carries a token this server issued, not a Google identity token, so Cloud Run cannot verify it. The service must allow unauthenticated invocation, and the app validates its own token before any work. Anyone on the internet can reach the endpoint; `max-instances` bounds what that costs. In group mode, Cloud Run itself authenticates every request through IAP or the `run.invoker` role, and the app still checks its own token.
+3. **Signing key.** Every token is signed with one shared HS256 secret of at least 32 bytes. Anyone who holds it can mint tokens for any user. Rotating it signs every user out.
+4. **Revocation lag.** An access token stays valid until it expires (at most an hour), and a visibility decision is reused for `access.cache`. Revoking a user's grant stops refresh, not tokens already issued.
+5. **Groups in user mode.** The groups in a token come from a directory lookup at sign-in. The default directory returns no groups, so concepts restricted by `x-groundwork-visibility` stay hidden from everyone until a directory is wired in.
+6. **Sign-in outside user mode.** In group and service mode the server issues and validates its own tokens but does not exchange Google sign-ins, so the OAuth flow cannot complete and a client has no way to obtain a token from it. Group mode therefore cannot serve interactive clients yet; evaluation reaches it with tokens the harness issues for test identities.
+7. **Unverified against a live cloud.** Every cloud call in the test suite runs against a fake. The behaviours below are stated in the code's docstrings and relied on, but have not been verified against a live project in this repository:
+   - The `bigquery.readonly` scope admits `jobs.query`, including dry runs, and refuses any write through it.
+   - `maximum_bytes_billed` stops a job that would bill more.
+   - Firestore's create fails when the document exists, which makes a code claim atomic.
+   - Cloud KMS refuses to decrypt under a different additional authenticated data context.
+   - Impersonated group credentials honour the narrowed scopes and five-minute lifetime.
+   - Cloud Run sets `CLOUD_RUN_TASK_INDEX` and `CLOUD_RUN_TASK_COUNT` for each job task.
+   - The exact flags of the `add-iam-policy-binding` commands in the release plan; the code says they are to be verified against the gcloud release in use.
