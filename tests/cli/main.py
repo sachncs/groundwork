@@ -1,6 +1,7 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 """Tests: every command, its arguments and its exit codes."""
 
+import dataclasses
 import json
 import pathlib
 import tempfile
@@ -15,6 +16,8 @@ from groundwork.cli import main
 from groundwork.cli import wiring
 from groundwork.core import errors
 from groundwork.core import values
+from groundwork.documents import assertions
+from groundwork.release import archive
 from groundwork.settings import config
 from tests.build import fakes as building
 from tests.cli import fakes
@@ -257,6 +260,8 @@ def test_watch(
 ) -> None:
     """A watched source is named once, as argument or option.
 
+    Without watch.remote the edits stay in the local bundle.
+
     Args:
         folder: The test's folder.
         capsys: Captures the output.
@@ -266,12 +271,68 @@ def test_watch(
         sources={"warehouse": fakes.Source()}, clock=building.clock
     )
     assert run(folder, "watch", parts=parts) == 0
-    assert "changes" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "changes" in printed and "set watch.remote" in printed
+    assert (folder / "bundle" / "log.md").is_file()
     assert run(folder, "watch", "warehouse", parts=parts) == 0
     assert run(folder, "watch", "--source", "warehouse", parts=parts) == 0
     both = ("watch", "warehouse", "--source", "other")
     assert run(folder, *both, parts=parts) == 2
     assert run(folder, "watch", "missing", parts=parts) == 2
+
+
+def test_publish(
+    folder: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With watch.remote, a clone is reconciled and pushed on a branch.
+
+    Args:
+        folder: The test's folder.
+        capsys: Captures the output.
+    """
+    remote = "https://git.example.com/acme/bundle.git"
+    fakes.settings(folder, watch={"remote": remote})
+    git = fakes.Git()
+    source = fakes.Source(assets=())
+    source.assets = [fakes.ASSET]
+    parts = wiring.Overrides(
+        sources={"warehouse": source}, clock=building.clock, git=git
+    )
+    assert run(folder, "watch", parts=parts) == 0
+    clone = git.commands[0]
+    assert clone[:4] == ["git", "clone", "--quiet", "--"]
+    assert clone[4] == remote
+    root = clone[5]
+    branch = "refs/heads/watch-2026-12-01"
+    assert git.commands[-1] == [
+        "git",
+        "-C",
+        root,
+        "push",
+        remote,
+        f"{branch}:{branch}",
+    ]
+    printed = capsys.readouterr().out
+    assert f"pushed branch watch-2026-12-01 at {fakes.SHA}" in printed
+    assert "open a pull request" in printed
+    assert not (folder / "bundle").exists()
+
+
+def test_quiet(
+    folder: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A reconcile that finds nothing pushes no branch.
+
+    Args:
+        folder: The test's folder.
+        capsys: Captures the output.
+    """
+    fakes.settings(folder, watch={"remote": "origin"})
+    git = fakes.Git()
+    parts = wiring.Overrides(sources={}, clock=building.clock, git=git)
+    assert run(folder, "watch", parts=parts) == 0
+    assert [command[1] for command in git.commands] == ["clone"]
+    assert "no branch was pushed" in capsys.readouterr().out
 
 
 class Reader:
@@ -357,16 +418,152 @@ def test_extract(
 
 
 def test_unread(folder: pathlib.Path) -> None:
-    """No reader, or an unknown collection, is misuse.
+    """No currency, a stray PDF or an unknown collection is misuse.
 
     Args:
         folder: The test's folder.
     """
     collection(folder)
-    parts = wiring.Overrides(packs=fakes.ROOT / "packs")
+    files = fakes.Bucket({"filings/acme/q3.pdf": fakes.pdf()})
+    parts = wiring.Overrides(packs=fakes.ROOT / "packs", files=files)
     assert run(folder, "extract", parts=parts) == 2
     texts = reading(statements.TEXTS)
     assert run(folder, "extract", "other", parts=texts) == 2
+    library(folder)
+    stray = fakes.Bucket({"filings/statements/q3.pdf": fakes.pdf()})
+    assert run(folder, "extract", parts=drawing(stray)) == 2
+
+
+def library(folder: pathlib.Path, **entry: Any) -> None:
+    """Configures a gemini statements collection in Cloud Storage.
+
+    Args:
+        folder: The test's folder.
+        **entry: More keys of the collection.
+    """
+    fakes.settings(
+        folder,
+        packs=["finance"],
+        documents={
+            "statements": {
+                "bucket": "gs://filings/statements/",
+                "extractor": "gemini",
+                "basis": "consolidated",
+                "currency": "INR",
+                "ocr": "projects/p/locations/eu/processors/ocr",
+                **entry,
+            }
+        },
+        **({"sources": [XBRL]} if "xbrl" in entry else {}),
+    )
+
+
+XBRL = {
+    "name": "filings",
+    "kind": "xbrl",
+    "entities": ["acme"],
+    "elements": {"pbt": "ind-as:ProfitBeforeTax"},
+    "agent": "AGENT",
+}
+
+
+def drawing(
+    files: fakes.Bucket,
+    asked: list[Sequence[int]] | None = None,
+    **more: Any,
+) -> wiring.Overrides:
+    """Supplies only the fakes behind the configured readers.
+
+    Args:
+        files: The Cloud Storage client.
+        asked: Where the pages sent to OCR are recorded.
+        **more: More overrides.
+
+    Returns:
+        The overrides: storage, OCR, the model and the ledger; no
+        documents and no extractor.
+    """
+    asked = [] if asked is None else asked
+
+    def recognize(content: bytes, pages: Sequence[int]) -> list[str]:
+        """Reads scanned pages as notes.
+
+        Args:
+            content: The PDF's bytes.
+            pages: The page numbers.
+
+        Returns:
+            One note per page.
+        """
+        assert content.startswith(b"%PDF")
+        asked.append(pages)
+        return [f"Notes {page}" for page in pages]
+
+    return wiring.Overrides(
+        packs=fakes.ROOT / "packs",
+        files=files,
+        ocr=recognize,
+        writer=fakes.writer(),
+        book=documents.Memory(),
+        **more,
+    )
+
+
+def test_library(
+    folder: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The extract command reads Cloud Storage from configuration alone.
+
+    Each PDF's page text comes from its text layer, the scanned page
+    from OCR, and the entity from its folder; the gemini extractor
+    reads the same pages, and the pack's checks.sql runs.
+
+    Args:
+        folder: The test's folder.
+        capsys: Captures the output.
+    """
+    library(folder)
+    files = fakes.Bucket(
+        {
+            "filings/statements/acme/q3.pdf": fakes.pdf(),
+            "filings/statements/acme/readme.txt": b"skip me",
+            "filings/other/beta/q3.pdf": b"not listed",
+        }
+    )
+    asked: list[Sequence[int]] = []
+    parts = drawing(files, asked)
+    assert run(folder, "extract", parts=parts) == 0
+    printed = capsys.readouterr().out
+    uri = "gs://filings/statements/acme/q3.pdf"
+    assert f"statements: {uri}: loaded, 3 loaded, 0 held" in printed
+    assert files.reads == ["filings/statements/acme/q3.pdf"]
+    assert asked == [(2,)]
+    book = parts.book
+    assert isinstance(book, documents.Memory)
+    rows = book.tables["ledger.facts"]
+    assert {row["entity"] for row in rows} == {"acme"}
+    assert {row["basis"] for row in rows} == {"consolidated"}
+    read = book.tables["ledger.documents"][-1]
+    assert read["pages"] == {"total": 2, "located": [1]}
+    rules = documents.kind()
+    audited = [found.query for found in assertions.parse(rules.checks)]
+    assert audited and all(query in book.statements for query in audited)
+
+
+def test_filings(folder: pathlib.Path) -> None:
+    """A collection that names an xbrl source checks against it.
+
+    Args:
+        folder: The test's folder.
+    """
+    library(folder, xbrl="filings")
+    filer = fakes.Filer()
+    files = fakes.Bucket({"filings/statements/acme/q3.pdf": fakes.pdf()})
+    parts = drawing(files, sources={"filings": filer})
+    assert run(folder, "extract", "statements", parts=parts) == 0
+    assert filer.asked == ["acme"]
+    other = drawing(files, sources={"filings": fakes.Source()})
+    assert run(folder, "extract", parts=other) == 2
 
 
 def test_serve(folder: pathlib.Path) -> None:
@@ -389,7 +586,7 @@ def test_serve(folder: pathlib.Path) -> None:
 
 
 def test_stdio(folder: pathlib.Path) -> None:
-    """Only streamable HTTP carries the caller's token.
+    """Only streamable HTTP is served; stdio fails as the file loads.
 
     Args:
         folder: The test's folder.
@@ -402,22 +599,32 @@ def test_stdio(folder: pathlib.Path) -> None:
     assert run(folder, "serve", parts=parts) == 2
 
 
-def plan(folder: pathlib.Path, arms: str) -> pathlib.Path:
-    """Writes a small plan over the families file.
+REAL = """\
+questions:
+  - {name: revenue, text: "What was revenue?", family: needle,
+     judge: number, gold: {kind: number, value: 1200}}
+"""
+
+
+def plan(folder: pathlib.Path, arms: str, more: str = "") -> pathlib.Path:
+    """Writes a small plan over the families and a gold file.
 
     Args:
         folder: The test's folder.
         arms: The arms, as YAML.
+        more: More top-level YAML.
 
     Returns:
         The plan file.
     """
     families = fakes.ROOT / "questions" / "families.yaml"
+    (folder / "questions").mkdir(exist_ok=True)
+    (folder / "questions" / "real.yaml").write_text(REAL, "utf-8")
     file = folder / "plan.yaml"
     file.write_text(
         f"arms: {arms}\nruns: 1\npools:\n"
         f"  synthetic: {{families: {families}}}\n"
-        "  gold: {path: questions/real.yaml}\n",
+        "  gold: {path: questions/real.yaml}\n" + more,
         "utf-8",
     )
     return file
@@ -447,7 +654,7 @@ def test_evaluate(
     fakes.settings(folder)
     argv = ("evaluate", "--plan", str(plan(folder, "[full, stripped]")))
     assert run(folder, *argv, parts=declining()) == 0
-    assert "gold pool" in capsys.readouterr().out
+    assert "wrote runs" in capsys.readouterr().out
     out = folder / "runs" / STAMP
     assert (out / "report.md").read_text("utf-8").startswith("# Evaluation")
     assert "health" in json.loads((out / "report.json").read_text("utf-8"))
@@ -456,6 +663,8 @@ def test_evaluate(
     settings = config.load(folder / "groundwork.yaml")
     assert kept.config == wiring.digest(settings)
     assert kept.report.arms() == ("full", "stripped")
+    assert kept.report.pools["revenue"] == "gold"
+    assert kept.sensitivity is None
     assert main.main(["evolve", "--run", str(out)]) == 0
     assert "|" in capsys.readouterr().out
 
@@ -472,6 +681,87 @@ def test_split(folder: pathlib.Path) -> None:
     verdicts = evidence.read(folder / "runs" / STAMP).report.verdicts
     splits = {verdict.trial.question.split for verdict in verdicts}
     assert splits == {values.Split.HOLDOUT}
+
+
+def test_real(folder: pathlib.Path) -> None:
+    """evaluation.real fills the gold pool; the packs add adversaries.
+
+    Args:
+        folder: The test's folder.
+    """
+    fakes.settings(folder, packs=["finance"], evaluation={"real": "r.yaml"})
+    (folder / "r.yaml").write_text(REAL, "utf-8")
+    serving.catalog(folder / "bundle")
+    file = folder / "plan.yaml"
+    file.write_text(
+        "arms: [full]\nruns: 1\npools: {adversarial: {count: 1}}\n",
+        "utf-8",
+    )
+    parts = dataclasses.replace(declining(), packs=fakes.ROOT / "packs")
+    assert run(folder, "evaluate", "--plan", str(file), parts=parts) == 0
+    pools = evidence.read(folder / "runs" / STAMP).report.pools
+    assert pools["revenue"] == "gold"
+    assert "adversarial" in set(pools.values())
+    (folder / "r.yaml").unlink()
+    assert run(folder, "evaluate", "--plan", str(file), parts=parts) == 2
+
+
+def test_mutations(
+    folder: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The self-test runs on request and its result is kept.
+
+    Args:
+        folder: The test's folder.
+        capsys: Captures the output.
+    """
+    fakes.settings(folder, evaluation={"mutations": True})
+    serving.catalog(folder / "bundle")
+    swapped: list[Sequence[values.Concept]] = []
+    parts = dataclasses.replace(declining(), swap=swapped.append)
+    bare = ("evaluate", "--plan", str(plan(folder, "[full]")))
+    assert run(folder, *bare, parts=parts) == 2
+    argv = ("evaluate", "--plan", str(plan(folder, "[full]", MUTATED)))
+    assert run(folder, *argv, parts=parts) == 0
+    assert "caught 0 of 1 mutations" in capsys.readouterr().out
+    kept = evidence.read(folder / "runs" / STAMP)
+    assert kept.sensitivity is not None
+    assert (kept.sensitivity.caught, kept.sensitivity.total) == (0, 1)
+    assert len(swapped) == 3 and swapped[0] == swapped[2] != swapped[1]
+    wrong = (
+        "evaluate",
+        "--plan",
+        str(plan(folder, "[full]", "mutations: [x]")),
+    )
+    assert run(folder, *wrong, parts=parts) == 2
+
+
+MUTATED = "mutations: [visibility]\n"
+
+
+def test_archive(
+    folder: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A run is copied under evaluation.archive when it is set.
+
+    Args:
+        folder: The test's folder.
+        capsys: Captures the output.
+    """
+    prefix = "gs://acme-runs/groundwork"
+    fakes.settings(folder, evaluation={"archive": prefix})
+    sent: list[tuple[pathlib.Path, str]] = []
+    parts = dataclasses.replace(
+        declining(), upload=lambda file, uri: sent.append((file, uri))
+    )
+    argv = ("evaluate", "--plan", str(plan(folder, "[full]")))
+    assert run(folder, *argv, parts=parts) == 0
+    assert [uri for _, uri in sent] == [
+        f"{prefix}/{STAMP}/{name}" for name in archive.FILES
+    ]
+    assert f"archived {prefix}/{STAMP}/evidence.json" in (
+        capsys.readouterr().out
+    )
 
 
 def test_unarmed(folder: pathlib.Path) -> None:
@@ -570,4 +860,11 @@ def test_undeployable(folder: pathlib.Path) -> None:
     fakes.settings(folder, deploy=fakes.DEPLOY, access={"mode": "service"})
     assert run(folder, "deploy", path) == 2
     fakes.settings(folder, deploy={**fakes.DEPLOY, "instances": 3})
+    assert run(folder, "deploy", path) == 2
+    unstaffed = {k: v for k, v in fakes.DEPLOY.items() if k != "worker"}
+    fakes.settings(folder, deploy=unstaffed)
+    assert run(folder, "deploy", path) == 2
+    server = fakes.DEPLOY["account"]
+    fakes.settings(folder, deploy={**fakes.DEPLOY, "worker": server})
+    path = admissible(folder, fakes.COMMIT)
     assert run(folder, "deploy", path) == 2

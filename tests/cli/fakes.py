@@ -1,8 +1,10 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 """Fakes: configurations, sources and evidence for the CLI tests."""
 
+import datetime
+import decimal
 import pathlib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import yaml
@@ -12,6 +14,9 @@ from groundwork.core import values
 from groundwork.evaluation import report
 from groundwork.release import gate
 from groundwork.sources import fingerprints
+from groundwork.sources import storage
+from tests.documents import fakes as documents
+from tests.documents import reader
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SIGNING = "s" * 32
@@ -27,9 +32,23 @@ DEPLOY: dict[str, Any] = {
     "project": "acme",
     "region": "us-central1",
     "account": "server@acme.iam.gserviceaccount.com",
+    "worker": "worker@acme.iam.gserviceaccount.com",
     "scheduler": "scheduler@acme.iam.gserviceaccount.com",
     "groups": ["analysts@acme.com"],
 }
+GROUPS = {"analysts@acme.com": "r@acme.com"}
+HEADING = "Quarter ended 31.12.2025"
+UNIT = "(Rs. in lakhs)"
+PRINTED = (
+    ("Profit before tax", "1,200.00"),
+    ("Tax expense", "300.00"),
+    ("Profit for the period", "900.00"),
+)
+STATEMENT = (
+    f"Statement of Profit and Loss {UNIT} Particulars {HEADING} "
+    + " ".join(f"{label} {text}" for label, text in PRINTED)
+)
+SHA = "0123abcd" * 5
 
 
 def settings(folder: pathlib.Path, **blocks: Any) -> pathlib.Path:
@@ -46,7 +65,7 @@ def settings(folder: pathlib.Path, **blocks: Any) -> pathlib.Path:
         "version": "0.5",
         "bundle": {"path": str(folder / "bundle")},
         "server": {"url": "http://localhost:8080", "secret": "SIGNING"},
-        "access": {"mode": "group", "groups": {"analysts": "r@acme.com"}},
+        "access": {"mode": "group", "groups": GROUPS},
     }
     document.update(blocks)
     file = folder / "groundwork.yaml"
@@ -272,3 +291,154 @@ def record(found: list[list[str]], fail: str = "") -> Any:
         return 1 if fail and fail in argv else 0
 
     return run
+
+
+def pdf(scanned: bool = True) -> bytes:
+    """Writes a statement PDF whose first page prints three lines.
+
+    Args:
+        scanned: True to add a second page with no text layer.
+
+    Returns:
+        The PDF's bytes.
+    """
+    return reader.pdf(STATEMENT, scanned)
+
+
+def writer() -> documents.Scripted:
+    """Builds a model that reads the statement's three figures.
+
+    Returns:
+        A writer that replies with the figures printed on page one.
+    """
+    figures = [
+        values.Figure(label, text, 1, HEADING, UNIT) for label, text in PRINTED
+    ]
+    return documents.Scripted(documents.reply(figures))
+
+
+class Bucket:
+    """A Cloud Storage client over objects held in memory.
+
+    Attributes:
+        objects: Each object's bytes, by "bucket/name".
+        reads: The "bucket/name" of every read.
+    """
+
+    def __init__(self, objects: Mapping[str, bytes]) -> None:
+        """Creates the client.
+
+        Args:
+            objects: Each object's bytes, by "bucket/name".
+        """
+        self.objects = dict(objects)
+        self.reads: list[str] = []
+
+    def scan(self, bucket: str, prefix: str, count: int) -> list[storage.Blob]:
+        """Lists the objects under a prefix, at most count of them.
+
+        Args:
+            bucket: The bucket name.
+            prefix: The name prefix.
+            count: The most objects listed.
+
+        Returns:
+            The objects, in reverse name order to prove sorting.
+        """
+        found = [
+            storage.Blob(key.partition("/")[2], len(content))
+            for key, content in self.objects.items()
+            if key.startswith(f"{bucket}/{prefix}")
+        ]
+        return sorted(found, key=lambda blob: blob.name, reverse=True)[:count]
+
+    def read(self, bucket: str, name: str, size: int) -> bytes:
+        """Reads the start of an object.
+
+        Args:
+            bucket: The bucket name.
+            name: The object's name.
+            size: The most bytes read.
+
+        Returns:
+            At most size bytes.
+        """
+        self.reads.append(f"{bucket}/{name}")
+        return self.objects[f"{bucket}/{name}"][:size]
+
+    def permits(self, bucket: str, permission: str) -> bool:
+        """Grants every permission.
+
+        Args:
+            bucket: The bucket name.
+            permission: The permission.
+
+        Returns:
+            True.
+        """
+        del bucket, permission
+        return True
+
+
+class Filer:
+    """An xbrl source that files one fact and records who asked.
+
+    Attributes:
+        asked: The entities whose facts were read.
+    """
+
+    def __init__(self) -> None:
+        """Creates the source."""
+        self.asked: list[str] = []
+
+    def facts(self, entity: str) -> tuple[values.Fact, ...]:
+        """Files PBT for the statement's quarter.
+
+        Args:
+            entity: The entity.
+
+        Returns:
+            One consolidated fact.
+        """
+        self.asked.append(entity)
+        period = values.Period(
+            start=datetime.date(2025, 10, 1),
+            end=datetime.date(2025, 12, 31),
+            span="Q",
+        )
+        return (
+            values.Fact(
+                entity=entity,
+                basis="consolidated",
+                period=period,
+                line="pbt",
+                value=decimal.Decimal("120000000"),
+                currency="INR",
+            ),
+        )
+
+
+class Git:
+    """Runs Git commands as a clone of an empty repository would.
+
+    Attributes:
+        commands: Every command, in order.
+    """
+
+    def __init__(self) -> None:
+        """Creates the runner."""
+        self.commands: list[list[str]] = []
+
+    def __call__(self, argv: list[str]) -> str:
+        """Records one command; a clone creates its folder.
+
+        Args:
+            argv: The command.
+
+        Returns:
+            A commit for rev-parse, else nothing.
+        """
+        self.commands.append(argv)
+        if argv[1] == "clone":
+            pathlib.Path(argv[-1]).mkdir(parents=True)
+        return f"{SHA}\n" if "rev-parse" in argv else ""

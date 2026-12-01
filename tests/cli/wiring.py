@@ -1,6 +1,7 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 """Tests: the wiring builds each implementation from the settings."""
 
+import dataclasses
 import datetime
 import importlib
 import pathlib
@@ -22,9 +23,12 @@ from groundwork.credentials import service
 from groundwork.credentials import user
 from groundwork.credentials import vault as vaults
 from groundwork.documents import pipeline
+from groundwork.documents import reader as readers
 from groundwork.documents.extractors import gemini
 from groundwork.evaluation import harness
 from groundwork.evaluation import plan as plans
+from groundwork.evaluation import suites
+from groundwork.evaluation.mutations import scale
 from groundwork.evaluation.arms import agent
 from groundwork.evaluation.arms import full
 from groundwork.evaluation.arms import managed
@@ -33,12 +37,16 @@ from groundwork.evaluation.runners import cloud
 from groundwork.evaluation.runners import local
 from groundwork.evolve import classify
 from groundwork.release import gate
+from groundwork.server import directory
+from groundwork.server import identity as callers
 from groundwork.server import oauth
 from groundwork.server import parameters
 from groundwork.settings import config
 from groundwork.sources import bigquery
 from groundwork.sources import logs
 from groundwork.sources import storage
+from groundwork.sources import xbrl
+from groundwork.watch import publish
 from groundwork.watch import watcher
 from tests.build import fakes as building
 from tests.cli import fakes
@@ -256,7 +264,8 @@ def test_sources() -> None:
         ({"kind": "bigquery", "projects": ["a", "b"]}, "one project"),
         ({"kind": "logs"}, "needs a project"),
         ({"kind": "storage", "prefixes": ["raw/"]}, "needs a bucket"),
-        ({"kind": "xbrl"}, "cannot be configured"),
+        ({"kind": "xbrl"}, "needs entities"),
+        ({"kind": "xbrl", "entities": ["1"]}, "needs entities"),
         ({"kind": "nosql"}, "no plugin"),
     ],
 )
@@ -270,6 +279,42 @@ def test_unbuildable(entry: dict[str, Any], message: str) -> None:
     settings = settle(sources=[{"name": "x", **entry}])
     with pytest.raises(errors.Invalid, match=message):
         wiring.sources(settings, connect=lambda kind, project: None)
+
+
+FILER = {
+    "name": "filings",
+    "kind": "xbrl",
+    "entities": ["0000320193"],
+    "elements": {"pat": "us-gaap:ProfitLoss"},
+    "agent": "AGENT",
+}
+
+
+def test_xbrl() -> None:
+    """An xbrl source is built by Xbrl.build, its agent by reference."""
+    settings = settle(sources=[FILER])
+    contact = {"AGENT": "Acme Finance ops@acme.com"}
+    found = wiring.sources(settings, connect=None, environ=contact)
+    filed = found["filings"]
+    assert isinstance(filed, xbrl.Xbrl)
+    assert filed.entities == ("0000320193",)
+    assert filed.elements == {"pat": "us-gaap:ProfitLoss"}
+    remote = getattr(filed.fetch, "__self__", None)
+    assert isinstance(remote, xbrl.Remote)
+    assert remote.agent == "Acme Finance ops@acme.com"
+    assert remote.url == wiring.FILINGS
+    assert wiring.filings(found, "filings") == filed.facts
+    other = settle(sources=[{**FILER, "url": "https://x.example/{entity}"}])
+    moved = wiring.sources(other, environ=contact)["filings"]
+    assert getattr(getattr(moved, "fetch"), "__self__").url.startswith(
+        "https://x.example"
+    )
+    with pytest.raises(errors.Invalid, match="sources.filings.agent"):
+        wiring.sources(settings, environ={})
+    with pytest.raises(errors.Invalid, match="no build"):
+        wiring.sources(settings, {"xbrl": logs.Logs}, environ=contact)
+    with pytest.raises(errors.Invalid, match="no XBRL facts"):
+        wiring.filings({"logs": serving.Logbook()}, "logs")
 
 
 def test_impostor() -> None:
@@ -349,11 +394,9 @@ def test_credentials() -> None:
         wiring.credentials(settle(access={"mode": "service"})), service.Service
     )
     mode = wiring.credentials(
-        settle(access={"mode": "group", "groups": {"a": "r@acme.com"}})
+        settle(access={"mode": "group", "groups": fakes.GROUPS})
     )
-    assert isinstance(mode, group.Group) and mode.accounts == {
-        "a": "r@acme.com"
-    }
+    assert isinstance(mode, group.Group) and mode.accounts == fakes.GROUPS
     delegated = wiring.credentials(delegation(), fakes.ENVIRON, keeper())
     assert isinstance(delegated, user.User)
     assert (delegated.client, delegated.secret) == ("client", "password")
@@ -409,11 +452,20 @@ def test_builder() -> None:
     chosen = wiring.history(settings, found)
     assert set(chosen) == {"warehouse"}
     assert getattr(chosen["warehouse"].check, "__self__", None) is source
+    loaded = wiring.packs(settle(packs=["finance"]), fakes.ROOT / "packs")
     with tempfile.TemporaryDirectory() as folder:
         shelf = bundle.Bundle(pathlib.Path(folder))
-        made = wiring.builder(settings, found, building.Scribe(), shelf)
+        made = wiring.builder(
+            settings,
+            found,
+            building.Scribe(),
+            shelf,
+            loaded=tuple(loaded.values()),
+        )
         assert isinstance(made, builder.Builder)
         assert set(made.history) == {"warehouse"}
+        assert made.drafter.packs == (loaded["finance"],)
+        assert "pan" in str(made.drafter.rules)
         reconciler = wiring.reconciler(found, shelf)
         assert isinstance(reconciler, watcher.Watcher)
         assert len(reconciler.sources) == 2
@@ -489,8 +541,8 @@ def loopback(**blocks: Any) -> config.Config:
     Returns:
         The configuration.
     """
-    server = {"url": "http://localhost:8080", "secret": "SIGNING"}
-    return settle(access={"mode": "service"}, server=server, **blocks)
+    blocks.setdefault("server", SERVER)
+    return settle(access={"mode": "service"}, **blocks)
 
 
 def test_authority() -> None:
@@ -508,6 +560,45 @@ def test_authority() -> None:
         wiring.authority(settle(access={"mode": "service"}), fakes.ENVIRON)
     with pytest.raises(errors.Invalid, match="server.secret"):
         wiring.authority(settle(server={"url": "http://x"}), {})
+
+
+def test_authenticator() -> None:
+    """Each access mode names its callers its own way."""
+    authority = wiring.authority(loopback(), fakes.ENVIRON)
+    bearer = wiring.authenticator(delegation(), authority)
+    assert isinstance(bearer, callers.Bearer)
+    grouped = {"mode": "group", "groups": fakes.GROUPS}
+    invoker = settle(access=grouped, deploy=fakes.DEPLOY)
+    assert isinstance(wiring.authenticator(invoker, authority), callers.Bearer)
+    found = directory.Directory()
+    behind = settle(access=grouped, deploy={**fakes.DEPLOY, "number": 42})
+    proxy = wiring.authenticator(behind, authority, found)
+    assert isinstance(proxy, callers.Proxy)
+    assert proxy.directory is found
+    assert proxy.audience == (
+        "/projects/42/locations/us-central1/services/groundwork"
+    )
+    assert wiring.audience(behind) == proxy.audience
+    forced = settle(access=grouped, deploy={**fakes.DEPLOY, "auth": "iap"})
+    with pytest.raises(errors.Invalid, match="deploy.number"):
+        wiring.authenticator(forced, authority)
+    development = {"principal": "dev@acme.com", "enabled": True}
+    alone = loopback(server={**SERVER, "development": development})
+    chosen = wiring.authenticator(alone, authority)
+    assert isinstance(chosen, callers.Development)
+    assert chosen.authenticate({}).name == "dev@acme.com"
+    closed = wiring.authenticator(loopback(), authority)
+    with pytest.raises(errors.Denial):
+        closed.authenticate({})
+    nameless = loopback(server={**SERVER, "development": {"enabled": True}})
+    with pytest.raises(errors.Invalid, match="principal"):
+        wiring.authenticator(nameless, authority)
+    kit = wiring.toolbox(alone, bundle.Bundle(pathlib.Path(".")), {}, None)
+    app = wiring.application(alone, kit, authority, chosen)
+    assert isinstance(app, starlette.applications.Starlette)
+
+
+SERVER = {"url": "http://localhost:8080", "secret": "SIGNING"}
 
 
 def test_spent(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -571,19 +662,63 @@ def test_extractor() -> None:
 
 
 def test_pipeline() -> None:
-    """The pipeline reads one collection with the pack's rules."""
+    """The pipeline reads one collection with the pack's rules.
+
+    The pack's checks.sql always audits the ledger, through the same
+    client; the filed facts, when given, are checked against.
+    """
     settings = settle(
         packs=["finance"],
         documents={"statements": {"bucket": "gs://x/"}},
     )
     loaded = wiring.packs(settings, fakes.ROOT / "packs")
-    reader = gemini.Gemini(building.Scribe(), lambda document: ())
+    extractor = gemini.Gemini(building.Scribe(), lambda document: ())
+    book = documents.Memory()
+    filed = fakes.Filer().facts
     flow = wiring.pipeline(
-        settings, "statements", loaded, reader, documents.Memory()
+        settings, "statements", loaded, extractor, book, filed
     )
     assert isinstance(flow, pipeline.Pipeline)
-    assert flow.extractor is reader
-    assert flow.schema == loaded["finance"].documents["statement"].schema
+    assert flow.extractor is extractor
+    rules = loaded["finance"].documents["statement"]
+    assert flow.schema == rules.schema
+    assert flow.xbrl is filed
+    assert flow.audit is not None
+    assert (flow.audit.client, flow.audit.script) == (book, rules.checks)
+    bare = wiring.pipeline(settings, "statements", loaded, extractor, book)
+    assert bare.xbrl is None
+
+
+def test_recognizer() -> None:
+    """A collection's ocr key feeds Document AI's OCR, else refuses."""
+    processor = "projects/p/locations/eu/processors/ocr"
+    entry = config.Document(bucket="gs://x/", ocr=processor)
+    found = wiring.recognizer("statements", entry)
+    ocr = getattr(found, "__self__", None)
+    assert isinstance(ocr, readers.Ocr)
+    assert (ocr.processor, ocr.location) == (processor, "eu")
+    assert wiring.location("processor") == "us"
+    refuse = wiring.recognizer("statements", config.Document(bucket="x"))
+    with pytest.raises(errors.Invalid, match="documents.statements.ocr"):
+        refuse(b"%PDF", [2])
+
+
+def test_library() -> None:
+    """The library lists PDFs under the path and reads each once."""
+    entry = config.Document(bucket="gs://filings/q/", currency="INR")
+    files = fakes.Bucket({"filings/q/acme/a.pdf": fakes.pdf(False)})
+    found = wiring.Library("q", entry, files, lambda content, pages: ())
+    readings = list(found.readings())
+    assert [r.document.uri for r in readings] == ["gs://filings/q/acme/a.pdf"]
+    document = readings[0].document
+    assert (document.entity, document.pages) == ("acme", 1)
+    assert readings[0].basis == "standalone"
+    assert found.texts(document) == readings[0].texts
+    with pytest.raises(errors.Invalid, match="was not read"):
+        found.texts(dataclasses.replace(document, uri="gs://filings/x"))
+    loose = config.Document(bucket="filings", currency="INR")
+    with pytest.raises(errors.Invalid, match="gs://"):
+        list(wiring.Library("q", loose, files, lambda c, p: ()).readings())
 
 
 def test_evaluation() -> None:
@@ -622,6 +757,28 @@ def test_evaluation() -> None:
     arms = {"full": fakes.Arm("full", values.Answer("1"))}
     made = wiring.harness(chosen, arms, who)
     assert isinstance(made, harness.Harness)
+    assert set(wiring.judges(["number"])) == {"number", "grounding"}
+    picked = wiring.harness(chosen, arms, who, None, wiring.judges([]))
+    assert set(picked.judges) == {"grounding"}
+
+
+def test_suite() -> None:
+    """The packs' suites choose judges, adversaries and mutations."""
+    loaded = wiring.packs(
+        settle(packs=["finance", "retail"]), fakes.ROOT / "packs"
+    )
+    picked = wiring.suite(loaded)
+    assert picked.adversaries == ("absence", "injection")
+    assert picked.mutations == ("scale",)
+    assert {"number", "attestation", "grounding"} <= set(picked.judges)
+    assert wiring.suite({}) == suites.Suite()
+    chosen = plans.parse("arms: [full]\nmutations: [visibility, scale]")
+    made = wiring.mutations(chosen, picked)
+    assert [mutation.name for mutation in made] == ["visibility", "scale"]
+    assert isinstance(made[1], scale.Scale)
+    unknown = plans.parse("arms: [full]\nmutations: [typo]")
+    with pytest.raises(errors.Invalid, match="no mutation"):
+        wiring.mutations(unknown, picked)
 
 
 def test_arms() -> None:
@@ -672,6 +829,30 @@ def test_questions() -> None:
     )
     with pytest.raises(errors.Invalid, match="no adversary"):
         wiring.questions(settle(), unknown, concepts)
+    extra = plans.parse("arms: [full]\npools: {adversarial: {count: 1}}")
+    found = wiring.questions(settle(), extra, concepts, ["absence"])
+    assert {q.family for q in found["adversarial"]} == {"absence"}
+
+
+def test_gold() -> None:
+    """The gold pool reads people's questions from a file."""
+    with tempfile.TemporaryDirectory() as folder:
+        file = pathlib.Path(folder) / "real.yaml"
+        file.write_text(
+            "questions:\n  - {name: q, text: x, family: needle,"
+            " judge: number, gold: {kind: number, value: 7}}\n",
+            "utf-8",
+        )
+        real = settle(evaluation={"real": str(file)})
+        bare = plans.parse("arms: [full]")
+        found = wiring.questions(real, bare, [])
+        assert [q.gold.oracle for q in found["gold"]] == ["authority"]
+        named = plans.parse(f"arms: [full]\npools: {{gold: {{path: {file}}}}}")
+        assert len(wiring.questions(settle(), named, [])["gold"]) == 1
+    assert not wiring.questions(settle(), bare, [])
+    empty = plans.parse("arms: [full]\npools: {gold: {}}")
+    with pytest.raises(errors.Invalid, match="evaluation.real"):
+        wiring.questions(settle(), empty, [])
 
 
 def test_count() -> None:
@@ -692,6 +873,9 @@ def test_policy() -> None:
     deploy = {**fakes.DEPLOY, "gate": {"refusal": {"accuracy": 0.8}}}
     found = wiring.policy(settle(deploy=deploy))
     assert (found.refusals, found.wrong, found.holdout) == (0.8, 0.05, True)
+    assert found.sensitivity == 0.8
+    strict = {**fakes.DEPLOY, "gate": {"sensitivity": 1.0}}
+    assert wiring.policy(settle(deploy=strict)).sensitivity == 1.0
 
 
 def test_digest() -> None:
@@ -759,7 +943,7 @@ def test_commit() -> None:
 def test_release() -> None:
     """The release follows the deploy block and the access mode."""
     grouped = settle(
-        access={"mode": "group", "groups": {"a": "r@acme.com"}},
+        access={"mode": "group", "groups": fakes.GROUPS},
         deploy=fakes.DEPLOY,
     )
     found = wiring.release(grouped, "0123abc", "c0ffee42", first=False)
@@ -768,8 +952,10 @@ def test_release() -> None:
         found.image == "us-central1-docker.pkg.dev/acme/groundwork/groundwork"
     )
     assert found.bundle == "bundle" and found.scheduler.startswith("scheduler")
+    assert found.worker == fakes.DEPLOY["worker"]
+    assert (found.number, found.groups) == ("", ("analysts@acme.com",))
     iap = settle(
-        access={"mode": "group", "groups": {"a": "r@acme.com"}},
+        access={"mode": "group", "groups": fakes.GROUPS},
         deploy={**fakes.DEPLOY, "number": 123},
     )
     assert wiring.release(iap, "0123abc", "c0ffee42").auth == "iap"
@@ -778,12 +964,28 @@ def test_release() -> None:
     unscheduled = {**fakes.DEPLOY, "scheduler": None}
     with pytest.raises(errors.Invalid, match="scheduler"):
         wiring.release(settle(deploy=unscheduled), "0123abc", "c0ffee42")
+    shared = {**fakes.DEPLOY, "worker": fakes.DEPLOY["account"], "groups": []}
+    with pytest.raises(errors.Invalid, match="worker"):
+        wiring.release(settle(deploy=shared), "0123abc", "c0ffee42")
     with pytest.raises(errors.Invalid, match="service"):
         wiring.release(
             settle(access={"mode": "service"}, deploy=fakes.DEPLOY),
             "0123abc",
             "c0ffee42",
         )
+
+
+def test_publisher() -> None:
+    """Watch publishes to watch.remote through the given runner."""
+    with pytest.raises(errors.Invalid, match="watch.remote"):
+        wiring.publisher(settle())
+    git = fakes.Git()
+    found = wiring.publisher(settle(watch={"remote": "origin"}), git)
+    assert isinstance(found, publish.Publisher)
+    assert (found.remote, found.run) == ("origin", git)
+    assert wiring.publisher(settle(watch={"remote": "o"})).run is (
+        publish.execute
+    )
 
 
 def test_execute(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2,10 +2,11 @@
 """Evidence: one evaluation's verdicts, kept for the gate.
 
 The report's JSON is a summary for machines to read; the gate needs
-the verdicts themselves, with what they evaluated. evaluate writes
-them here beside the report, and deploy and evolve read them back.
-Values that JSON cannot hold, such as decimals and dates, are kept as
-their text.
+the verdicts themselves, with what they evaluated: the audits each
+family's dual gold passed and, when the harness tested itself, how
+many mutations it caught. evaluate writes them here beside the
+report, and deploy and evolve read them back. Values that JSON cannot
+hold, such as decimals and dates, are kept as their text.
 
 Typical use:
 
@@ -35,6 +36,7 @@ from typing import Any
 from groundwork.core import errors
 from groundwork.core import values
 from groundwork.evaluation import report
+from groundwork.evaluation import sensitivity
 from groundwork.release import gate
 from groundwork.server import server
 
@@ -52,6 +54,7 @@ def dump(kept: gate.Evidence) -> str:
         The JSON text.
     """
     result = kept.report
+    measured = kept.sensitivity
     return json.dumps(
         {
             "version": VERSION,
@@ -60,10 +63,52 @@ def dump(kept: gate.Evidence) -> str:
             "seed": result.seed,
             "resamples": result.resamples,
             "pools": dict(result.pools),
+            "audits": server.plain(dict(result.audits)),
+            "sensitivity": server.plain(measured),
             "trials": server.plain(result.trials),
             "verdicts": server.plain(result.verdicts),
         },
         indent=2,
+    )
+
+
+def audits(node: object) -> dict[str, report.Audit]:
+    """Reads the audits each family's dual gold passed.
+
+    Args:
+        node: The parsed audits, or None for evidence without them.
+
+    Returns:
+        Each family's audit, by family name.
+    """
+    if node is None:
+        return {}
+    return {
+        str(family): report.Audit(
+            relations=bool(mapping(entry, "audit").get("relations", False)),
+            passed=bool(mapping(entry, "audit").get("passed", False)),
+        )
+        for family, entry in mapping(node, "audits").items()
+    }
+
+
+def caught(node: object) -> sensitivity.Sensitivity | None:
+    """Reads the harness's mutation self-test, if it ran.
+
+    Args:
+        node: The parsed self-test, or None when it did not run.
+
+    Returns:
+        The sensitivity, or None.
+    """
+    if node is None:
+        return None
+    fields = mapping(node, "sensitivity")
+    detail = mapping(fields.get("detail", {}), "sensitivity.detail")
+    return sensitivity.Sensitivity(
+        caught=int(fields["caught"]),
+        total=int(fields["total"]),
+        detail={str(name): str(words) for name, words in detail.items()},
     )
 
 
@@ -239,11 +284,13 @@ def parse(text: str) -> gate.Evidence:
             trials=tuple(trial(node) for node in fields["trials"]),
             seed=int(fields["seed"]),
             resamples=int(fields["resamples"]),
+            audits=audits(fields.get("audits")),
         )
         return gate.Evidence(
             report=result,
             commit=str(fields["commit"]),
             config=str(fields["config"]),
+            sensitivity=caught(fields.get("sensitivity")),
         )
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         raise errors.Invalid(f"evidence: {error}") from error

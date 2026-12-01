@@ -3,9 +3,10 @@
 
 Each command reads groundwork.yaml, asks the wiring for what it needs
 and tells one part of the story: init writes the configuration,
-preflight checks each source's access, build drafts concepts, verify
-records a review, watch reconciles, extract reads statements, serve
-answers over MCP, evaluate runs the harness, evolve explains the
+preflight checks each source's access, build drafts concepts with the
+packs, verify records a review, watch reconciles and pushes a branch,
+extract reads statements from Cloud Storage, serve answers over MCP,
+evaluate runs the harness and its self-test, evolve explains the
 failures and deploy ships what the gate admits.
 
 Exit codes: 0 when the command succeeded, 1 when a check failed, and
@@ -27,20 +28,27 @@ import os
 import pathlib
 import shlex
 import sys
-from collections.abc import Callable, Mapping, Sequence
+import tempfile
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from groundwork.build import drafts
 from groundwork.build import verify as reviews
+from groundwork.bundle import bundle as bundles
 from groundwork.cli import evidence
 from groundwork.cli import wiring
 from groundwork.core import errors
 from groundwork.core import seams
 from groundwork.core import values
+from groundwork.evaluation import harness as harnesses
 from groundwork.evaluation import plan as plans
+from groundwork.evaluation import sensitivity
 from groundwork.evolve import report as lessons
+from groundwork.packs import pack
+from groundwork.release import archive
 from groundwork.release import gate
 from groundwork.settings import config
 from groundwork.settings import template
+from groundwork.watch import watcher
 
 CONFIG = "groundwork.yaml"
 RUNS = pathlib.Path("runs")
@@ -310,8 +318,14 @@ def build(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     settings = settle(arguments)
     found = gather(settings, parts)
     author = parts.writer or wiring.writer(settings)
+    loaded = wiring.packs(settings, parts.packs or wiring.PACKS)
     made = wiring.builder(
-        settings, found, author, wiring.shelf(settings), clock(parts)
+        settings,
+        found,
+        author,
+        wiring.shelf(settings),
+        clock(parts),
+        tuple(loaded.values()),
     )
     result = made.build(arguments.source, clock(parts)())
     print(
@@ -350,8 +364,28 @@ def verify(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     return 0
 
 
+def tally(result: watcher.Report) -> None:
+    """Prints what one reconcile found and proposed.
+
+    Args:
+        result: The reconcile's report.
+    """
+    print(
+        f"{len(result.changes)} changes, {len(result.facts)} concepts"
+        f" updated, {len(result.proposals)} proposals for review"
+    )
+    for proposal in result.proposals:
+        print(f"review: {proposal}")
+
+
 def watch(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     """Reconciles the bundle with one source or all of them.
+
+    With watch.remote set, as in the job, the bundle's repository is
+    cloned into a working folder, the clone is reconciled, and its
+    edits are pushed on a dated branch, never to main, for a person or
+    CI to open a pull request from. Without it, the local bundle is
+    reconciled and the edits stay there.
 
     Args:
         arguments: The parsed command line.
@@ -363,21 +397,142 @@ def watch(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     Raises:
         groundwork.core.errors.Invalid: Two different sources are
             named.
+        groundwork.core.errors.Error: A Git command failed.
     """
     name = arguments.target or arguments.source
     if arguments.target and arguments.source not in (None, arguments.target):
         raise errors.Invalid("name one source, not two")
     settings = settle(arguments)
     found = gather(settings, parts)
-    keeper = wiring.reconciler(found, wiring.shelf(settings), clock(parts))
-    result = keeper.reconcile(name)
-    print(
-        f"{len(result.changes)} changes, {len(result.facts)} concepts"
-        f" updated, {len(result.proposals)} proposals for review"
-    )
-    for proposal in result.proposals:
-        print(f"review: {proposal}")
+    if not settings.watch.remote:
+        shelf = wiring.shelf(settings)
+        tally(wiring.reconciler(found, shelf, clock(parts)).reconcile(name))
+        print(
+            f"the edits stay in {shelf.root}; set watch.remote to push"
+            " them on a branch"
+        )
+        return 0
+    publisher = wiring.publisher(settings, parts.git)
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder) / "bundle"
+        publisher.run(
+            ["git", "clone", "--quiet", "--", publisher.remote, str(root)]
+        )
+        shelf = bundles.Bundle(root)
+        result = wiring.reconciler(found, shelf, clock(parts)).reconcile(name)
+        tally(result)
+        pushed = publisher.publish(root, result, clock(parts)().date())
+    if pushed is None:
+        print("nothing to publish; no branch was pushed")
+    else:
+        print(
+            f"pushed branch {pushed.branch} at {pushed.commit};"
+            " open a pull request from it to main"
+        )
     return 0
+
+
+def filings(
+    settings: config.Config, name: str, parts: wiring.Overrides
+) -> wiring.Filings | None:
+    """Gives the filed facts a collection's figures are checked with.
+
+    Only the xbrl source documents.<name>.xbrl names is built.
+
+    Args:
+        settings: The configuration.
+        name: The collection's name.
+        parts: The overrides.
+
+    Returns:
+        The xbrl source's facts method, or None when the collection
+        names no xbrl source.
+
+    Raises:
+        groundwork.core.errors.Invalid: The source cannot be built or
+            reads no facts.
+    """
+    label = wiring.collection(settings, name).xbrl
+    if label is None:
+        return None
+    found = parts.sources
+    if found is None:
+        chosen = [entry for entry in settings.sources if entry.name == label]
+        narrowed = settings.model_copy(update={"sources": tuple(chosen)})
+        found = wiring.sources(
+            narrowed,
+            parts.plugins,
+            parts.connect,
+            parts.identity,
+            environment(parts),
+        )
+    return wiring.filings(found, label)
+
+
+def collect(
+    settings: config.Config,
+    name: str,
+    loaded: Mapping[str, pack.Pack],
+    parts: wiring.Overrides,
+) -> int:
+    """Reads one collection's documents into the ledger.
+
+    Without overrides, the documents are listed and read from Cloud
+    Storage as the running identity, and page text comes from each
+    PDF's text layer, or from OCR for scanned pages.
+
+    Args:
+        settings: The configuration.
+        name: The collection's name.
+        loaded: The loaded packs.
+        parts: The overrides.
+
+    Returns:
+        How many facts were held for review.
+
+    Raises:
+        groundwork.core.errors.Invalid: The collection, its kind, its
+            extractor or a document cannot be read.
+    """
+    entry = wiring.collection(settings, name)
+    readings: Iterable[wiring.Reading]
+    pages = None
+    if parts.documents is not None:
+        readings = parts.documents(name)
+    else:
+        library = wiring.Library(
+            name,
+            entry,
+            parts.files or wiring.files(parts.identity),
+            parts.ocr or wiring.recognizer(name, entry),
+        )
+        readings, pages = library.readings(), library.texts
+    chosen = parts.extractor or wiring.extractor(
+        settings, name, wiring.genre(name, loaded), parts.writer, pages
+    )
+    flow = wiring.pipeline(
+        settings,
+        name,
+        loaded,
+        chosen,
+        parts.book,
+        filings(settings, name, parts),
+    )
+    held = 0
+    for reading in readings:
+        result = flow.run(
+            reading.document,
+            reading.texts,
+            reading.entity,
+            reading.basis,
+            reading.currency,
+        )
+        held += len(result.held)
+        print(
+            f"{name}: {reading.document.uri}: {result.status},"
+            f" {len(result.loaded)} loaded, {len(result.held)} held"
+        )
+    return held
 
 
 def extract(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
@@ -391,35 +546,14 @@ def extract(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
         Zero when every fact was loaded, one when any was held.
 
     Raises:
-        groundwork.core.errors.Invalid: The collection is unknown, or
-            no document reader is wired.
+        groundwork.core.errors.Invalid: A collection is unknown or
+            cannot be read.
     """
     settings = settle(arguments)
     names = [arguments.collection] if arguments.collection else []
     names = names or sorted(settings.documents)
     loaded = wiring.packs(settings, parts.packs or wiring.PACKS)
-    if parts.documents is None:
-        raise errors.Invalid(
-            "extract needs a reader of document page text; none is wired"
-        )
-    held = 0
-    for name in names:
-        flow = wiring.pipeline(
-            settings, name, loaded, parts.extractor, parts.book
-        )
-        for reading in parts.documents(name):
-            result = flow.run(
-                reading.document,
-                reading.texts,
-                reading.entity,
-                reading.basis,
-                reading.currency,
-            )
-            held += len(result.held)
-            print(
-                f"{name}: {reading.document.uri}: {result.status},"
-                f" {len(result.loaded)} loaded, {len(result.held)} held"
-            )
+    held = sum(collect(settings, name, loaded, parts) for name in names)
     return FAILED if held else 0
 
 
@@ -444,7 +578,8 @@ def serve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
         clock(parts),
     )
     authority = parts.authority or wiring.authority(settings, environ)
-    app = wiring.application(settings, kit, authority)
+    guard = wiring.authenticator(settings, authority, parts.directory)
+    app = wiring.application(settings, kit, authority, guard)
     if parts.serve is not None:
         parts.serve(app)
     else:
@@ -482,11 +617,63 @@ def contestants(
     return {name: parts.arms[name] for name in chosen.arms}
 
 
+def probe(
+    settings: config.Config,
+    built: harnesses.Harness,
+    pools: Mapping[str, Sequence[values.Question]],
+    concepts: Sequence[values.Concept],
+    defects: Sequence[seams.Mutation],
+    parts: wiring.Overrides,
+) -> sensitivity.Sensitivity | None:
+    """Runs the mutation self-test, when evaluation.mutations asks.
+
+    Each mutation is published to the bundle the product arm serves,
+    its holdout questions are asked again, and the original concepts
+    are published back, whatever happened.
+
+    Args:
+        settings: The configuration.
+        built: The harness the trials ran in.
+        pools: The questions, by pool.
+        concepts: The bundle's original concepts.
+        defects: The mutations to apply.
+        parts: The overrides.
+
+    Returns:
+        How many mutations the harness caught, or None when the
+        self-test is off.
+
+    Raises:
+        groundwork.core.errors.Invalid: The product arm is unknown or
+            no mutation is chosen.
+    """
+    if not settings.evaluation.mutations:
+        return None
+    if not defects:
+        raise errors.Invalid(
+            "evaluation.mutations is on, but neither the plan nor a pack"
+            " names a mutation"
+        )
+    flat = [question for found in pools.values() for question in found]
+    swap = parts.swap or wiring.shelf(settings).publish
+    measured = sensitivity.measure(built, flat, concepts, defects, swap)
+    print(
+        f"the harness caught {measured.caught} of {measured.total}"
+        " mutations"
+    )
+    return measured
+
+
 def evaluate(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     """Runs the harness and writes the report and its evidence.
 
-    The report goes to runs/<timestamp>/ as report.md, report.json
-    and evidence.json, the last for the gate.
+    The questions come from the plan's pools, people's verified
+    questions among them, with the packs' adversaries; the judges are
+    those the packs and questions name. With evaluation.mutations on,
+    the harness then tests itself. The report goes to
+    runs/<timestamp>/ as report.md, report.json and evidence.json, the
+    last for the gate, and the folder is copied under
+    evaluation.archive when it is set.
 
     Args:
         arguments: The parsed command line.
@@ -494,37 +681,50 @@ def evaluate(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
 
     Returns:
         Zero.
+
+    Raises:
+        groundwork.core.errors.Invalid: The plan, a pool, a pack's
+            suite or an arm is invalid.
     """
     settings = settle(arguments)
     chosen = plans.load(
         pathlib.Path(arguments.plan or settings.evaluation.plan)
     )
     shelf = wiring.shelf(settings)
-    pools = wiring.questions(settings, chosen, shelf.load())
-    if "gold" in chosen.pools:
-        print("note: the gold pool has no reader yet and was left out")
+    concepts = shelf.load()
+    picked = wiring.suite(wiring.packs(settings, parts.packs or wiring.PACKS))
+    pools = wiring.questions(settings, chosen, concepts, picked.adversaries)
     if arguments.split:
         split = values.Split(arguments.split)
         pools = {
             name: [entry for entry in found if entry.split == split]
             for name, found in pools.items()
         }
+    named = [q.judge for found in pools.values() for q in found]
     environ = environment(parts)
     built = wiring.harness(
         chosen,
         contestants(settings, chosen, parts),
         wiring.principals(settings),
         environ,
+        wiring.judges([*picked.judges, *named]),
     )
-    result = built.run(pools, chosen.runs, settings.evaluation.split.seed)
+    seed = settings.evaluation.split.seed
+    result = built.run(pools, chosen.runs, seed)
+    defects = wiring.mutations(chosen, picked)
+    measured = probe(settings, built, pools, concepts, defects, parts)
     sha = parts.commit or wiring.commit(shelf.root, environ)
-    kept = gate.Evidence(result, sha, wiring.digest(settings))
+    kept = gate.Evidence(result, sha, wiring.digest(settings), measured)
     folder = RUNS / clock(parts)().strftime(STAMP)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "report.md").write_text(result.markdown(), encoding="utf-8")
     (folder / "report.json").write_text(result.json(), encoding="utf-8")
     (folder / evidence.NAME).write_text(evidence.dump(kept), encoding="utf-8")
     print(f"wrote {folder}")
+    if settings.evaluation.archive:
+        keeper = archive.Archive(parts.upload)
+        for uri in keeper.store(folder, settings.evaluation.archive):
+            print(f"archived {uri}")
     return 0
 
 

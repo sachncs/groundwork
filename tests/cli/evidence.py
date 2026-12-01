@@ -1,6 +1,7 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 """Tests: evidence is written and read back for the gate."""
 
+import dataclasses
 import decimal
 import json
 import pathlib
@@ -12,6 +13,7 @@ from groundwork.cli import evidence
 from groundwork.core import errors
 from groundwork.core import values
 from groundwork.evaluation import report
+from groundwork.evaluation import sensitivity
 from groundwork.release import gate
 from tests.cli import fakes
 
@@ -73,8 +75,12 @@ def rich() -> gate.Evidence:
         trials=(trial, other),
         seed=3,
         resamples=50,
+        audits={"ambiguity": report.Audit(relations=True, passed=False)},
     )
-    return gate.Evidence(result, fakes.COMMIT, "c0ffee42")
+    measured = sensitivity.Sensitivity(
+        caught=1, total=2, detail={"scale": "caught", "join": "missed"}
+    )
+    return gate.Evidence(result, fakes.COMMIT, "c0ffee42", measured)
 
 
 def test_roundtrip() -> None:
@@ -93,6 +99,23 @@ def test_roundtrip() -> None:
     assert first.answer.concepts == ("metrics/pat",)
     assert second.answer is None and not second.passed
     assert result.markdown() == kept.report.markdown()
+    assert result.audits == kept.report.audits
+    assert back.sensitivity == kept.sensitivity
+    assert back.sensitivity is not None and back.sensitivity.ratio == 0.5
+
+
+def test_unmeasured() -> None:
+    """Evidence without audits or a self-test reads back without them.
+
+    Older evidence holds neither key at all.
+    """
+    kept = dataclasses.replace(rich(), sensitivity=None)
+    back = evidence.parse(evidence.dump(kept))
+    assert back.sensitivity is None
+    fields = json.loads(evidence.dump(kept))
+    del fields["audits"], fields["sensitivity"]
+    older = evidence.parse(json.dumps(fields))
+    assert older.report.audits == {} and older.sensitivity is None
 
 
 def test_folder() -> None:

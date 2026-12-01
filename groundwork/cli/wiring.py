@@ -4,8 +4,11 @@
 Every other chapter takes its collaborators through constructors.
 This module reads the configuration and builds them: sources from
 their entry points, credentials for the access mode, the bundle,
-search, access, tools and the OAuth authority, the builder and the
-watcher, the document pipeline, packs, the evaluation harness, and the
+search, access, tools, the OAuth authority and the authenticator in
+front of the server, the builder with its packs, the watcher and the
+publisher of its branch, the library a collection's documents are
+read from and the pipeline they go through, the evaluation harness
+with the packs' suites and the mutations it tests itself with, and the
 release that ships. Each factory takes the configuration plus the
 collaborators a test may want to replace, so every command can run
 against fakes and no test reaches a cloud.
@@ -38,7 +41,14 @@ import os
 import pathlib
 import subprocess
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from typing import Any
 
 import starlette.applications
@@ -57,16 +67,20 @@ from groundwork.credentials import group
 from groundwork.credentials import service
 from groundwork.credentials import user
 from groundwork.credentials import vault as vaults
+from groundwork.documents import assertions
 from groundwork.documents import checks
 from groundwork.documents import ledger
 from groundwork.documents import locator
 from groundwork.documents import normalizer
 from groundwork.documents import pipeline as pipelines
+from groundwork.documents import reader as readers
 from groundwork.documents.extractors import bigquery as generative
 from groundwork.documents.extractors import documentai
 from groundwork.documents.extractors import gemini
 from groundwork.evaluation import harness as harnesses
 from groundwork.evaluation import plan as plans
+from groundwork.evaluation import questions as verified
+from groundwork.evaluation import suites
 from groundwork.evaluation.adversaries import absence
 from groundwork.evaluation.adversaries import injection
 from groundwork.evaluation.adversaries import intruder
@@ -88,6 +102,11 @@ from groundwork.evaluation.judges import refusal
 from groundwork.evaluation.judges import rows
 from groundwork.evaluation.judges import schema
 from groundwork.evaluation.judges import sets
+from groundwork.evaluation.mutations import attester
+from groundwork.evaluation.mutations import description
+from groundwork.evaluation.mutations import join
+from groundwork.evaluation.mutations import scale
+from groundwork.evaluation.mutations import visibility as exposure
 from groundwork.evaluation.runners import cloud
 from groundwork.evaluation.runners import local
 from groundwork.evolve import classify
@@ -97,6 +116,8 @@ from groundwork.release import gate
 from groundwork.release import plan as releases
 from groundwork.retrieval import search
 from groundwork.server import access
+from groundwork.server import directory as directories
+from groundwork.server import identity as callers
 from groundwork.server import oauth
 from groundwork.server import parameters
 from groundwork.server import server
@@ -105,6 +126,7 @@ from groundwork.settings import config
 from groundwork.sources import bigquery
 from groundwork.sources import logs
 from groundwork.sources import storage
+from groundwork.watch import publish
 from groundwork.watch import watcher
 
 GROUP = "groundwork.sources"
@@ -114,15 +136,28 @@ DEFAULT = "default"
 COMMIT = "GROUNDWORK_COMMIT"
 PACKS = pathlib.Path("packs")
 COUNT = 8
+LISTING = 10000
+PDF = ".pdf"
+FILINGS = "https://data.sec.gov/api/xbrl/companyfacts/CIK{entity}.json"
+AUDIENCE = "/projects/{}/locations/{}/services/{}"
 ADVERSARIES: Mapping[str, Callable[[], seams.Adversary]] = {
     "absence": absence.Absence,
     "injection": injection.Injection,
     "intruder": intruder.Intruder,
     "needle": needle.Needle,
 }
+MUTATIONS: Mapping[str, Callable[[], seams.Mutation]] = {
+    "attester": attester.Attester,
+    "description": description.Description,
+    "join": join.Join,
+    "scale": scale.Scale,
+    "visibility": exposure.Visibility,
+}
 
 Connect = Callable[[str, str], object]
 Secrets = Callable[[str], str]
+Recognize = Callable[[bytes, Sequence[int]], Sequence[str]]
+Filings = Callable[[str], Sequence[values.Fact]]
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -169,9 +204,21 @@ class Overrides:
         environ: The environment secrets and runners read.
         extractor: Reads figures from document pages.
         book: The ledger's BigQuery client.
-        documents: Lists the documents of a collection, by name.
+        documents: Lists the documents of a collection, by name,
+            instead of reading them from Cloud Storage.
         commit: The bundle commit, instead of asking Git.
         packs: The folder that holds the domain packs.
+        files: The Cloud Storage client extract lists and reads
+            documents with, instead of one as the running identity.
+        ocr: Recognizes pages without a text layer, instead of the
+            collection's Document AI processor.
+        swap: Serves concepts to the product arm during the
+            mutation self-test, instead of writing the bundle.
+        upload: Writes one run file to one gs:// URI, instead of
+            Cloud Storage.
+        git: Runs one Git command for watch and returns its output.
+        directory: Finds a caller's groups behind IAP, instead of
+            Cloud Identity.
     """
 
     sources: Mapping[str, seams.Source] | None = None
@@ -192,6 +239,12 @@ class Overrides:
     documents: Callable[[str], Iterable[Reading]] | None = None
     commit: str | None = None
     packs: pathlib.Path | None = None
+    files: storage.Client | None = None
+    ocr: Recognize | None = None
+    swap: Callable[[Sequence[values.Concept]], None] | None = None
+    upload: Callable[[pathlib.Path, str], None] | None = None
+    git: publish.Run | None = None
+    directory: directories.Directory | None = None
 
 
 def now() -> datetime.datetime:
@@ -364,8 +417,43 @@ def prefixes(entry: config.Source) -> list[str]:
     return found
 
 
+def filer(
+    entry: config.Source, plugin: Any, environ: Mapping[str, str]
+) -> object:
+    """Builds an xbrl source through its plugin's build.
+
+    The User-Agent contact is read from the reference sources.<name>.
+    agent names, never from the file itself.
+
+    Args:
+        entry: The source's configuration.
+        plugin: The source class its kind's entry point names, whose
+            build makes the source from plain settings.
+        environ: The environment the agent reference is read from.
+
+    Returns:
+        What the plugin built.
+
+    Raises:
+        groundwork.core.errors.Invalid: The plugin has no build, the
+            source names no entities or elements, the agent is not
+            configured, or build refuses the settings.
+    """
+    build = getattr(plugin, "build", None)
+    if not callable(build):
+        raise errors.Invalid(f"the {entry.kind} plugin has no build")
+    if not entry.entities or not entry.elements:
+        raise errors.Invalid(f"source {entry.name} needs entities, elements")
+    contact = reveal(entry.agent, f"sources.{entry.name}.agent", environ)
+    url = entry.url or FILINGS
+    return build(entry.name, entry.entities, entry.elements, url, contact)
+
+
 def source(
-    entry: config.Source, plugin: Callable[..., Any], connect: Connect
+    entry: config.Source,
+    plugin: Callable[..., Any],
+    connect: Connect,
+    environ: Mapping[str, str] | None = None,
 ) -> seams.Source:
     """Builds one source from its configuration and plugin class.
 
@@ -373,6 +461,8 @@ def source(
         entry: The source's configuration.
         plugin: The source class its kind's entry point names.
         connect: Builds the source's own client from kind and project.
+        environ: The environment references are read from; by default
+            the process's own.
 
     Returns:
         The source.
@@ -382,7 +472,11 @@ def source(
             from groundwork.yaml, a key it needs is missing, or the
             plugin does not build a Source.
     """
-    if entry.kind == "bigquery":
+    if entry.kind == "xbrl":
+        found = filer(
+            entry, plugin, os.environ if environ is None else environ
+        )
+    elif entry.kind == "bigquery":
         project = single(entry)
         found = plugin(
             entry.name, connect(entry.kind, project), project, entry.datasets
@@ -413,6 +507,7 @@ def sources(
     classes: Mapping[str, Callable[..., Any]] | None = None,
     connect: Connect | None = None,
     identity: object = None,
+    environ: Mapping[str, str] | None = None,
 ) -> dict[str, seams.Source]:
     """Builds every configured source, in configuration order.
 
@@ -424,6 +519,8 @@ def sources(
             project; by default the real client, running as identity.
         identity: The credentials sources survey with; by default the
             running identity's read-only credentials.
+        environ: The environment references, such as an xbrl
+            source's agent, are read from.
 
     Returns:
         Each source, by name.
@@ -454,8 +551,29 @@ def sources(
     for entry in settings.sources:
         if entry.kind not in found:
             raise errors.Invalid(f"no plugin serves source kind {entry.kind}")
-        built[entry.name] = source(entry, found[entry.kind], chosen)
+        built[entry.name] = source(entry, found[entry.kind], chosen, environ)
     return built
+
+
+def filings(found: Mapping[str, seams.Source], name: str) -> Filings:
+    """Gives the filed facts of the xbrl source a collection names.
+
+    Args:
+        found: The sources, by name.
+        name: The xbrl source's name.
+
+    Returns:
+        The source's facts method, which reads an entity's facts.
+
+    Raises:
+        groundwork.core.errors.Invalid: No source has the name, or it
+            reads no XBRL facts.
+    """
+    method = getattr(found.get(name), "facts", None)
+    if not callable(method):
+        raise errors.Invalid(f"source {name} reads no XBRL facts")
+    reads: Filings = method
+    return reads
 
 
 def executors(
@@ -634,8 +752,12 @@ def builder(
     author: seams.Writer,
     bundle: bundles.Bundle,
     clock: Callable[[], datetime.datetime] = now,
+    loaded: Sequence[pack.Pack] = (),
 ) -> builders.Builder:
     """Builds the builder that drafts concepts from the sources.
+
+    The packs come in with the drafter, so the build publishes their
+    glossaries and metrics and applies their sensitivity rules.
 
     Args:
         settings: The configuration.
@@ -643,13 +765,20 @@ def builder(
         author: The model that drafts text.
         bundle: The bundle written to.
         clock: Reads the current moment for generated events.
+        loaded: The loaded domain packs.
 
     Returns:
         The builder, with history for every opted-in source.
+
+    Raises:
+        groundwork.core.errors.Invalid: A pack's sensitivity rules
+            are malformed.
     """
     return builders.Builder(
         list(found.values()),
-        drafts.Drafter(author, settings.bundle.producer, clock),
+        drafts.Drafter(
+            author, settings.bundle.producer, clock, packs=tuple(loaded)
+        ),
         joins.Joiner,
         bundle,
         validation.validate,
@@ -774,10 +903,89 @@ def authority(
     )
 
 
+def auth(settings: config.Config) -> str:
+    """Names how callers reach the service, as deploy.auth sets it.
+
+    Args:
+        settings: The configuration.
+
+    Returns:
+        deploy.auth when set; otherwise "oauth" in user mode, and in
+        the other modes "iap" when deploy.number is set, else
+        "invoker".
+    """
+    target = settings.deploy
+    if target is not None and target.auth is not None:
+        return target.auth
+    if settings.access.mode == "user":
+        return "oauth"
+    return "iap" if target is not None and target.number else "invoker"
+
+
+def audience(settings: config.Config) -> str:
+    """Names the audience IAP signs its assertions for.
+
+    It is Cloud Run's format for IAP on a service:
+    /projects/NUMBER/locations/REGION/services/NAME.
+
+    Args:
+        settings: The configuration.
+
+    Returns:
+        The audience, from deploy.number, region and service.
+
+    Raises:
+        groundwork.core.errors.Invalid: There is no deploy block or
+            it names no project number.
+    """
+    target = settings.deploy
+    if target is None or not target.number:
+        raise errors.Invalid("IAP needs deploy.number for its audience")
+    return AUDIENCE.format(target.number, target.region, target.service)
+
+
+def authenticator(
+    settings: config.Config,
+    issuer: oauth.Authority,
+    directory: directories.Directory | None = None,
+) -> callers.Authenticator:
+    """Chooses who names each request's caller, by access mode.
+
+    User mode, and group mode behind run.invoker, read this server's
+    own OAuth tokens. Group mode behind IAP reads IAP's assertion and
+    asks the directory for the caller's groups. Service mode names
+    server.development's principal, and only when it is enabled.
+
+    Args:
+        settings: The configuration.
+        issuer: The OAuth authority, for bearer tokens.
+        directory: Finds a caller's groups; by default Cloud Identity.
+
+    Returns:
+        The authenticator.
+
+    Raises:
+        groundwork.core.errors.Invalid: Development callers are
+            enabled with no principal, or IAP has no audience.
+    """
+    mode = settings.access.mode
+    if mode == "service":
+        chosen = settings.server.development
+        if chosen.enabled and not chosen.principal:
+            raise errors.Invalid("server.development.principal is not set")
+        principal = values.Principal(name=chosen.principal or "development")
+        return callers.Development(principal, chosen.enabled)
+    if mode == "group" and auth(settings) == "iap":
+        found = directory or directories.Directory()
+        return callers.Proxy(audience(settings), found)
+    return callers.Bearer(issuer)
+
+
 def application(
     settings: config.Config,
     kit: tools.Tools,
     issuer: oauth.Authority,
+    guard: callers.Authenticator | None = None,
 ) -> starlette.applications.Starlette:
     """Builds the MCP server as a stateless web application.
 
@@ -785,16 +993,14 @@ def application(
         settings: The configuration.
         kit: The tools.
         issuer: The OAuth authority.
+        guard: Names each request's caller; by default a bearer over
+            the authority. Only a bearer gets the OAuth routes.
 
     Returns:
         The ASGI application.
-
-    Raises:
-        groundwork.core.errors.Invalid: The transport is not
-            streamable HTTP.
     """
-    app = server.build(kit, issuer, settings.server.transport)
-    return server.web(app, issuer)
+    app = server.build(kit, issuer, settings.server.transport, guard)
+    return server.web(app, issuer, guard)
 
 
 def packs(
@@ -845,6 +1051,200 @@ def genre(name: str, loaded: Mapping[str, pack.Pack]) -> pack.Kind:
     raise errors.Invalid(f"no pack defines a document kind for {name}")
 
 
+def collection(settings: config.Config, name: str) -> config.Document:
+    """Finds one document collection's settings.
+
+    Args:
+        settings: The configuration.
+        name: The collection's name.
+
+    Returns:
+        documents.<name>.
+
+    Raises:
+        groundwork.core.errors.Invalid: No collection has the name.
+    """
+    if name not in settings.documents:
+        raise errors.Invalid(f"no document collection named {name!r}")
+    return settings.documents[name]
+
+
+def files(identity: object = None) -> storage.Client:
+    """Builds the Cloud Storage client extract reads documents with.
+
+    Args:
+        identity: The credentials it runs as; by default the running
+            identity's read-only credentials, the worker's in a job.
+
+    Returns:
+        The client.
+    """
+    return storage.reach(adc() if identity is None else identity)
+
+
+def location(processor: str) -> str:
+    """Reads a Document AI processor's region from its name.
+
+    Args:
+        processor: The processor's resource name, such as
+            "projects/p/locations/eu/processors/x".
+
+    Returns:
+        The region, or "us" when the name gives none.
+    """
+    _, marker, rest = processor.partition("/locations/")
+    return rest.split("/", 1)[0] if marker and rest else "us"
+
+
+def recognizer(name: str, entry: config.Document) -> Recognize:
+    """Chooses how a collection's pages without text are read.
+
+    Args:
+        name: The collection's name, for messages.
+        entry: The collection's settings.
+
+    Returns:
+        Document AI's Enterprise OCR over documents.<name>.ocr, or,
+        when it is not set, a recognizer that refuses.
+    """
+    if entry.ocr:
+        return readers.Ocr(entry.ocr, location(entry.ocr)).recognize
+
+    def refuse(content: bytes, pages: Sequence[int]) -> Sequence[str]:
+        """Refuses to read scanned pages without a processor.
+
+        Args:
+            content: The PDF's bytes; unused.
+            pages: The pages that have no text layer.
+
+        Raises:
+            groundwork.core.errors.Invalid: Always.
+        """
+        del content
+        raise errors.Invalid(
+            f"pages {list(pages)} have no text layer and"
+            f" documents.{name}.ocr is not set"
+        )
+
+    return refuse
+
+
+class Library:
+    """Reads one collection's PDFs from Cloud Storage, page by page.
+
+    Each PDF lies in a folder named for its reporting entity, directly
+    under the collection's bucket path. Its bytes are read once: their
+    digest names the document, and the reader takes each page's text
+    layer, sending pages that have none to OCR. The pages are kept,
+    so an extractor that reads page text asks no one again.
+
+    Attributes:
+        name: The collection's name.
+        entry: The collection's settings.
+        client: Lists and reads objects, as the running identity.
+        ocr: Recognizes pages that have no text layer.
+        pages: The page texts read so far, by document URI.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        entry: config.Document,
+        client: storage.Client,
+        ocr: Recognize,
+    ) -> None:
+        """Prepares the library; nothing is read yet.
+
+        Args:
+            name: The collection's name.
+            entry: The collection's settings.
+            client: Lists and reads objects.
+            ocr: Recognizes pages that have no text layer.
+        """
+        self.name = name
+        self.entry = entry
+        self.client = client
+        self.ocr = ocr
+        self.pages: dict[str, tuple[str, ...]] = {}
+
+    def readings(self) -> Iterator[Reading]:
+        """Reads every PDF of the collection, in name order.
+
+        Side effects: lists the bucket path once, at most LISTING
+        objects, and downloads each PDF once.
+
+        Yields:
+            Each PDF's reading, as the pipeline takes it.
+
+        Raises:
+            groundwork.core.errors.Invalid: The currency is not set,
+                the bucket is not a gs:// URI, a PDF lies outside an
+                entity's folder, or a PDF cannot be read.
+        """
+        if not self.entry.currency:
+            raise errors.Invalid(f"documents.{self.name}.currency is not set")
+        try:
+            bucket, path = storage.split(self.entry.bucket)
+        except errors.Breach as error:
+            raise errors.Invalid(f"documents.{self.name}: {error}") from error
+        under = path.rstrip("/") + "/" if path.strip("/") else ""
+        found = self.client.scan(bucket, under, LISTING)
+        for blob in sorted(found, key=lambda entry: entry.name):
+            if blob.name.lower().endswith(PDF):
+                yield self.read(bucket, blob, blob.name[len(under) :])
+
+    def read(self, bucket: str, blob: storage.Blob, relative: str) -> Reading:
+        """Reads one PDF into a reading.
+
+        Args:
+            bucket: The bucket.
+            blob: The PDF's object.
+            relative: Its name below the collection's path.
+
+        Returns:
+            The reading, with every page's text.
+
+        Raises:
+            groundwork.core.errors.Invalid: The PDF lies outside an
+                entity's folder, or it cannot be read.
+        """
+        uri = f"{SCHEME}{bucket}/{blob.name}"
+        entity, _, rest = relative.partition("/")
+        if not entity or not rest:
+            raise errors.Invalid(
+                f"{uri} lies in no folder named for an entity"
+            )
+        content = self.client.read(bucket, blob.name, max(blob.size, 1))
+        hashed = hashlib.sha256(content).hexdigest()
+        document = values.Document(uri=uri, digest=hashed, entity=entity)
+        text = readers.Reader(lambda address: content, self.ocr).read(document)
+        self.pages[uri] = text.pages
+        return Reading(
+            dataclasses.replace(document, pages=len(text.pages)),
+            text.pages,
+            entity,
+            self.entry.basis,
+            self.entry.currency,
+        )
+
+    def texts(self, document: values.Document) -> Sequence[str]:
+        """Gives the page texts of a document this library read.
+
+        Args:
+            document: The document.
+
+        Returns:
+            Its page texts, in page order.
+
+        Raises:
+            groundwork.core.errors.Invalid: The library has not read
+                the document.
+        """
+        if document.uri not in self.pages:
+            raise errors.Invalid(f"{document.uri} was not read")
+        return self.pages[document.uri]
+
+
 def extractor(
     settings: config.Config,
     name: str,
@@ -868,9 +1268,7 @@ def extractor(
         groundwork.core.errors.Invalid: The collection or extractor
             is unknown, or an option it needs is missing.
     """
-    if name not in settings.documents:
-        raise errors.Invalid(f"no document collection named {name!r}")
-    entry = settings.documents[name]
+    entry = collection(settings, name)
     if entry.extractor == "gemini":
         if reader is None:
             raise errors.Invalid("the gemini extractor needs a page reader")
@@ -903,8 +1301,12 @@ def pipeline(
     loaded: Mapping[str, pack.Pack],
     reader: seams.Extractor | None = None,
     book: ledger.Client | None = None,
+    filed: Filings | None = None,
 ) -> pipelines.Pipeline:
     """Builds the pipeline that reads one collection into the ledger.
+
+    The pack's checks.sql always runs against the loaded facts, and
+    the filed XBRL facts, when given, are checked against (V7).
 
     Args:
         settings: The configuration.
@@ -912,7 +1314,9 @@ def pipeline(
         loaded: The loaded packs, which hold the document rules.
         reader: The extractor; by default the configured one.
         book: The ledger's BigQuery client; by default the real one,
-            billed to the collection's dataset project.
+            in the collection's project.
+        filed: Gives an entity's filed facts, from the xbrl source
+            documents.<name>.xbrl names; None when it names none.
 
     Returns:
         The pipeline.
@@ -921,26 +1325,29 @@ def pipeline(
         groundwork.core.errors.Invalid: The collection, its kind or
             its extractor cannot be built.
     """
-    if name not in settings.documents:
-        raise errors.Invalid(f"no document collection named {name!r}")
+    entry = collection(settings, name)
     rules = genre(name, loaded)
     chosen = reader or extractor(settings, name, rules)
-    if book is None:
-        dataset = settings.documents[name].dataset
-        project = dataset.split(".")[0] if "." in dataset else None
-        book = ledger.connect(project)
+    client = book or ledger.connect(entry.project)
     return pipelines.Pipeline(
         locator=locator.Locator(rules.cues),
         extractor=chosen,
         normalizer=normalizer.Normalizer(rules.rules),
         checks=checks.Checks(rules.rules),
-        ledger=ledger.Ledger(book),
+        ledger=ledger.Ledger(client),
         schema=rules.schema,
+        xbrl=filed,
+        audit=assertions.Assertions(client, rules.checks),
     )
 
 
-def judges() -> dict[str, seams.Judge]:
-    """Gathers every judge, by the name questions use.
+def judges(names: Collection[str] | None = None) -> dict[str, seams.Judge]:
+    """Gathers the judges, by the name questions use.
+
+    Args:
+        names: The judges wanted, such as those the packs' suites and
+            the questions name; None for every judge. Grounding is
+            always included, since the harness rules with it.
 
     Returns:
         The judges, including grounding.
@@ -958,7 +1365,61 @@ def judges() -> dict[str, seams.Judge]:
         schema.Schema(),
         sets.Sets(),
     ]
-    return {judge.name: judge for judge in found}
+    if names is None:
+        return {judge.name: judge for judge in found}
+    wanted = {harnesses.GROUNDING, *names}
+    return {judge.name: judge for judge in found if judge.name in wanted}
+
+
+def suite(loaded: Mapping[str, pack.Pack]) -> suites.Suite:
+    """Picks the judges, adversaries and mutations the packs ask for.
+
+    Args:
+        loaded: The loaded packs.
+
+    Returns:
+        Every pack's choices together, each name once, in pack order.
+
+    Raises:
+        groundwork.core.errors.Invalid: A pack names a judge, or a
+            "by" adversary or mutation, the code does not provide.
+    """
+    available = suites.Suite(
+        judges=tuple(judges()),
+        adversaries=tuple(ADVERSARIES),
+        mutations=tuple(MUTATIONS),
+    )
+    chosen = [suites.select(entry, available) for entry in loaded.values()]
+    return suites.Suite(
+        judges=tuple(dict.fromkeys(n for c in chosen for n in c.judges)),
+        adversaries=tuple(
+            dict.fromkeys(n for c in chosen for n in c.adversaries)
+        ),
+        mutations=tuple(dict.fromkeys(n for c in chosen for n in c.mutations)),
+    )
+
+
+def mutations(
+    chosen: plans.Plan, picked: suites.Suite
+) -> list[seams.Mutation]:
+    """Builds the mutations the self-test applies.
+
+    Args:
+        chosen: The evaluation plan, whose mutations come first.
+        picked: The packs' suite, whose mutations follow.
+
+    Returns:
+        One mutation per name, each once.
+
+    Raises:
+        groundwork.core.errors.Invalid: The plan names a mutation the
+            code does not provide.
+    """
+    names = dict.fromkeys((*chosen.mutations, *picked.mutations))
+    for name in names:
+        if name not in MUTATIONS:
+            raise errors.Invalid(f"no mutation is named {name!r}")
+    return [MUTATIONS[name]() for name in names]
 
 
 def runner(
@@ -1115,6 +1576,7 @@ def harness(
     built: Mapping[str, seams.Arm],
     who: Callable[[str | None], values.Principal],
     environ: Mapping[str, str] | None = None,
+    panel: Mapping[str, seams.Judge] | None = None,
 ) -> harnesses.Harness:
     """Builds the harness for one plan.
 
@@ -1123,36 +1585,44 @@ def harness(
         built: The arms, by name.
         who: Gives the principal for a question's identity.
         environ: The environment a cloud runner reads its shard from.
+        panel: The judges, by name; by default every judge.
 
     Returns:
-        The harness, with every judge and the plan's runner.
+        The harness, with the judges and the plan's runner.
     """
-    return harnesses.Harness(built, judges(), runner(chosen, environ), who)
+    found = judges() if panel is None else panel
+    return harnesses.Harness(built, found, runner(chosen, environ), who)
 
 
 def questions(
     settings: config.Config,
     chosen: plans.Plan,
     concepts: Sequence[values.Concept],
+    extra: Sequence[str] = (),
 ) -> dict[str, list[values.Question]]:
-    """Gathers the questions of the plan's generated pools.
+    """Gathers the questions of the plan's pools.
 
     The synthetic pool comes from the families file and its finance
-    universe; the adversarial pool from the named adversaries over
-    the bundle. A gold pool of people's questions has no reader yet,
-    so it is left out.
+    universe; the adversarial pool from the plan's adversaries, then
+    the packs', over the bundle; the gold pool from people's verified
+    questions, at the plan's path or evaluation.real. The gold pool
+    is read whenever evaluation.real is set, even if the plan names
+    no gold pool.
 
     Args:
         settings: The configuration.
         chosen: The evaluation plan.
         concepts: The bundle's concepts, for the adversaries.
+        extra: The adversaries the packs ask for, run after the
+            plan's own in the adversarial pool.
 
     Returns:
         The questions of each pool, by pool name.
 
     Raises:
-        groundwork.core.errors.Invalid: An adversary is unknown or a
-            families file is invalid.
+        groundwork.core.errors.Invalid: An adversary is unknown, a
+            families or questions file is invalid, or the gold pool
+            names no file.
     """
     seed = settings.evaluation.split.seed
     found: dict[str, list[values.Question]] = {}
@@ -1162,14 +1632,63 @@ def questions(
             made = generator.Generator.load(path)
             found[name] = list(made.questions(seed, count(path)))
         elif name == "adversarial":
-            attacks: list[values.Question] = []
-            for label in pool.adversaries:
-                if label not in ADVERSARIES:
-                    raise errors.Invalid(f"no adversary is named {label!r}")
-                attacker = ADVERSARIES[label]()
-                attacks.extend(attacker.attack(concepts, pool.count, seed))
-            found[name] = attacks
+            labels = tuple(dict.fromkeys((*pool.adversaries, *extra)))
+            found[name] = attacks(labels, concepts, pool.count, seed)
+        elif name == "gold":
+            found[name] = gold(settings, pool.path)
+    if "gold" not in chosen.pools and settings.evaluation.real:
+        found["gold"] = gold(settings, None)
     return found
+
+
+def attacks(
+    labels: Sequence[str],
+    concepts: Sequence[values.Concept],
+    size: int,
+    seed: int,
+) -> list[values.Question]:
+    """Has each named adversary write its attack questions.
+
+    Args:
+        labels: The adversaries' names, in order.
+        concepts: The bundle's concepts they read.
+        size: How many questions each writes.
+        seed: The evaluation's seed.
+
+    Returns:
+        Every adversary's questions, in order.
+
+    Raises:
+        groundwork.core.errors.Invalid: An adversary is unknown.
+    """
+    found: list[values.Question] = []
+    for label in labels:
+        if label not in ADVERSARIES:
+            raise errors.Invalid(f"no adversary is named {label!r}")
+        found.extend(ADVERSARIES[label]().attack(concepts, size, seed))
+    return found
+
+
+def gold(settings: config.Config, path: str | None) -> list[values.Question]:
+    """Reads people's verified questions for the gold pool.
+
+    Args:
+        settings: The configuration.
+        path: The plan's gold file, or None to use evaluation.real.
+
+    Returns:
+        The questions, each with authority gold.
+
+    Raises:
+        groundwork.core.errors.Invalid: Neither names a file, or the
+            file is not a valid questions file.
+    """
+    chosen = path or settings.evaluation.real
+    if not chosen:
+        raise errors.Invalid(
+            "the gold pool needs pools.gold.path or evaluation.real"
+        )
+    return list(verified.load(pathlib.Path(chosen)))
 
 
 def count(path: pathlib.Path) -> int:
@@ -1209,6 +1728,7 @@ def policy(settings: config.Config) -> gate.Policy:
         wrong=rules.refusal.wrong,
         holdout=rules.holdout,
         access=rules.access,
+        sensitivity=rules.sensitivity,
     )
 
 
@@ -1281,25 +1801,15 @@ def release(
 
     Raises:
         groundwork.core.errors.Invalid: The configuration may not
-            deploy: service mode, no deploy block, no scheduler, or a
-            setting the release refuses.
+            deploy: service mode, no deploy block, no scheduler, a
+            worker that is the server's account, or a setting the
+            release refuses.
     """
     target = config.deployable(settings)
     if not target.scheduler:
         raise errors.Invalid("deploy.scheduler is not configured")
-    mode = settings.access.mode
-    auth = target.auth
-    if auth is None:
-        auth = (
-            "oauth"
-            if mode == "user"
-            else "iap"
-            if target.number
-            else "invoker"
-        )
     registry = f"{target.region}-docker.pkg.dev/{target.project}"
     image = target.image or f"{registry}/groundwork/groundwork"
-
     folder = settings.bundle.path.removeprefix("./").rstrip("/") or "bundle"
     return releases.Release(
         project=target.project,
@@ -1310,8 +1820,8 @@ def release(
         account=target.account,
         commit=sha,
         config=hashed,
-        mode=mode,
-        auth=auth,
+        mode=settings.access.mode,
+        auth=auth(settings),
         scheduler=target.scheduler,
         bundle=folder,
         instances=target.instances,
@@ -1319,7 +1829,30 @@ def release(
         first=first,
         number=target.number,
         groups=target.groups,
+        worker=target.worker,
     )
+
+
+def publisher(
+    settings: config.Config, run: publish.Run | None = None
+) -> publish.Publisher:
+    """Builds the publisher that pushes watch's edits on a branch.
+
+    Args:
+        settings: The configuration.
+        run: Runs one Git command and returns its output; by default
+            a real subprocess.
+
+    Returns:
+        The publisher, pushing to watch.remote.
+
+    Raises:
+        groundwork.core.errors.Invalid: watch.remote is not set.
+    """
+    remote = settings.watch.remote
+    if not remote:
+        raise errors.Invalid("watch.remote is not configured")
+    return publish.Publisher(run or publish.execute, remote)
 
 
 def execute(argv: list[str]) -> int:
