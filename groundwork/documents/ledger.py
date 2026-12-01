@@ -19,6 +19,12 @@ read. Documents with no statement pages are recorded "unlocated"
 and those with pages but no facts "empty": both count as read, and
 gaps lists them, with any read a crash left "loading", for reports.
 Every column name is one word; the period is a nested STRUCT.
+An entity's published flag says whether its statements are public.
+
+create also applies the row access policies the packs ask for, each
+granting its rows to the principals configuration names. Once a
+table has any policy, a principal sees only the rows some policy
+grants them.
 
 Ledger writes and reads through an injected Client; connect builds
 the real one over BigQuery.
@@ -28,6 +34,11 @@ Example:
     True
     >>> kind(True), kind(3), kind("x")
     ('BOOL', 'INT64', 'STRING')
+    >>> print(grant(Policy("open", "ledger.facts", "TRUE",
+    ...                    ("group:a@example.com",))))
+    CREATE OR REPLACE ROW ACCESS POLICY open ON `ledger.facts`
+    GRANT TO ("group:a@example.com")
+    FILTER USING (TRUE)
 """
 
 import dataclasses
@@ -35,6 +46,7 @@ import datetime
 import decimal
 import importlib
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
@@ -53,8 +65,13 @@ CREATE TABLE IF NOT EXISTS `ledger.entities` (
   identifiers STRUCT<cin STRING, isin STRING, lei STRING, cik STRING>,
   parent STRING OPTIONS (description = 'The entity that consolidates it.'),
   currency STRING,
-  fiscal INT64 OPTIONS (description = 'The month its fiscal year ends.')
+  fiscal INT64 OPTIONS (description = 'The month its fiscal year ends.'),
+  published BOOL OPTIONS (description = 'Its statements are public.')
 )"""
+
+PUBLISHED = """\
+ALTER TABLE `ledger.entities`
+ADD COLUMN IF NOT EXISTS published BOOL"""
 
 DOCUMENTS = """\
 CREATE TABLE IF NOT EXISTS `ledger.documents` (
@@ -122,7 +139,16 @@ SELECT
 FROM latest
 GROUP BY entity, basis, currency, period.start, period.`end`, period.span"""
 
-DDL = (ENTITIES, DOCUMENTS, FACTS, STATEMENT)
+DDL = (ENTITIES, PUBLISHED, DOCUMENTS, FACTS, STATEMENT)
+
+GRANT = """\
+CREATE OR REPLACE ROW ACCESS POLICY {name} ON `{table}`
+GRANT TO ({readers})
+FILTER USING ({filter})"""
+WORD = re.compile(r"^[a-z]+$")
+TABLE = re.compile(r"^[a-z]+\.[a-z]+$")
+PART = r"[^\s@\"'\\]+"
+READER = re.compile(rf"^(group|user):{PART}@{PART}\.{PART}$")
 
 SEEN = """\
 SELECT COUNT(*) AS found
@@ -202,6 +228,60 @@ TYPES = (
 
 
 GAP = ("document", "uri", "extractor", "status")
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Policy:
+    """A row access policy on a ledger table.
+
+    Attributes:
+        name: The policy's one-word name.
+        table: The table it guards, as dataset.table.
+        filter: The SQL condition the granted rows meet.
+        readers: The principals granted the rows, each "group:" or
+            "user:" and an email.
+    """
+
+    name: str
+    table: str
+    filter: str
+    readers: tuple[str, ...]
+
+
+def grant(policy: Policy) -> str:
+    """Writes the statement that applies one row access policy.
+
+    Names written into the SQL text are checked first, since SQL
+    cannot take them as parameters.
+
+    Args:
+        policy: The policy.
+
+    Returns:
+        CREATE OR REPLACE ROW ACCESS POLICY for the policy.
+
+    Raises:
+        groundwork.core.errors.Invalid: The name is not one word, the
+            table is not dataset.table, no reader is given, a reader
+            is not a group or user principal, or the filter holds more
+            than one statement.
+    """
+    where = f"row access policy {policy.name!r}"
+    if not WORD.match(policy.name) or not TABLE.match(policy.table):
+        raise errors.Invalid(f"{where}: the name or table is malformed")
+    if not policy.readers:
+        raise errors.Invalid(f"{where}: no reader is granted")
+    for reader in policy.readers:
+        if not READER.match(reader):
+            raise errors.Invalid(f"{where}: {reader!r} is not a principal")
+    if ";" in policy.filter or not policy.filter.strip():
+        raise errors.Invalid(f"{where}: the filter is one condition")
+    return GRANT.format(
+        name=policy.name,
+        table=policy.table,
+        readers=", ".join(f'"{reader}"' for reader in policy.readers),
+        filter=policy.filter.strip(),
+    )
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -473,18 +553,27 @@ class Ledger:
     Attributes:
         client: Runs statements and inserts rows.
         clock: Gives the time stamped on loaded rows.
+        policies: The row access policies create applies.
     """
 
     client: Client
     clock: Callable[[], datetime.datetime] = now
+    policies: tuple[Policy, ...] = ()
 
     def create(self) -> None:
-        """Creates the ledger tables and the statement view.
+        """Creates the ledger and applies its row access policies.
 
-        Side effects: runs each DDL statement; existing tables are
-        kept and the view is replaced.
+        Side effects: runs each DDL statement, then one statement per
+        policy; existing tables are kept, an existing entities table
+        gains the published column, and the view and each policy are
+        replaced.
+
+        Raises:
+            groundwork.core.errors.Invalid: A policy is malformed;
+                nothing is run then.
         """
-        for statement in DDL:
+        grants = [grant(policy) for policy in self.policies]
+        for statement in (*DDL, *grants):
             self.client.query(statement, {})
 
     def load(

@@ -53,6 +53,52 @@ def test_ddl() -> None:
     assert memory.statements == list(ledger.DDL)
 
 
+GUARD = ledger.Policy(
+    "published",
+    "ledger.facts",
+    "entity IN (SELECT entity FROM `ledger.entities` WHERE published)",
+    ("group:analysts@example.com", "user:ana@example.com"),
+)
+
+
+def test_policies() -> None:
+    """Creating the ledger applies each policy after the DDL."""
+    assert "published BOOL" in ledger.ENTITIES
+    memory = fakes.Memory()
+    ledger.Ledger(memory, policies=(GUARD,)).create()
+    assert memory.statements[: len(ledger.DDL)] == list(ledger.DDL)
+    assert memory.statements[len(ledger.DDL) :] == [
+        "CREATE OR REPLACE ROW ACCESS POLICY published ON `ledger.facts`\n"
+        'GRANT TO ("group:analysts@example.com", "user:ana@example.com")\n'
+        "FILTER USING (entity IN (SELECT entity FROM `ledger.entities`"
+        " WHERE published))"
+    ]
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        dataclasses.replace(GUARD, name="two words"),
+        dataclasses.replace(GUARD, table="facts`; SELECT 1; --"),
+        dataclasses.replace(GUARD, readers=()),
+        dataclasses.replace(GUARD, readers=("analysts@example.com",)),
+        dataclasses.replace(GUARD, readers=('group:a")@example.com',)),
+        dataclasses.replace(GUARD, filter="TRUE; SELECT 1"),
+        dataclasses.replace(GUARD, filter=" "),
+    ],
+)
+def test_ungranted(broken: ledger.Policy) -> None:
+    """A malformed policy is refused before any statement runs.
+
+    Args:
+        broken: The policy.
+    """
+    memory = fakes.Memory()
+    with pytest.raises(errors.Invalid):
+        ledger.Ledger(memory, policies=(GUARD, broken)).create()
+    assert not memory.statements
+
+
 def test_load() -> None:
     """Facts load as rows with their reasons, and read back."""
     memory = fakes.Memory()
