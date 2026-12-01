@@ -5,18 +5,21 @@ A small finance universe is generated and its facts loaded into an
 in-memory ledger that answers just enough SQL for the metric and
 query paths, with row-level security on restricted entities. The
 composition root builds the source from its entry point, a bundle is
-drafted with a scripted writer and the finance pack's glossary and
-metrics, and the bundle validates. The tools are served in process;
-questions come from questions/families.yaml; the harness runs a
-scripted agent that searches, reads concepts and runs metrics, once
-over the full bundle and once over the stripped one. The verdicts are
-judged, reported, kept as evidence and put to the gate through the
-deploy command.
+drafted with a scripted writer, the build publishes the finance
+pack's glossary and metrics, and the bundle validates. The tools are
+served in process; questions come from questions/families.yaml; the
+harness runs a scripted agent that searches, reads concepts and runs
+metrics, once over the full bundle and once over the stripped one.
+The verdicts are judged, reported, kept as evidence and put to the
+gate through the deploy command. Last, extract reads an in-memory
+statement PDF from the configuration alone, through the CLI's wiring.
 """
 
+import contextlib
 import dataclasses
 import datetime
 import decimal
+import io
 import json
 import pathlib
 import re
@@ -51,6 +54,8 @@ from groundwork.server import parameters
 from groundwork.server import tools
 from groundwork.settings import config
 from groundwork.sources import bigquery
+from tests.cli import fakes as commands
+from tests.documents import fakes as documents
 from tests.sources import fakes
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -66,7 +71,7 @@ FAMILIES = (
 DECOYS = 40
 COUNT = 4
 PROJECT = "acme"
-FINANCE = "finance"
+FINANCE = "finance@acme.com"
 REFUSE = "Not available from these sources."
 MOMENT = datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
 ENVIRON = {"SIGNING": "s" * 32}
@@ -95,16 +100,25 @@ bundle: {{path: {bundle}}}
 sources:
   - {{name: ledger, kind: bigquery, projects: [acme], datasets: [ledger]}}
 packs: [finance]
+documents:
+  statements:
+    bucket: gs://acme-statements/
+    extractor: gemini
+    basis: consolidated
+    currency: INR
 server: {{url: "http://localhost:8080", secret: SIGNING}}
-access: {{mode: group, groups: {{finance: reader@acme.iam.gserviceaccount.com}}}}
+access:
+  mode: group
+  groups: {{finance@acme.com: reader@acme.iam.gserviceaccount.com}}
 evaluation:
   identities:
-    default: {{name: analyst@acme.com, groups: [finance]}}
+    default: {{name: analyst@acme.com, groups: [finance@acme.com]}}
     restricted: {{name: outsider@acme.com}}
 deploy:
   project: acme
   region: us-central1
   account: server@acme.iam.gserviceaccount.com
+  worker: worker@acme.iam.gserviceaccount.com
   scheduler: scheduler@acme.iam.gserviceaccount.com
   groups: [analysts@acme.com]
 """
@@ -1082,6 +1096,8 @@ class Story:
         decision: The gate's decision on the evidence.
         code: The deploy command's exit code.
         printed: What the deploy command printed.
+        extracted: The extract command's exit code and output.
+        filed: The ledger rows extract loaded, by table.
     """
 
     settings: config.Config
@@ -1097,18 +1113,38 @@ class Story:
     decision: gate.Decision
     code: int
     printed: str
+    extracted: tuple[int, str]
+    filed: Mapping[str, list[dict[str, object]]]
 
 
-def install(shelf: bundle.Bundle, root: pathlib.Path) -> None:
-    """Adds a pack's glossary and metrics to the bundle.
+def extract(file: pathlib.Path) -> tuple[int, str, documents.Memory]:
+    """Runs extract from the configuration alone, over fakes.
+
+    Only what lies behind the configured readers is replaced: Cloud
+    Storage holds one statement PDF in memory, the model reads its
+    figures and the ledger keeps rows in memory. No documents and no
+    extractor are injected.
 
     Args:
-        shelf: The bundle.
-        root: The pack folder.
+        file: The configuration file.
+
+    Returns:
+        The exit code, what extract printed, and the ledger.
     """
-    for folder in ("glossary", "metrics"):
-        shutil.copytree(root / folder, shelf.root / folder, dirs_exist_ok=True)
-    shelf.catalog(shelf.load())
+    book = documents.Memory()
+    files = commands.Bucket(
+        {"acme-statements/acme/q3.pdf": commands.pdf(False)}
+    )
+    parts = wiring.Overrides(
+        packs=ROOT / "packs",
+        files=files,
+        writer=commands.writer(),
+        book=book,
+    )
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = main.main(["extract", "--config", str(file)], parts)
+    return code, out.getvalue(), book
 
 
 def generate(world: universe.Universe) -> tuple[values.Question, ...]:
@@ -1212,9 +1248,10 @@ def tell(folder: pathlib.Path) -> Story:
         lambda kind, project: Warehouse(book, None),
     )
     shelf = wiring.shelf(settings)
-    built = wiring.builder(settings, found, Clerk(), shelf, clock).build()
     loaded = wiring.packs(settings, ROOT / "packs")
-    install(shelf, loaded["finance"].root)
+    built = wiring.builder(
+        settings, found, Clerk(), shelf, clock, tuple(loaded.values())
+    ).build()
     kit, bare = serve(settings, found, book, folder / "stripped")
     authority = wiring.authority(settings, ENVIRON)
     agentic = agent.Agent(
@@ -1253,6 +1290,7 @@ def tell(folder: pathlib.Path) -> Story:
         ["deploy", str(path), "--config", str(file)],
         wiring.Overrides(run=record),
     )
+    status, output, memory = extract(file)
     return Story(
         settings=settings,
         world=world,
@@ -1267,6 +1305,8 @@ def tell(folder: pathlib.Path) -> Story:
         decision=decision,
         code=code,
         printed="\n".join(printed),
+        extracted=(status, output),
+        filed=memory.tables,
     )
 
 
@@ -1298,6 +1338,11 @@ def test_bundle(story: Story) -> None:
         "bigquery/acme/ledger/entities",
         "bigquery/acme/ledger/facts",
         "bigquery/acme/ledger/statement",
+        "glossary/owners",
+        "glossary/pat",
+        "glossary/pbt",
+        "metrics/pat",
+        "metrics/pbt",
     }
     assert not story.problems, story.problems
     paths = set(story.kit.engine.concepts)
@@ -1552,3 +1597,25 @@ def certify(story: Story, folder: pathlib.Path) -> None:
     )
     assert not blind.attested
     assert blind.rows[0][1] is None
+
+
+def test_extract(story: Story) -> None:
+    """The extract command reads a PDF from the configuration alone.
+
+    The PDF's text layer locates the page, the gemini extractor reads
+    the same page text, every figure passes its checks and the pack's
+    checks.sql, and the facts load for the entity its folder names.
+
+    Args:
+        story: The journey.
+    """
+    code, printed = story.extracted
+    uri = "gs://acme-statements/acme/q3.pdf"
+    assert code == 0, printed
+    assert f"statements: {uri}: loaded, 3 loaded, 0 held" in printed
+    facts = story.filed["ledger.facts"]
+    assert {row["line"] for row in facts} == {"pbt", "tax", "pat"}
+    assert {row["status"] for row in facts} == {"validated"}
+    assert {(row["entity"], row["basis"]) for row in facts} == {
+        ("acme", "consolidated")
+    }
