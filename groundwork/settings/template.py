@@ -34,6 +34,13 @@ bundle:
 models:
   builder: {provider: gemini, model: gemini-x}
   agent: {provider: gemini, model: gemini-x}    # evaluation only
+  # Agent roles write words; code checks every reply, none gates.
+  # paraphraser: {provider: gemini, model: gemini-x}  # rewords questions
+  # synthesizer: {provider: gemini, model: gemini-x}  # drafts dual ones
+  # solvers:                   # two different models write the SQL
+  #   - {provider: gemini, model: gemini-x}
+  #   - {provider: claude, model: claude-x}
+  # triage: {provider: gemini, model: gemini-x}   # explains for evolve
   temperature: 0
   egress: deny                 # deny: only gemini or claude on Vertex
 

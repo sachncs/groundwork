@@ -158,16 +158,30 @@ class Model(pydantic.BaseModel, extra="forbid", frozen=True):
 class Models(pydantic.BaseModel, extra="forbid", frozen=True):
     """The models that write text, and where prompts may go.
 
+    The evaluation's agent roles write words only; code checks
+    every reply before it becomes a question, gold or a note, and
+    none of them ever gates.
+
     Attributes:
         builder: Drafts concepts in build and evolve.
         agent: Answers questions in evaluation only.
-        temperature: The sampling temperature for both.
+        paraphraser: Rewords generated questions, if set.
+        synthesizer: Drafts the dual families' questions from a
+            surveyed schema, if set; it needs two solvers.
+        solvers: The two models that each write SQL for a drafted
+            question, which must differ; none, or exactly two.
+        triage: Explains evolve's failures for people, if set.
+        temperature: The sampling temperature for all of them.
         egress: "deny" keeps every prompt on Vertex-hosted models;
             "allow" permits other providers.
     """
 
     builder: Model = Model()
     agent: Model = Model()
+    paraphraser: Model | None = None
+    synthesizer: Model | None = None
+    solvers: tuple[Model, ...] = ()
+    triage: Model | None = None
     temperature: float = pydantic.Field(default=0.0, ge=0.0, le=2.0)
     egress: Literal["deny", "allow"] = "deny"
 
@@ -183,12 +197,32 @@ class Models(pydantic.BaseModel, extra="forbid", frozen=True):
                 claude while egress is "deny".
         """
         if self.egress == "deny":
-            for model in (self.builder, self.agent):
-                if model.provider not in VERTEX:
+            roles = (self.paraphraser, self.synthesizer, self.triage)
+            for model in (self.builder, self.agent, *self.solvers, *roles):
+                if model is not None and model.provider not in VERTEX:
                     raise ValueError(
                         f"provider {model.provider} is not on Vertex;"
                         " egress is deny"
                     )
+        return self
+
+    @pydantic.model_validator(mode="after")
+    def independent(self) -> Self:
+        """Requires two solvers on different models for synthesis.
+
+        Returns:
+            The models, unchanged.
+
+        Raises:
+            ValueError: There are solvers but not two, they share a
+                model, or a synthesizer is set without them.
+        """
+        if self.solvers and len(self.solvers) != 2:
+            raise ValueError("models.solvers names exactly two models")
+        if len({model.model for model in self.solvers}) == 1:
+            raise ValueError("models.solvers must be two different models")
+        if self.synthesizer is not None and not self.solvers:
+            raise ValueError("models.synthesizer needs models.solvers")
         return self
 
 

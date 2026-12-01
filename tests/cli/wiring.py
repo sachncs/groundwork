@@ -18,6 +18,7 @@ from groundwork.build import builder
 from groundwork.bundle import bundle
 from groundwork.cli import wiring
 from groundwork.core import errors
+from groundwork.core import seams
 from groundwork.core import values
 from groundwork.credentials import group
 from groundwork.credentials import service
@@ -431,6 +432,82 @@ def test_writer() -> None:
     )
     assert wiring.writer(settings).name == "a"
     assert wiring.writer(settings, "agent").name == "b"
+
+
+def test_roles() -> None:
+    """Each agent role writes on its own model, behind redaction."""
+    vertex = {"provider": "gemini", "model": "gemini-x"}
+    claude = {"provider": "claude", "model": "claude-x"}
+    settings = settle(
+        models={
+            "paraphraser": vertex,
+            "synthesizer": vertex,
+            "solvers": [vertex, claude],
+            "triage": claude,
+        },
+        server={"limits": {"rows": 7}},
+    )
+    build = wiring.writers(settings, [])
+    assert build(config.Model(**claude)).name == "claude-x"
+    assert wiring.compose(settings, config.Model(**vertex)).name == "gemini-x"
+    built: list[str] = []
+
+    def sources() -> dict[str, seams.Source]:
+        """Records that the sources were built.
+
+        Returns:
+            No source.
+        """
+        built.append("sources")
+        return {}
+
+    team = wiring.crew(settings, build, sources, lambda: "worker")
+    assert team.paraphraser is not None and team.synthesizer is not None
+    assert [solver.name for solver in team.solvers] == [
+        "gemini-x",
+        "claude-x",
+    ]
+    assert (team.credentials, team.limits.rows) == ("worker", 7)
+    assert built == ["sources"]
+    found = wiring.triage(settings, build)
+    assert found is not None and found.writer.name == "claude-x"
+    bare = wiring.crew(settle(), build, dict, lambda: "unused")
+    assert bare == wiring.Crew()
+    assert wiring.triage(settle(), build) is None
+
+
+def test_dual() -> None:
+    """The retail universe's dataset must be bound by a source."""
+    vertex = {"provider": "gemini", "model": "gemini-x"}
+    claude = {"provider": "claude", "model": "claude-x"}
+    entry = {
+        "name": "shop",
+        "kind": "bigquery",
+        "projects": ["bigquery-public-data"],
+        "datasets": ["thelook_ecommerce"],
+    }
+    families = fakes.ROOT / "questions" / "families.yaml"
+    settings = settle(
+        models={"synthesizer": vertex, "solvers": [vertex, claude]},
+        sources=[entry],
+    )
+    shop = fakes.Source("shop")
+    build = wiring.writers(settings, [])
+    team = wiring.crew(settings, build, lambda: {"shop": shop}, lambda: 1)
+    made = wiring.dual(settings, team, families)
+    assert made is not None and made.source is shop
+    assert made.dataset == "bigquery-public-data.thelook_ecommerce"
+    assert wiring.dual(settings, wiring.Crew(), families) is None
+    unbound = dataclasses.replace(team, sources={})
+    with pytest.raises(errors.Invalid, match="no bigquery source"):
+        wiring.dual(settings, unbound, families)
+    with tempfile.TemporaryDirectory() as folder:
+        file = pathlib.Path(folder) / "families.yaml"
+        file.write_text("universes: {finance: f.yaml}\n", "utf-8")
+        with pytest.raises(errors.Invalid, match="no retail universe"):
+            wiring.dual(settings, team, file)
+        with pytest.raises(errors.Invalid):
+            wiring.universe(pathlib.Path(folder) / "missing.yaml", "retail")
 
 
 def test_builder() -> None:

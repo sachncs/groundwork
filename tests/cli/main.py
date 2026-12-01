@@ -15,6 +15,7 @@ from groundwork.cli import evidence
 from groundwork.cli import main
 from groundwork.cli import wiring
 from groundwork.core import errors
+from groundwork.core import seams
 from groundwork.core import values
 from groundwork.documents import assertions
 from groundwork.documents import ledger
@@ -26,6 +27,7 @@ from tests.build import fakes as building
 from tests.cli import fakes
 from tests.documents import fakes as documents
 from tests.documents import pipeline as statements
+from tests.evaluation import agents as selling
 from tests.server import fakes as serving
 
 REFUSED = values.Answer(text="Not available from these sources.", refused=True)
@@ -749,6 +751,161 @@ def test_audits(folder: pathlib.Path) -> None:
     assert kept.report.audits == {
         "retail": report.Audit(relations=False, passed=True)
     }
+
+
+RETAIL = "bigquery-public-data.thelook_ecommerce"
+SHOP = {
+    "name": "shop",
+    "kind": "bigquery",
+    "projects": ["bigquery-public-data"],
+    "datasets": ["thelook_ecommerce"],
+}
+ROLES = {
+    "paraphraser": {"provider": "gemini", "model": "words"},
+    "synthesizer": {"provider": "gemini", "model": "drafts"},
+    "solvers": [
+        {"provider": "gemini", "model": "first"},
+        {"provider": "claude", "model": "claude-second"},
+    ],
+    "triage": {"provider": "gemini", "model": "nurse"},
+}
+SQL = {
+    "first": {
+        "Orders by status?": "SELECT status, n FROM t",
+        "All orders?": "SELECT COUNT(*) FROM t",
+        "Orders by month?": "SELECT month, n FROM t",
+    },
+    "claude-second": {
+        "Orders by status?": "SELECT n, status FROM t",
+        "All orders?": "SELECT COUNT(1) FROM t",
+        "Orders by month?": "UPDATE t SET n = 0 WHERE TRUE",
+    },
+}
+
+
+def respond(name: str, prompt: str) -> object:
+    """Replies as each agent role's model would.
+
+    Args:
+        name: The model's name.
+        prompt: The prompt.
+
+    Returns:
+        The reply.
+    """
+    if name == "words":
+        text = prompt.split("Question: ")[1].splitlines()[0]
+        return {"variants": [f"Please answer: {text}", f"{text} 2099?"]}
+    if name == "drafts":
+        return {
+            "questions": [
+                {"text": "Orders by status?", "total": "All orders?"},
+                {"text": "Orders by month?"},
+            ]
+        }
+    if name == "nurse":
+        return {"cause": "retrieval", "call": 1, "explanation": "No call."}
+    question = prompt.split("Question: ")[1].splitlines()[0]
+    return {"sql": SQL[name][question]}
+
+
+def agents() -> wiring.Overrides:
+    """Supplies declining arms, a retail source and the role models.
+
+    Returns:
+        The overrides.
+    """
+    asset = values.Asset(
+        source="shop",
+        name=f"{RETAIL}.orders",
+        kind="table",
+        columns=(values.Column("status", "STRING"),),
+    )
+    shop = selling.Source(
+        {
+            "SELECT status, n FROM t": (("open", 2), ("done", 3)),
+            "SELECT n, status FROM t": ((3, "done"), (2, "open")),
+            "SELECT COUNT(*) FROM t": ((5,),),
+            "SELECT COUNT(1) FROM t": ((5,),),
+        },
+        [asset],
+    )
+
+    def model(chosen: config.Model) -> seams.Writer:
+        """Builds a fake writer for one configured model.
+
+        Args:
+            chosen: The model.
+
+        Returns:
+            The writer.
+        """
+        return selling.Writer(
+            chosen.model, lambda prompt: respond(chosen.model, prompt)
+        )
+
+    return dataclasses.replace(
+        declining(), sources={"shop": shop}, identity="worker", models=model
+    )
+
+
+def test_agents(
+    folder: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Paraphrases and dual gold are admitted by code, refusals shown.
+
+    Args:
+        folder: The test's folder.
+        capsys: Captures the output.
+    """
+    fakes.settings(folder, models=ROLES, sources=[SHOP])
+    argv = ("evaluate", "--plan", str(plan(folder, "[full]")))
+    assert run(folder, *argv, parts=agents()) == 0
+    out = capsys.readouterr().out
+    assert "paraphrases: " in out and "adds 2099" in out
+    assert "dual: 1 admitted, 1 dropped" in out
+    assert "dropped: Breach: " in out
+    kept = evidence.read(folder / "runs" / STAMP)
+    questions = {
+        v.trial.question.name: v.trial.question for v in kept.report.verdicts
+    }
+    retail = [q for q in questions.values() if q.family == "retail"]
+    assert [q.text for q in retail] == ["Orders by status?"]
+    assert retail[0].gold.terms == {"total": 5.0, "part1": 2.0, "part2": 3.0}
+    assert not retail[0].gates
+    assert kept.report.audits == {
+        "retail": report.Audit(relations=True, passed=False)
+    }
+    variants = [q for q in questions.values() if "paraphrase" in q.tags]
+    assert variants and all(
+        q.split is questions[q.name.removesuffix("-p1")].split
+        for q in variants
+    )
+
+
+def test_triage(
+    folder: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Evolve adds a model's notes, flagged, keeping each class.
+
+    Args:
+        folder: The test's folder.
+        capsys: Captures the output.
+    """
+    fakes.settings(folder)
+    argv = ("evaluate", "--plan", str(plan(folder, "[full]")))
+    assert run(folder, *argv, parts=declining()) == 0
+    out = folder / "runs" / STAMP
+    capsys.readouterr()
+    assert run(folder, "evolve", "--run", str(out)) == 0
+    plain = capsys.readouterr().out
+    assert "## Triage" not in plain
+    fakes.settings(folder, models={"triage": ROLES["triage"]})
+    assert run(folder, "evolve", "--run", str(out), parts=agents()) == 0
+    text = capsys.readouterr().out
+    assert "## Triage" in text
+    assert text.startswith(plain.rstrip("\n"))
+    assert "| metric | retrieval | 1 | disagree, invalid | No call. |" in text
 
 
 def test_split(folder: pathlib.Path) -> None:

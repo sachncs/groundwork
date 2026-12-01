@@ -46,6 +46,8 @@ from groundwork.evaluation import harness as harnesses
 from groundwork.evaluation import plan as plans
 from groundwork.evaluation import report
 from groundwork.evaluation import sensitivity
+from groundwork.evaluation.agents import paraphrase
+from groundwork.evaluation.families import generator
 from groundwork.evolve import report as lessons
 from groundwork.packs import pack
 from groundwork.release import archive
@@ -218,6 +220,18 @@ def issuer(
     return wiring.credentials(settings, environment(parts))
 
 
+def running(parts: wiring.Overrides) -> object:
+    """Gives the running identity's read-only credentials.
+
+    Args:
+        parts: The overrides.
+
+    Returns:
+        The overridden identity, or application default credentials.
+    """
+    return parts.identity if parts.identity is not None else wiring.adc()
+
+
 def init(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     """Writes the starter configuration.
 
@@ -304,7 +318,7 @@ def preflight(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     """
     settings = settle(arguments)
     chosen = select(gather(settings, parts), arguments.source)
-    identity = parts.identity if parts.identity is not None else wiring.adc()
+    identity = running(parts)
     passed = [check(name, entry, identity) for name, entry in chosen.items()]
     return 0 if all(passed) else FAILED
 
@@ -721,18 +735,48 @@ def audit(
     return audits.audit(flat, records)
 
 
+def announce(team: wiring.Crew, batch: generator.Batch) -> None:
+    """Prints what the question agents' checks kept and refused.
+
+    Nothing an agent wrote is dropped silently: every rejected
+    paraphrase and every dropped dual question is printed with its
+    reason.
+
+    Args:
+        team: The agents that ran.
+        batch: The generated questions and the refusals.
+    """
+    if team.paraphraser is not None:
+        kept = sum(paraphrase.TAG in q.tags for q in batch.questions)
+        print(f"paraphrases: {kept} kept, {len(batch.rejected)} rejected")
+        for rejection in batch.rejected:
+            print(
+                f"  rejected for {rejection.question}: {rejection.reason}:"
+                f" {rejection.text!r}"
+            )
+    if team.synthesizer is not None:
+        admitted = sum(q.gold.oracle == "dual" for q in batch.questions)
+        print(f"dual: {admitted} admitted, {len(batch.disputes)} dropped")
+        for dispute in batch.disputes:
+            print(f"  dropped: {dispute.reason}: {dispute.text!r}")
+
+
 def evaluate(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     """Runs the harness and writes the report and its evidence.
 
     The questions come from the plan's pools, people's verified
     questions among them, with the packs' adversaries; the judges are
-    those the packs and questions name. The report carries the audits
-    of every family whose gold is dual, so such gold gates only when
-    its relations hold and a person's audit passed. With
-    evaluation.mutations on, the harness then tests itself against a
-    local server of its own. The report goes to runs/<timestamp>/ as
-    report.md, report.json and evidence.json, the last for the gate,
-    and the folder is copied under evaluation.archive when it is set.
+    those the packs and questions name. The agent roles under models
+    word synthetic questions: a paraphraser rewords them, and a
+    synthesizer with two solvers words the dual families, each reply
+    checked by code; what the checks refused is printed. The report
+    carries the audits of every family whose gold is dual, so such
+    gold gates only when its relations hold and a person's audit
+    passed. With evaluation.mutations on, the harness then tests
+    itself against a local server of its own. The report goes to
+    runs/<timestamp>/ as report.md, report.json and evidence.json, the
+    last for the gate, and the folder is copied under
+    evaluation.archive when it is set.
 
     Args:
         arguments: The parsed command line.
@@ -751,8 +795,22 @@ def evaluate(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     )
     shelf = wiring.shelf(settings)
     concepts = shelf.load()
-    picked = wiring.suite(wiring.packs(settings, parts.packs or wiring.PACKS))
-    pools = wiring.questions(settings, chosen, concepts, picked.adversaries)
+    loaded = wiring.packs(settings, parts.packs or wiring.PACKS)
+    picked = wiring.suite(loaded)
+    team = wiring.crew(
+        settings,
+        wiring.writers(settings, loaded.values(), parts.models),
+        lambda: gather(settings, parts),
+        lambda: running(parts),
+    )
+    pools = wiring.questions(
+        settings,
+        chosen,
+        concepts,
+        picked.adversaries,
+        team,
+        lambda batch: announce(team, batch),
+    )
     if arguments.split:
         split = values.Split(arguments.split)
         pools = {
@@ -791,16 +849,26 @@ def evaluate(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
 def evolve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     """Explains a run's development failures and proposes fixes.
 
+    With models.triage set, a model also explains each failure, for
+    people only: its note is flagged when it disagrees with the
+    deterministic class or cites a call the answer never made, and
+    the class reported stays the deterministic one.
+
     Args:
         arguments: The parsed command line.
-        parts: The overrides; unused.
+        parts: The overrides.
 
     Returns:
         Zero.
     """
-    del parts
+    settings = settle(arguments)
     kept = evidence.read(pathlib.Path(arguments.run))
-    summary = lessons.summarize(kept.report.verdicts, wiring.explain)
+    triage = None
+    if settings.models.triage is not None:
+        loaded = wiring.packs(settings, parts.packs or wiring.PACKS)
+        writers = wiring.writers(settings, loaded.values(), parts.models)
+        triage = wiring.triage(settings, writers)
+    summary = lessons.summarize(kept.report.verdicts, wiring.explain, triage)
     print(summary.markdown(), end="")
     return 0
 

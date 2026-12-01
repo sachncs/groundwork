@@ -10,10 +10,11 @@ redacted from its prompts, the builder with its packs, the watcher
 and the publisher of its branch, the library a collection's
 documents are read from and the pipeline they go through with the
 packs' row access policies, the evaluation harness with the packs'
-suites and the mutations it tests itself with, and the release that
-ships. Each factory takes the configuration plus the
-collaborators a test may want to replace, so every command can run
-against fakes and no test reaches a cloud.
+suites and the mutations it tests itself with, the agents that word
+questions and explain failures, each on the model its role names
+under models, and the release that ships. Each factory takes the
+configuration plus the collaborators a test may want to replace, so
+every command can run against fakes and no test reaches a cloud.
 
 Secrets are never in the configuration. It names where each lives,
 an environment variable or a Secret Manager resource, and reveal
@@ -83,6 +84,8 @@ from groundwork.evaluation import harness as harnesses
 from groundwork.evaluation import plan as plans
 from groundwork.evaluation import questions as verified
 from groundwork.evaluation import suites
+from groundwork.evaluation.agents import paraphrase
+from groundwork.evaluation.agents import synthesis
 from groundwork.evaluation.adversaries import absence
 from groundwork.evaluation.adversaries import injection
 from groundwork.evaluation.adversaries import intruder
@@ -112,6 +115,7 @@ from groundwork.evaluation.mutations import visibility as exposure
 from groundwork.evaluation.runners import cloud
 from groundwork.evaluation.runners import local
 from groundwork.evolve import classify
+from groundwork.evolve import triage as triages
 from groundwork.packs import pack
 from groundwork.packs import redaction
 from groundwork.release import deploy
@@ -161,6 +165,7 @@ Connect = Callable[[str, str], object]
 Secrets = Callable[[str], str]
 Recognize = Callable[[bytes, Sequence[int]], Sequence[str]]
 Filings = Callable[[str], Sequence[values.Fact]]
+Writers = Callable[[config.Model], seams.Writer]
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -223,6 +228,9 @@ class Overrides:
         git: Runs one Git command for watch and returns its output.
         directory: Finds a caller's groups behind IAP, instead of
             Cloud Identity.
+        models: Builds the writer for one configured model of an
+            agent role (paraphraser, synthesizer, solvers, triage),
+            instead of ADK.
     """
 
     sources: Mapping[str, seams.Source] | None = None
@@ -249,6 +257,31 @@ class Overrides:
     upload: Callable[[pathlib.Path, str], None] | None = None
     git: publish.Run | None = None
     directory: directories.Directory | None = None
+    models: Writers | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class Crew:
+    """The agents that word evaluation questions, and what they reach.
+
+    Attributes:
+        paraphraser: Rewords templated questions, if configured.
+        synthesizer: Drafts dual questions, if configured.
+        solvers: The two solvers of dual questions.
+        sources: The sources a dual universe's dataset is found in.
+        credentials: The running identity's read-only credentials,
+            which the solvers' statements run with.
+        limits: The caps every solver's statement obeys.
+    """
+
+    paraphraser: paraphrase.Paraphraser | None = None
+    synthesizer: synthesis.Synthesizer | None = None
+    solvers: tuple[synthesis.Solver, ...] = ()
+    sources: Mapping[str, seams.Source] = dataclasses.field(
+        default_factory=dict
+    )
+    credentials: object = None
+    limits: values.Limits = values.Limits()
 
 
 def now() -> datetime.datetime:
@@ -690,6 +723,24 @@ def writer(
     chosen = (
         settings.models.agent if role == "agent" else settings.models.builder
     )
+    return compose(settings, chosen, turn)
+
+
+def compose(
+    settings: config.Config,
+    chosen: config.Model,
+    turn: model.Runner | None = None,
+) -> model.Model:
+    """Builds the writer for one configured model.
+
+    Args:
+        settings: The configuration, for egress and temperature.
+        chosen: The model, such as models.triage.
+        turn: Executes one turn; by default through ADK.
+
+    Returns:
+        The writer, refusing a provider that egress forbids.
+    """
     return model.Model(
         chosen.model,
         chosen.provider,
@@ -697,6 +748,181 @@ def writer(
         settings.models.temperature,
         turn,
     )
+
+
+def writers(
+    settings: config.Config,
+    loaded: Iterable[pack.Pack],
+    made: Writers | None = None,
+) -> Writers:
+    """Gives the factory of the agent roles' writers.
+
+    Args:
+        settings: The configuration.
+        loaded: The loaded packs, whose patterns redact every prompt.
+        made: Builds a writer for one model; by default ADK.
+
+    Returns:
+        A factory whose writers redact each prompt first.
+    """
+    packed = tuple(loaded)
+
+    def build(chosen: config.Model) -> seams.Writer:
+        """Builds one role's writer.
+
+        Args:
+            chosen: The role's model.
+
+        Returns:
+            The writer, behind the packs' redaction.
+        """
+        found = made(chosen) if made is not None else compose(settings, chosen)
+        return redact(found, packed)
+
+    return build
+
+
+def crew(
+    settings: config.Config,
+    build: Writers,
+    found: Callable[[], Mapping[str, seams.Source]],
+    identity: Callable[[], object],
+) -> Crew:
+    """Builds the agents the configured models name.
+
+    Sources and credentials are reached only when a synthesizer is
+    configured, since only its solvers run statements.
+
+    Args:
+        settings: The configuration; models names each role.
+        build: Builds a role's writer.
+        found: Builds the sources.
+        identity: Gives the running identity's credentials.
+
+    Returns:
+        The crew; a role with no model is absent.
+    """
+    roles = settings.models
+    team = Crew(
+        paraphraser=(
+            None
+            if roles.paraphraser is None
+            else paraphrase.Paraphraser(build(roles.paraphraser))
+        )
+    )
+    if roles.synthesizer is None:
+        return team
+    return dataclasses.replace(
+        team,
+        synthesizer=synthesis.Synthesizer(build(roles.synthesizer)),
+        solvers=tuple(
+            synthesis.Solver(build(solver)) for solver in roles.solvers
+        ),
+        sources=found(),
+        credentials=identity(),
+        limits=config.limits(settings),
+    )
+
+
+def universe(path: pathlib.Path, name: str) -> str | None:
+    """Reads the dataset a families file names for a universe.
+
+    Args:
+        path: The families file.
+        name: The universe, such as "retail".
+
+    Returns:
+        The universe's dataset, such as "project.dataset", or None
+        when the file names none.
+
+    Raises:
+        groundwork.core.errors.Invalid: The file cannot be read.
+    """
+    try:
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as error:
+        raise errors.Invalid(f"{path}: {error}") from error
+    found = ((document or {}).get("universes") or {}).get(name)
+    return found if isinstance(found, str) else None
+
+
+def holder(
+    settings: config.Config,
+    found: Mapping[str, seams.Source],
+    dataset: str,
+) -> seams.Source:
+    """Finds the configured BigQuery source that holds a dataset.
+
+    Args:
+        settings: The configuration.
+        found: The built sources, by name.
+        dataset: The dataset, as "project.dataset".
+
+    Returns:
+        The source.
+
+    Raises:
+        groundwork.core.errors.Invalid: No configured BigQuery source
+            binds the dataset.
+    """
+    for entry in settings.sources:
+        if entry.kind != "bigquery" or entry.name not in found:
+            continue
+        bound = {
+            f"{project}.{name}"
+            for project in entry.projects
+            for name in entry.datasets
+        }
+        if dataset in bound:
+            return found[entry.name]
+    raise errors.Invalid(f"no bigquery source binds {dataset}")
+
+
+def dual(
+    settings: config.Config, team: Crew, path: pathlib.Path
+) -> synthesis.Dual | None:
+    """Builds the dual synthesis over the families' retail universe.
+
+    Args:
+        settings: The configuration.
+        team: The agents.
+        path: The families file, which names the universe's dataset.
+
+    Returns:
+        The synthesis, or None when no synthesizer is configured.
+
+    Raises:
+        groundwork.core.errors.Invalid: The file names no retail
+            universe, no source binds its dataset, or the solvers
+            are not two different models.
+    """
+    if team.synthesizer is None:
+        return None
+    dataset = universe(path, "retail")
+    if dataset is None:
+        raise errors.Invalid(f"{path} names no retail universe")
+    return synthesis.Dual(
+        synthesizer=team.synthesizer,
+        solvers=team.solvers,
+        source=holder(settings, team.sources, dataset),
+        dataset=dataset,
+        credentials=team.credentials,
+        limits=team.limits,
+    )
+
+
+def triage(settings: config.Config, build: Writers) -> triages.Triage | None:
+    """Builds evolve's triage, when models.triage names a model.
+
+    Args:
+        settings: The configuration.
+        build: Builds a role's writer.
+
+    Returns:
+        The triage, or None when no model is configured.
+    """
+    chosen = settings.models.triage
+    return None if chosen is None else triages.Triage(build(chosen))
 
 
 def redact(
@@ -1669,6 +1895,8 @@ def questions(
     chosen: plans.Plan,
     concepts: Sequence[values.Concept],
     extra: Sequence[str] = (),
+    team: Crew | None = None,
+    notify: Callable[[generator.Batch], None] | None = None,
 ) -> dict[str, list[values.Question]]:
     """Gathers the questions of the plan's pools.
 
@@ -1677,7 +1905,8 @@ def questions(
     the packs', over the bundle; the gold pool from people's verified
     questions, at the plan's path or evaluation.real. The gold pool
     is read whenever evaluation.real is set, even if the plan names
-    no gold pool.
+    no gold pool. The crew's paraphraser rewords the synthetic
+    questions, and its synthesis words the dual families.
 
     Args:
         settings: The configuration.
@@ -1685,22 +1914,32 @@ def questions(
         concepts: The bundle's concepts, for the adversaries.
         extra: The adversaries the packs ask for, run after the
             plan's own in the adversarial pool.
+        team: The agents, if any.
+        notify: Told what the generator's agents' checks refused.
 
     Returns:
         The questions of each pool, by pool name.
 
     Raises:
         groundwork.core.errors.Invalid: An adversary is unknown, a
-            families or questions file is invalid, or the gold pool
-            names no file.
+            families or questions file is invalid, the gold pool
+            names no file, or the synthesis cannot be built.
     """
     seed = settings.evaluation.split.seed
+    team = team or Crew()
     found: dict[str, list[values.Question]] = {}
     for name, pool in chosen.pools.items():
         if name == "synthetic":
             path = pathlib.Path(pool.families or settings.evaluation.questions)
-            made = generator.Generator.load(path)
-            found[name] = list(made.questions(seed, count(path)))
+            made = generator.Generator.load(
+                path,
+                paraphraser=team.paraphraser,
+                dual=dual(settings, team, path),
+            )
+            batch = made.generate(seed, count(path))
+            found[name] = list(batch.questions)
+            if notify is not None:
+                notify(batch)
         elif name == "adversarial":
             labels = tuple(dict.fromkeys((*pool.adversaries, *extra)))
             found[name] = attacks(labels, concepts, pool.count, seed)

@@ -240,6 +240,35 @@ def test_egress() -> None:
     )
 
 
+def test_roles() -> None:
+    """Agent roles are optional models; synthesis needs two solvers."""
+    gemini = {"provider": "gemini", "model": "gemini-x"}
+    claude = {"provider": "claude", "model": "claude-x"}
+    roles = {
+        "paraphraser": gemini,
+        "synthesizer": gemini,
+        "solvers": [gemini, claude],
+        "triage": claude,
+    }
+    models = read(dict(MINIMAL, models=roles)).models
+    assert models.paraphraser == config.Model(**gemini)
+    assert [solver.model for solver in models.solvers] == [
+        "gemini-x",
+        "claude-x",
+    ]
+    assert read(MINIMAL).models.triage is None
+    same = dict(roles, solvers=[gemini, gemini])
+    assert "different" in rejects(dict(MINIMAL, models=same))
+    one = dict(roles, solvers=[gemini])
+    assert "exactly two" in rejects(dict(MINIMAL, models=one))
+    alone = {"synthesizer": gemini}
+    assert "needs models.solvers" in rejects(dict(MINIMAL, models=alone))
+    outside = {"provider": "openai", "model": "gpt"}
+    assert "Vertex" in rejects(dict(MINIMAL, models={"triage": outside}))
+    wide = {"solvers": [gemini, outside]}
+    assert "Vertex" in rejects(dict(MINIMAL, models=wide))
+
+
 def test_deployable() -> None:
     """Deploy refuses service mode and a missing deploy block."""
     document = full()
