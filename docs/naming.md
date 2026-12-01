@@ -1,0 +1,156 @@
+# Naming
+
+Part of `docs/standards.md`. Enforced by pylint and `tools/lint` (§6).
+
+## 1. The rule
+
+**Every name is one word.** That covers packages, modules, classes, methods, functions, arguments, variables, constants, config keys, YAML keys, table columns, CLI commands, MCP tools and file names.
+
+When two words feel necessary, a namespace is missing. Add the module, the class, or the nested key, and the second word becomes context instead of a suffix.
+
+| Two words (wrong) | One word in a namespace (right) |
+|---|---|
+| `max_rows` | `limits.rows` |
+| `period_start` | `period.start` |
+| `delegated_user` | `credentials.User` |
+| `search_concepts` | `search` (on the concept server) |
+| `cloud_run_job` | `runners.Cloud` |
+| `question_families.yaml` | `questions/families.yaml` |
+
+## 2. The code narrates a story
+
+Groundwork tells one story, and the names are its words:
+
+> **Sources** are **surveyed**. **Drafts** are **written**, **reviewed** and **published** as a **bundle**. A **server** **answers** **questions** from it. A **harness** **stages** **trials**; **judges** **rule** on each; a **gate** **admits** what ships. A **watcher** **reconciles** the bundle when sources change.
+
+| Code part | Story part | Grammar | Example |
+|---|---|---|---|
+| package | chapter | noun (plural for families of things) | `groundwork.evaluation`, `groundwork.sources` |
+| module | scene | the one thing it defines | `judges/grounding.py` |
+| class | character or object | singular noun, CapWords | `Bundle`, `Trial`, `Grounding` |
+| method or function | action | verb | `survey`, `draft`, `publish`, `answer`, `stage`, `rule`, `admit` |
+| predicate | state | adjective | `concept.stale()`, `trial.passed()` |
+| property | trait | noun | `concept.trust`, `verdict.reason` |
+| argument or variable | the object acted on | noun; plural for collections | `trial`, `trials`, `concept` |
+| constant | a fixed fact | one word, caps | `TIMEOUT`, `LIMIT` |
+
+Read top-down, a module should sound like prose:
+
+```python
+from groundwork.evaluation import harness
+from groundwork.evaluation.judges import grounding
+
+
+def evaluate(plan: harness.Plan) -> harness.Report:
+    """Stages every trial in the plan and returns the judged report."""
+    trials = harness.stage(plan)
+    verdicts = [grounding.Grounding().rule(trial) for trial in trials]
+    return harness.Report(verdicts)
+```
+
+## 3. Lexicon
+
+These are the words of the story. Each has **one** meaning. Add a word only by adding it here, in the same PR.
+
+**Nouns**
+
+| Word | Meaning |
+|---|---|
+| `source` | a system data lives in (BigQuery, logs, storage, XBRL) |
+| `asset` | one thing a source holds (table, log, prefix) |
+| `concept` | one OKF file describing an asset or a term |
+| `bundle` | the OKF folder in Git |
+| `draft` | a concept not yet human-reviewed |
+| `trust` | the OKF tier of a concept |
+| `metric` | a certified, attested computation |
+| `attester` | the check that proves a metric's result |
+| `binding` | the link from a concept to its asset |
+| `fingerprint` | the hash that detects change |
+| `lease` | the freshness window of a concept |
+| `principal` | the caller, a person or a service account |
+| `credentials` | what a principal uses to reach data |
+| `pack` | a domain's declarative rules |
+| `document` | a source file such as a PDF |
+| `fact` | one extracted, validated value |
+| `question` | what is asked |
+| `family` | a template that generates questions |
+| `oracle` | where a gold answer comes from |
+| `gold` | the correct answer |
+| `arm` | one variant compared in evaluation |
+| `trial` | one question × arm × run |
+| `judge` | the deterministic scorer of a trial |
+| `verdict` | a judge's result |
+| `mutation` | a deliberate defect for self-testing |
+| `adversary` | an agent that attacks |
+| `runner` | where trials execute |
+| `harness` | the evaluation orchestrator |
+| `gate` | the deploy decision |
+| `report` | the evaluation output |
+| `release` | a deployed revision |
+| `watcher` | the sync process |
+
+**Verbs**
+
+| Word | Meaning |
+|---|---|
+| `survey` | read a source's metadata |
+| `draft` | write concept text |
+| `verify` | record a human review |
+| `publish` | write the bundle |
+| `validate` | check against the OKF spec |
+| `index` | build the search index |
+| `search` | find concepts |
+| `answer` | respond to a question |
+| `query` | run read-only SQL or a log filter |
+| `attest` | run a metric's attester |
+| `locate` | find pages in a document |
+| `extract` | pull values from pages |
+| `normalize` | convert units, signs, periods |
+| `check` | apply validation rules |
+| `load` | write facts to BigQuery |
+| `stage` | create trials |
+| `rule` | judge a trial |
+| `mutate` | apply a mutation |
+| `admit` | pass the gate |
+| `deploy` | ship a release |
+| `reconcile` | compare sources with the bundle |
+| `fingerprint` | compute a fingerprint |
+| `authorize` | decide access |
+| `refuse` | decline to answer |
+
+**Proper nouns** (allowed as single words): `bigquery`, `gemini`, `documentai`, `xbrl`, `okf`, `mcp`, `adk`, `sql`, `pat`, `pbt`.
+
+## 4. Banned words
+
+These name nothing: `data`, `info`, `item`, `items`, `object`, `thing`, `stuff`, `manager`, `handler`, `helper`, `util`, `utils`, `misc`, `common`, `base`, `impl`, `process`, `do`, `perform`, `temp`, `tmp`, `foo`, `bar`.
+
+## 5. Exemptions
+
+1. **Python's own names:** `__init__`, `__all__`, `__eq__`, `__main__`, `self`, `cls`.
+2. **The `test_` marker:** pytest requires the prefix; the rest is one word, grouped by a scenario class. For example `class Ungrounded:` with `def test_rejects(self)`.
+3. **External names at the boundary:** keys and parameters defined by others keep their spelling, *only* in the code that talks to them. Examples:
+   - OKF: `stale_after`, `okf_version`, `superseded_by`
+   - ADK: `starting_prompt`, `conversation_plan`
+   - BigQuery: `maximum_bytes_billed`
+   - Google Cloud APIs
+
+   They are translated into single-word names on entry and never passed further in.
+4. **Prose documents** (`docs/*.md` bodies) are English; their **file names** are still one word.
+
+## 6. Enforcement
+
+| Option | Pattern |
+|---|---|
+| `module-rgx` | `^([a-z]+\|__init__\|__main__)$` |
+| `class-rgx` | `^([A-Z][a-z]+\|[A-Z]{2,5})$` |
+| `function-rgx` | `^([a-z]+\|test_[a-z]+)$` |
+| `method-rgx` | `^([a-z]+\|test_[a-z]+\|__[a-z]+__)$` |
+| `attr-rgx`, `argument-rgx`, `variable-rgx`, `inlinevar-rgx` | `^[a-z]+$` |
+| `const-rgx` | `^([A-Z]+\|__[a-z]+__)$` |
+| `class-attribute-rgx` | `^([A-Z]+\|[a-z]+)$` |
+| `good-names` | `i,j,k,e,f,_` |
+| `bad-names` | the §4 list |
+
+Outside pylint:
+- **YAML keys, columns, CLI commands, MCP tool names and file names** are checked by a small `tools/lint/names.py` check in CI, which applies the same pattern (`^[a-z]+$`) and the §4 list.
+- **The story test:** a reviewer reads one module top to bottom aloud. Anything that doesn't read as prose is a review comment.
