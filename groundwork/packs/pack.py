@@ -18,11 +18,21 @@ pack files itself. The layout is fixed:
       evaluation/         judges.yaml, adversaries.yaml, mutations.yaml
       sensitivity.yaml    what must never enter the bundle or prompts
 
+sensitivity.yaml is read into typed rules: column names to mark
+sensitive, named patterns to redact from any text sent to a model,
+globs of assets to treat as restricted, and BigQuery row access
+policies. A policy names the role that may read; who holds the role
+is configuration, never the pack's.
+
 Any missing or unknown piece raises errors.Invalid.
 
 Example:
     >>> sorted(parameters("SELECT @end, @basis -- not @this"))
     ['basis', 'end']
+    >>> rules = sensitivity({"patterns": [{"name": "pan",
+    ...                                    "regex": "[A-Z]{5}[0-9]{4}"}]})
+    >>> rules.patterns[0].name, rules.columns
+    ('pan', ())
 """
 
 import dataclasses
@@ -51,6 +61,11 @@ FILES = frozenset(
 )
 SUITES = ("judges", "adversaries", "mutations")
 KEYS = frozenset({"name", "version", "description", "sources", "taxonomies"})
+RULES = frozenset({"columns", "patterns", "restricted", "policies"})
+PATTERN = frozenset({"name", "regex"})
+RESTRICTION = frozenset({"asset", "reason"})
+POLICY = frozenset({"name", "table", "filter", "readers"})
+TABLE = re.compile(r"^[a-z]+\.[a-z]+$")
 SUFFIXES = (".md", ".sql", ".attest.sql")
 KIND = "Attested Computation"
 WORD = re.compile(r"^[a-z]+$")
@@ -130,6 +145,70 @@ class Evaluation:
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
+class Pattern:
+    """Text that must never reach a model or the bundle.
+
+    Attributes:
+        name: The pattern's one-word name, shown where text was
+            redacted.
+        regex: The regular expression that finds the text; it never
+            matches empty text.
+    """
+
+    name: str
+    regex: str
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Restriction:
+    """Assets whose rows are restricted, so no value is ever read.
+
+    Attributes:
+        asset: A shell-style glob matched against asset names, such
+            as "*.ledger.facts".
+        reason: Why the rows are restricted, for people.
+    """
+
+    asset: str
+    reason: str
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Policy:
+    """A BigQuery row access policy the pack asks for.
+
+    Attributes:
+        name: The policy's one-word name.
+        table: The table it guards, as dataset.table.
+        filter: The SQL condition a granted reader's rows meet.
+        readers: The one-word role granted the rows; configuration
+            names the principals who hold it.
+    """
+
+    name: str
+    table: str
+    filter: str
+    readers: str
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Sensitivity:
+    """What must never enter the bundle or a prompt.
+
+    Attributes:
+        columns: Column-name patterns to treat as sensitive.
+        patterns: Text to redact before any text reaches a model.
+        restricted: Assets to treat as restricted.
+        policies: Row access policies for the ledger.
+    """
+
+    columns: tuple[str, ...] = ()
+    patterns: tuple[Pattern, ...] = ()
+    restricted: tuple[Restriction, ...] = ()
+    policies: tuple[Policy, ...] = ()
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
 class Pack:
     """A loaded, validated domain pack.
 
@@ -157,7 +236,7 @@ class Pack:
     documents: Mapping[str, Kind]
     metrics: Mapping[str, Metric]
     evaluation: Evaluation
-    sensitivity: Mapping[str, object]
+    sensitivity: Sensitivity
 
     @classmethod
     def load(cls, path: pathlib.Path | str) -> "Pack":
@@ -195,9 +274,7 @@ class Pack:
             documents=documents(root / "documents"),
             metrics=metrics(root / "metrics"),
             evaluation=evaluation(root / "evaluation"),
-            sensitivity=mapping(
-                read(root / "sensitivity.yaml"), "sensitivity.yaml"
-            ),
+            sensitivity=sensitivity(read(root / "sensitivity.yaml")),
         )
 
 
@@ -580,3 +657,138 @@ def suite(path: pathlib.Path, key: str) -> tuple[Mapping[str, object], ...]:
             raise errors.Invalid(f"{path}: entry name {name!r} not a word")
         found.append(fields)
     return tuple(found)
+
+
+def listing(
+    node: object, key: str, allowed: frozenset[str]
+) -> list[Mapping[str, str]]:
+    """Reads one sensitivity list of entries with exactly some keys.
+
+    Args:
+        node: The parsed list, or None when absent.
+        key: The list's key, for messages.
+        allowed: The keys every entry must hold, and no others.
+
+    Returns:
+        The entries, in file order; every value is non-empty text.
+
+    Raises:
+        groundwork.core.errors.Invalid: The list or an entry is
+            malformed.
+    """
+    where = f"sensitivity.yaml: {key}"
+    if node is None:
+        return []
+    if not isinstance(node, list):
+        raise errors.Invalid(f"{where}: expected a list")
+    found: list[Mapping[str, str]] = []
+    for entry in node:
+        fields = mapping(entry, where)
+        if set(fields) != allowed:
+            raise errors.Invalid(f"{where}: keys must be {sorted(allowed)}")
+        if not all(
+            isinstance(value, str) and value.strip()
+            for value in fields.values()
+        ):
+            raise errors.Invalid(f"{where}: every value must be text")
+        found.append({name: str(value) for name, value in fields.items()})
+    return found
+
+
+def pattern(fields: Mapping[str, str]) -> Pattern:
+    """Checks one redaction pattern.
+
+    Args:
+        fields: The entry's name and regex.
+
+    Returns:
+        The pattern.
+
+    Raises:
+        groundwork.core.errors.Invalid: The name is not one word, or
+            the regex does not compile or matches empty text.
+    """
+    name, regex = fields["name"], fields["regex"]
+    if not WORD.match(name):
+        raise errors.Invalid(f"sensitivity.yaml: pattern {name!r} not a word")
+    try:
+        compiled = re.compile(regex)
+    except re.error as error:
+        raise errors.Invalid(f"sensitivity.yaml: {name}: {error}") from error
+    if compiled.search("") is not None:
+        raise errors.Invalid(f"sensitivity.yaml: {name} matches empty text")
+    return Pattern(name=name, regex=regex)
+
+
+def policy(fields: Mapping[str, str]) -> Policy:
+    """Checks one row access policy.
+
+    Args:
+        fields: The entry's name, table, filter and readers.
+
+    Returns:
+        The policy.
+
+    Raises:
+        groundwork.core.errors.Invalid: The name or readers is not one
+            word, the table is not dataset.table, or the filter holds
+            more than one statement.
+    """
+    name = fields["name"]
+    where = f"sensitivity.yaml: policy {name!r}"
+    if not WORD.match(name) or not WORD.match(fields["readers"]):
+        raise errors.Invalid(f"{where}: name and readers must be words")
+    if not TABLE.match(fields["table"]):
+        raise errors.Invalid(f"{where}: table must be dataset.table")
+    if ";" in fields["filter"]:
+        raise errors.Invalid(f"{where}: the filter is one condition")
+    return Policy(
+        name=name,
+        table=fields["table"],
+        filter=fields["filter"].strip(),
+        readers=fields["readers"],
+    )
+
+
+def sensitivity(node: object) -> Sensitivity:
+    """Validates and reads sensitivity.yaml.
+
+    Args:
+        node: The parsed file.
+
+    Returns:
+        The typed rules.
+
+    Raises:
+        groundwork.core.errors.Invalid: A key is unknown, a list is
+            malformed, a pattern is not a usable regex, a policy is
+            malformed, or two policies share a name.
+    """
+    fields = mapping(node, "sensitivity.yaml")
+    unknown = sorted(set(fields) - RULES)
+    if unknown:
+        raise errors.Invalid(f"sensitivity.yaml: unknown keys {unknown}")
+    columns = strings(fields.get("columns", []), "sensitivity.yaml: columns")
+    if not all(column.strip() for column in columns):
+        raise errors.Invalid("sensitivity.yaml: a column is empty")
+    policies = tuple(
+        policy(entry)
+        for entry in listing(fields.get("policies"), "policies", POLICY)
+    )
+    names = [entry.name for entry in policies]
+    if len(set(names)) != len(names):
+        raise errors.Invalid("sensitivity.yaml: policy names repeat")
+    return Sensitivity(
+        columns=columns,
+        patterns=tuple(
+            pattern(entry)
+            for entry in listing(fields.get("patterns"), "patterns", PATTERN)
+        ),
+        restricted=tuple(
+            Restriction(asset=entry["asset"], reason=entry["reason"])
+            for entry in listing(
+                fields.get("restricted"), "restricted", RESTRICTION
+            )
+        ),
+        policies=policies,
+    )

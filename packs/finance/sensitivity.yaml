@@ -1,13 +1,31 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 # What must never enter the bundle or a prompt. Columns are matched by
-# name; patterns are matched against any text before it is sent.
+# name; patterns are matched against any text before it is sent to a
+# model or written to the bundle, and each match becomes
+# [redacted:<name>].
 columns: [pan, account, ifsc, aadhaar, salary]
 patterns:
   - name: pan
     regex: "[A-Z]{5}[0-9]{4}[A-Z]"
   - name: aadhaar
-    regex: "[2-9][0-9]{3} ?[0-9]{4} ?[0-9]{4}"
+    regex: "\\b[2-9][0-9]{3} ?[0-9]{4} ?[0-9]{4}\\b"
   - name: account
     regex: "\\b[0-9]{9,18}\\b"
+# Assets matched by name: build treats them as restricted, so no value
+# or row count of theirs is ever read or written.
 restricted:
-  - ledger.facts rows of entities whose statements are unpublished
+  - asset: "*.ledger.facts"
+    reason: rows of entities whose statements are unpublished
+# BigQuery row access policies extract applies to the ledger. Readers
+# is a role; documents.<name>.readers.<role> in groundwork.yaml names
+# the group: or user: principals who hold it. A table with any policy
+# shows a principal only the rows a policy grants them.
+policies:
+  - name: published
+    table: ledger.facts
+    filter: "entity IN (SELECT entity FROM `ledger.entities` WHERE published)"
+    readers: analysts
+  - name: unpublished
+    table: ledger.facts
+    filter: "TRUE"
+    readers: auditors

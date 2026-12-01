@@ -6,6 +6,7 @@ import shutil
 import tempfile
 
 import pytest
+import yaml
 
 from groundwork.core import errors
 from groundwork.packs import pack
@@ -65,6 +66,31 @@ BREAKS = (
     ("evaluation/judges.yaml", "other:\n  - name: numeric\n"),
 )
 
+POLICY = "{name: open, table: ledger.facts, filter: 'TRUE', readers: all}"
+# Each is a sensitivity.yaml the loader must refuse.
+RULES = (
+    "- a list\n",
+    "columns: [pan]\nowners: [x]\n",
+    "columns: pan\n",
+    "columns: ['']\n",
+    "patterns: {name: pan}\n",
+    "patterns: [{name: pan}]\n",
+    "patterns: [{name: pan, regex: x, flags: i}]\n",
+    "patterns: [{name: two_words, regex: x}]\n",
+    "patterns: [{name: pan, regex: '[A-Z'}]\n",
+    "patterns: [{name: pan, regex: '[0-9]*'}]\n",
+    "patterns: [{name: pan, regex: 7}]\n",
+    "restricted: [ledger.facts rows]\n",
+    "restricted: [{asset: '*.facts'}]\n",
+    "restricted: [{asset: '', reason: x}]\n",
+    "policies: [{name: open, table: ledger.facts, filter: 'TRUE'}]\n",
+    "policies: [{name: Open, table: ledger.facts, filter: x, readers: a}]\n",
+    "policies: [{name: a, table: ledger.facts, filter: x, readers: 'b c'}]\n",
+    "policies: [{name: a, table: facts, filter: x, readers: b}]\n",
+    "policies: [{name: a, table: ledger.facts, filter: 'x; y', readers: b}]\n",
+    f"policies: [{POLICY}, {POLICY}]\n",
+)
+
 
 def copy(folder: pathlib.Path) -> pathlib.Path:
     """Copies the finance pack into a scratch folder.
@@ -100,7 +126,19 @@ def test_finance() -> None:
     judges = [judge["name"] for judge in loaded.evaluation.judges]
     assert "number" in judges
     assert loaded.evaluation.adversaries and loaded.evaluation.mutations
-    assert "columns" in loaded.sensitivity
+    rules = loaded.sensitivity
+    assert "pan" in rules.columns
+    assert [entry.name for entry in rules.patterns] == [
+        "pan",
+        "aadhaar",
+        "account",
+    ]
+    assert rules.restricted[0].asset == "*.ledger.facts"
+    assert [entry.readers for entry in rules.policies] == [
+        "analysts",
+        "auditors",
+    ]
+    assert "WHERE published" in rules.policies[0].filter
     assert loaded.taxonomies == ("indas", "ifrs")
 
 
@@ -158,3 +196,26 @@ def test_shapes() -> None:
             pack.Pack.load(root)
         with pytest.raises(errors.Invalid):
             pack.Pack.load(root / "pack.yaml")
+
+
+@pytest.mark.parametrize("text", RULES)
+def test_rules(text: str) -> None:
+    """Each malformed sensitivity rule raises Invalid on load.
+
+    Args:
+        text: The broken sensitivity.yaml.
+    """
+    with tempfile.TemporaryDirectory() as scratch:
+        root = copy(pathlib.Path(scratch))
+        (root / "sensitivity.yaml").write_text(text, encoding="utf-8")
+        with pytest.raises(errors.Invalid):
+            pack.Pack.load(root)
+
+
+def test_bare() -> None:
+    """A sensitivity file may leave every list out."""
+    assert pack.sensitivity({}) == pack.Sensitivity()
+    found = pack.sensitivity({"policies": [yaml.safe_load(POLICY)]})
+    assert found.policies == (
+        pack.Policy("open", "ledger.facts", "TRUE", "all"),
+    )
