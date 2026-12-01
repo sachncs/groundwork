@@ -225,6 +225,11 @@ def test_xbrl() -> None:
     assert run([make("pat", "900")], xbrl=filed) == [()]
     reasons = run([make("pat", "905")], xbrl=filed)
     assert reasons[0][0].startswith("V7")
+    dollars = dataclasses.replace(
+        filed[0], value=decimal.Decimal("11"), currency="USD"
+    )
+    assert run([make("pat", "900")], xbrl=[*filed, dollars]) == [()]
+    assert run([make("pat", "900")], xbrl=[dollars, *filed]) == [()]
 
 
 def test_conflict() -> None:

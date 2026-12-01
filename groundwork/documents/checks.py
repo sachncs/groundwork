@@ -478,6 +478,10 @@ class Checks:
     ) -> Iterator[tuple[int, str]]:
         """V7: each value equals the XBRL filing's, where one exists.
 
+        A filed fact matches a fact of the same entity, basis, line,
+        period and currency; a filing reported in another currency is
+        never compared, since its value is not the same measure.
+
         Args:
             facts: The facts.
             xbrl: Facts from XBRL filings.
@@ -488,9 +492,9 @@ class Checks:
         Raises:
             groundwork.core.errors.Invalid: The units are malformed.
         """
-        filed = {key(fact): fact.value for fact in xbrl}
+        filed = {(*key(fact), fact.currency): fact.value for fact in xbrl}
         for index, fact in enumerate(facts):
-            value = filed.get(key(fact))
+            value = filed.get((*key(fact), fact.currency))
             if value is None:
                 continue
             if abs(value - fact.value) > self.tolerance([fact]):
