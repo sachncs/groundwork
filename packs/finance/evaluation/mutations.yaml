@@ -1,8 +1,11 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 # Deliberate defects the harness must notice when it tests itself.
+# "by" names the mutation in groundwork/evaluation/mutations that
+# applies a defect; a defect without it is described for people only.
 mutations:
   - name: rescale
-    change: State lakhs where the statement prints crores.
+    change: State the wrong one of lakhs and crores for the statement.
+    by: scale
   - name: basis
     change: Swap standalone and consolidated in the metric concepts.
   - name: owners

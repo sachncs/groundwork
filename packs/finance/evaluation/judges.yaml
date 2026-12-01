@@ -1,7 +1,8 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
-# Which deterministic judge scores questions with which tags.
+# Which deterministic judge scores questions with which tags. Every
+# name is a judge in groundwork/evaluation/judges.
 judges:
-  - name: numeric
+  - name: number
     tags: [pat, pbt, tax, owners, minority, exceptional]
     tolerance: 0.5
     scale: true

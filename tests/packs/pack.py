@@ -98,7 +98,7 @@ def test_finance() -> None:
     assert pat.runtime == "bigquery"
     assert "ledger.entities" in pat.attester
     judges = [judge["name"] for judge in loaded.evaluation.judges]
-    assert "numeric" in judges
+    assert "number" in judges
     assert loaded.evaluation.adversaries and loaded.evaluation.mutations
     assert "columns" in loaded.sensitivity
     assert loaded.taxonomies == ("indas", "ifrs")

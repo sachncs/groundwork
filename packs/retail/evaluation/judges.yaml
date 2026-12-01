@@ -1,6 +1,6 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 judges:
-  - name: numeric
+  - name: number
     tags: [revenue]
     tolerance: 0.01
   - name: attestation
