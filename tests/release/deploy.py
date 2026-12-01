@@ -51,7 +51,14 @@ def test_ship() -> None:
     runner = Runner()
     release = sample.release()
     names = deploy.Deployer(runner.run).ship(release, ADMITTED)
-    assert names == ["build", "push", "service", "job", "trigger default"]
+    assert names == [
+        "build",
+        "push",
+        "service",
+        "job",
+        "grant scheduler",
+        "trigger default",
+    ]
     assert runner.calls == release.commands()
 
 

@@ -3,8 +3,8 @@
 
 A release is one image, pinned to one bundle commit, run two ways: as
 the MCP server on a Cloud Run service, and as a Cloud Run job whose
-arguments select its mode, sync, evaluate or extract. Cloud Scheduler
-triggers the job's sync mode on the watch schedule. The plan only
+arguments select its mode, watch, evaluate or extract. Cloud Scheduler
+triggers the job's watch mode on the watch schedule. The plan only
 lists the commands; the deployer runs them.
 
 Ingress follows the access mode. In group mode Cloud Run itself
@@ -16,6 +16,14 @@ invocation, and the app validates its own token before any work.
 max instances bound what such public ingress can cost. Service mode
 runs every caller as one account and is never deployed.
 
+Grants follow the same split. Behind IAP, the IAP service agent may
+invoke the service and each configured group may pass IAP; with
+run.invoker alone, each group may invoke the service. User mode
+grants people nothing, because the app validates its own tokens.
+The Scheduler's account may invoke the job in every mode. The exact
+flags of the add-iam-policy-binding commands are to be verified
+against the gcloud release in use.
+
 For example:
 
     >>> from groundwork.release import plan
@@ -24,11 +32,12 @@ For example:
     ...     job="groundwork-job",
     ...     image="us-docker.pkg.dev/acme/images/groundwork",
     ...     account="server@acme.iam.gserviceaccount.com",
-    ...     commit="0123abc", config="c0ffee42", mode="user", auth="oauth")
+    ...     commit="0123abc", config="c0ffee42", mode="user", auth="oauth",
+    ...     scheduler="scheduler@acme.iam.gserviceaccount.com")
     >>> release.tag
     'us-docker.pkg.dev/acme/images/groundwork:0123abc'
-    >>> [step.name for step in release.steps()]
-    ['build', 'push', 'service', 'job', 'trigger default']
+    >>> [step.name for step in release.steps()][3:]
+    ['job', 'grant scheduler', 'trigger default']
     >>> "--allow-unauthenticated" in release.commands()[2]
     True
 """
@@ -45,7 +54,7 @@ NAME = re.compile(r"^[a-z]([-a-z0-9]{0,47}[a-z0-9])?$")
 REVISION = re.compile(r"^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$")
 WORD = re.compile(r"^[a-z]+$")
 CRON = re.compile(r"^\S+( \S+){4}$")
-MODES = ("sync", "evaluate", "extract")
+MODES = ("watch", "evaluate", "extract")
 DEFAULT = "default"
 EVERY = {
     "hourly": "0 * * * *",
@@ -54,6 +63,10 @@ EVERY = {
 }
 AUTHS = {"user": ("oauth",), "group": ("iap", "invoker")}
 API = "https://run.googleapis.com/v2/projects/{}/locations/{}/jobs/{}:run"
+AGENT = "serviceAccount:service-{}@gcp-sa-iap.iam.gserviceaccount.com"
+INVOKER = "--role=roles/run.invoker"
+ACCESSOR = "--role=roles/iap.httpsResourceAccessor"
+NUMBER = re.compile(r"^[0-9]+$")
 
 
 def cron(schedule: str) -> str:
@@ -76,16 +89,22 @@ def cron(schedule: str) -> str:
     raise errors.Invalid(f"{schedule!r} is not a schedule or cron line")
 
 
-def require(mode: str, auth: str) -> None:
-    """Checks that an access mode may deploy with an authentication.
+def require(
+    mode: str, auth: str, groups: tuple[str, ...], number: str
+) -> None:
+    """Checks that an access mode may deploy as configured.
 
     Args:
         mode: The access mode.
         auth: How callers are authenticated.
+        groups: The groups granted access in group mode.
+        number: The project number, which IAP's service agent needs.
 
     Raises:
         groundwork.core.errors.Invalid: The mode is "service" or
-            unknown, or the auth does not fit the mode.
+            unknown, the auth does not fit the mode, user mode names
+            groups, group mode names none or a malformed one, or IAP
+            lacks the project number.
     """
     if mode == "service":
         raise errors.Invalid("deploy refuses access mode service")
@@ -94,6 +113,14 @@ def require(mode: str, auth: str) -> None:
     if auth not in AUTHS[mode]:
         allowed = " or ".join(AUTHS[mode])
         raise errors.Invalid(f"{mode} mode needs auth {allowed}")
+    if mode == "user":
+        if groups:
+            raise errors.Invalid("user mode grants no groups")
+        return
+    if not groups or any("@" not in group for group in groups):
+        raise errors.Invalid("group mode needs group emails to grant")
+    if auth == "iap" and not NUMBER.match(number):
+        raise errors.Invalid("IAP needs the project number")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -119,18 +146,21 @@ class Release:
         service: The Cloud Run service's name.
         job: The Cloud Run job's name.
         image: The image repository, untagged; the commit tags it.
-        account: The service account the service and job run as and
-            the triggers call with.
+        account: The service account the service and job run as.
         commit: The bundle commit baked into the image.
         config: The hash of the configuration the release runs with.
         mode: The access mode, "user" or "group".
         auth: How callers are authenticated: "oauth" in user mode,
             "iap" or "invoker" in group mode.
+        scheduler: The service account Cloud Scheduler runs the job
+            as; it is granted run.invoker on the job.
         bundle: The bundle folder in the build context.
         instances: The most instances the service may scale to.
         schedule: The watch schedule, by source name, with "default"
             for every other source.
         first: True when the triggers do not exist yet.
+        number: The project number, for IAP's service agent.
+        groups: The group emails granted access in group mode.
     """
 
     project: str
@@ -143,23 +173,26 @@ class Release:
     config: str
     mode: str
     auth: str
+    scheduler: str
     bundle: str = "bundle"
     instances: int = 10
     schedule: Mapping[str, str] = dataclasses.field(
         default_factory=lambda: {DEFAULT: "daily"}
     )
     first: bool = True
+    number: str = ""
+    groups: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Validates the release before any command is listed.
 
         Raises:
             groundwork.core.errors.Invalid: The mode is "service" or
-                unknown, the auth does not fit the mode, a name, the
-                commit, the hash, the image, the account, the
-                instances or a schedule is malformed.
+                unknown, the auth, groups or number do not fit the
+                mode, or a name, the commit, the hash, the image, an
+                account, the instances or a schedule is malformed.
         """
-        require(self.mode, self.auth)
+        require(self.mode, self.auth, self.groups, self.number)
         for name in (self.service, self.job):
             if not NAME.match(name):
                 raise errors.Invalid(f"{name!r} is not a Cloud Run name")
@@ -171,8 +204,9 @@ class Release:
             raise errors.Invalid("a release needs a project, region, bundle")
         if not self.image or ":" in self.image.rsplit("/", 1)[-1]:
             raise errors.Invalid(f"{self.image!r} must be an untagged image")
-        if "@" not in self.account:
-            raise errors.Invalid(f"{self.account!r} is not an account")
+        for account in (self.account, self.scheduler):
+            if "@" not in account:
+                raise errors.Invalid(f"{account!r} is not an account")
         if self.instances < 1:
             raise errors.Invalid("a release needs at least one instance")
         for source, schedule in self.schedule.items():
@@ -266,7 +300,7 @@ class Release:
     def define(self) -> Step:
         """Gives the command that creates or updates the job.
 
-        The job runs the same image in sync mode by default; each
+        The job runs the same image in watch mode by default; each
         execution may override the arguments to select another mode.
 
         Returns:
@@ -284,17 +318,89 @@ class Release:
                 f"--image={self.tag}",
                 f"--service-account={self.account}",
                 f"--labels={self.labels}",
-                "--args=sync",
+                "--args=watch",
                 "--quiet",
             ),
         )
 
-    def trigger(self, source: str, schedule: str) -> Step:
-        """Gives the command that schedules a source's sync.
+    def grant(self, name: str, command: tuple[str, ...]) -> Step:
+        """Names a policy binding command as a grant step.
 
-        The trigger calls the Cloud Run Admin API to run the job with
-        its arguments overridden: "sync" for the default schedule and
-        "sync <source>" for a named source.
+        Args:
+            name: Whom the grant is for.
+            command: The add-iam-policy-binding command, without the
+                trailing --quiet.
+
+        Returns:
+            The grant step.
+        """
+        return Step(f"grant {name}", (*command, "--quiet"))
+
+    def grants(self) -> list[Step]:
+        """Lists the grants that let callers and Scheduler in.
+
+        Behind IAP, the IAP service agent may invoke the service and
+        each group may pass IAP. With run.invoker alone, each group
+        may invoke the service. User mode grants people nothing: the
+        service admits everyone and the app validates its own tokens.
+        In every mode, the Scheduler's account may invoke the job.
+
+        Returns:
+            The grant steps, in that order.
+        """
+        service = ("gcloud", "run", "services", "add-iam-policy-binding")
+        steps = []
+        if self.auth == "iap":
+            steps.append(
+                self.grant(
+                    "iap",
+                    (
+                        *service,
+                        self.service,
+                        *self.place(),
+                        f"--member={AGENT.format(self.number)}",
+                        INVOKER,
+                    ),
+                )
+            )
+        for group in self.groups:
+            command: tuple[str, ...]
+            if self.auth == "iap":
+                command = (
+                    "gcloud",
+                    "iap",
+                    "web",
+                    "add-iam-policy-binding",
+                    f"--project={self.project}",
+                    f"--region={self.region}",
+                    "--resource-type=cloud-run",
+                    f"--service={self.service}",
+                    f"--member=group:{group}",
+                    ACCESSOR,
+                )
+            else:
+                command = (
+                    *service,
+                    self.service,
+                    *self.place(),
+                    f"--member=group:{group}",
+                    INVOKER,
+                )
+            steps.append(self.grant(group, command))
+        job = ("gcloud", "run", "jobs", "add-iam-policy-binding", self.job)
+        member = f"--member=serviceAccount:{self.scheduler}"
+        steps.append(
+            self.grant("scheduler", (*job, *self.place(), member, INVOKER))
+        )
+        return steps
+
+    def trigger(self, source: str, schedule: str) -> Step:
+        """Gives the command that schedules a source's watch.
+
+        The trigger calls the Cloud Run Admin API, as the Scheduler's
+        account, to run the job with its arguments overridden:
+        "watch" for the default schedule and "watch <source>" for a
+        named source.
 
         Args:
             source: The source name, or "default".
@@ -307,7 +413,7 @@ class Release:
         Raises:
             groundwork.core.errors.Invalid: The schedule is malformed.
         """
-        args = ["sync"] if source == DEFAULT else ["sync", source]
+        args = ["watch"] if source == DEFAULT else ["watch", source]
         body = {"overrides": {"containerOverrides": [{"args": args}]}}
         message = json.dumps(body, separators=(",", ":"))
         verb = "create" if self.first else "update"
@@ -320,7 +426,7 @@ class Release:
                 "jobs",
                 verb,
                 "http",
-                f"{self.job}-sync-{source}",
+                f"{self.job}-watch-{source}",
                 f"--project={self.project}",
                 f"--location={self.region}",
                 f"--schedule={cron(schedule)}",
@@ -329,7 +435,7 @@ class Release:
                 "--http-method=POST",
                 f"{header}=Content-Type=application/json",
                 f"--message-body={message}",
-                f"--oauth-service-account-email={self.account}",
+                f"--oauth-service-account-email={self.scheduler}",
                 "--quiet",
             ),
         )
@@ -338,14 +444,20 @@ class Release:
         """Lists every step of the release, in the order to run them.
 
         Returns:
-            Build, push, the service, the job, then one trigger per
-            scheduled source in name order.
+            Build, push, the service, the job, the grants, then one
+            trigger per scheduled source in name order.
         """
         triggers = [
             self.trigger(source, self.schedule[source])
             for source in sorted(self.schedule)
         ]
-        return [*self.build(), self.deploy(), self.define(), *triggers]
+        return [
+            *self.build(),
+            self.deploy(),
+            self.define(),
+            *self.grants(),
+            *triggers,
+        ]
 
     def commands(self) -> list[list[str]]:
         """Lists the exact commands of the release without running any.
@@ -359,7 +471,7 @@ class Release:
         """Gives the command that runs the job once in a mode.
 
         Args:
-            mode: "sync", "evaluate" or "extract".
+            mode: "watch", "evaluate" or "extract".
 
         Returns:
             The command, which waits for the execution to finish.

@@ -13,6 +13,18 @@ IMAGE = "us-docker.pkg.dev/acme/images/groundwork:0123abc"
 ACCOUNT = "server@acme.iam.gserviceaccount.com"
 LABELS = "--labels=commit=0123abc,config=c0ffee42"
 PLACE = ["--project=acme", "--region=us-central1"]
+INVOKER = "--role=roles/run.invoker"
+SCHEDULED = [
+    "gcloud",
+    "run",
+    "jobs",
+    "add-iam-policy-binding",
+    "groundwork-job",
+    *PLACE,
+    f"--member=serviceAccount:{sample.SCHEDULER}",
+    INVOKER,
+    "--quiet",
+]
 URI = (
     "--uri=https://run.googleapis.com/v2/projects/acme/locations/"
     "us-central1/jobs/groundwork-job:run"
@@ -61,7 +73,7 @@ def head(ingress: list[str]) -> list[list[str]]:
             f"--image={IMAGE}",
             f"--service-account={ACCOUNT}",
             LABELS,
-            "--args=sync",
+            "--args=watch",
             "--quiet",
         ],
     ]
@@ -79,14 +91,14 @@ def trigger(verb: str, header: str, source: str, cron: str) -> list[str]:
     Returns:
         The command.
     """
-    args = '"sync"' if source == "default" else f'"sync","{source}"'
+    args = '"watch"' if source == "default" else f'"watch","{source}"'
     return [
         "gcloud",
         "scheduler",
         "jobs",
         verb,
         "http",
-        f"groundwork-job-sync-{source}",
+        f"groundwork-job-watch-{source}",
         "--project=acme",
         "--location=us-central1",
         f"--schedule={cron}",
@@ -97,27 +109,84 @@ def trigger(verb: str, header: str, source: str, cron: str) -> list[str]:
         '--message-body={"overrides":{"containerOverrides":[{"args":['
         + args
         + "]}]}}",
-        f"--oauth-service-account-email={ACCOUNT}",
+        f"--oauth-service-account-email={sample.SCHEDULER}",
         "--quiet",
     ]
 
 
 def test_user() -> None:
-    """User mode allows unauthenticated invocation; the app checks."""
+    """User mode allows unauthenticated calls and grants people none."""
     commands = sample.release().commands()
     assert commands == head(["--ingress=all", "--allow-unauthenticated"]) + [
-        trigger("create", "--headers", "default", "0 0 * * *")
+        SCHEDULED,
+        trigger("create", "--headers", "default", "0 0 * * *"),
     ]
 
 
-def test_group() -> None:
-    """Group mode refuses unauthenticated calls, with or without IAP."""
-    iap = sample.release("group", "iap").commands()
-    assert iap[:4] == head(
+def test_iap() -> None:
+    """Behind IAP, the agent invokes and each group passes IAP."""
+    release = sample.release("group", "iap")
+    commands = release.commands()
+    assert commands[:4] == head(
         ["--ingress=all", "--no-allow-unauthenticated", "--iap"]
     )
-    invoker = sample.release("group", "invoker").commands()
-    assert invoker[:4] == head(["--ingress=all", "--no-allow-unauthenticated"])
+    assert commands[4:] == [
+        [
+            "gcloud",
+            "run",
+            "services",
+            "add-iam-policy-binding",
+            "groundwork",
+            *PLACE,
+            "--member=serviceAccount:service-123456789012"
+            "@gcp-sa-iap.iam.gserviceaccount.com",
+            INVOKER,
+            "--quiet",
+        ],
+        [
+            "gcloud",
+            "iap",
+            "web",
+            "add-iam-policy-binding",
+            "--project=acme",
+            "--region=us-central1",
+            "--resource-type=cloud-run",
+            "--service=groundwork",
+            f"--member=group:{sample.GROUP}",
+            "--role=roles/iap.httpsResourceAccessor",
+            "--quiet",
+        ],
+        SCHEDULED,
+        trigger("create", "--headers", "default", "0 0 * * *"),
+    ]
+    assert [step.name for step in release.steps()][4:7] == [
+        "grant iap",
+        f"grant {sample.GROUP}",
+        "grant scheduler",
+    ]
+
+
+def test_invoker() -> None:
+    """With run.invoker alone, each group may invoke the service."""
+    commands = sample.release("group", "invoker").commands()
+    assert commands[:4] == head(
+        ["--ingress=all", "--no-allow-unauthenticated"]
+    )
+    assert commands[4:] == [
+        [
+            "gcloud",
+            "run",
+            "services",
+            "add-iam-policy-binding",
+            "groundwork",
+            *PLACE,
+            f"--member=group:{sample.GROUP}",
+            INVOKER,
+            "--quiet",
+        ],
+        SCHEDULED,
+        trigger("create", "--headers", "default", "0 0 * * *"),
+    ]
 
 
 def test_service() -> None:
@@ -134,11 +203,11 @@ def test_schedule() -> None:
         first=False,
     )
     commands = release.commands()
-    assert commands[4:] == [
+    assert commands[5:] == [
         trigger("update", "--update-headers", "default", "0 0 * * *"),
         trigger("update", "--update-headers", "warehouse", "*/15 * * * *"),
     ]
-    assert [step.name for step in release.steps()][4:] == [
+    assert [step.name for step in release.steps()][5:] == [
         "trigger default",
         "trigger warehouse",
     ]
@@ -185,6 +254,11 @@ def test_execute() -> None:
         {"image": "us-docker.pkg.dev/acme/images/groundwork:latest"},
         {"image": ""},
         {"account": "server"},
+        {"scheduler": ""},
+        {"groups": ("analysts@acme.com",)},
+        {"mode": "group", "auth": "invoker"},
+        {"mode": "group", "auth": "invoker", "groups": ("analysts",)},
+        {"mode": "group", "auth": "iap", "groups": ("a@acme.com",)},
         {"instances": 0},
         {"schedule": {"two words": "daily"}},
         {"schedule": {"default": "often"}},

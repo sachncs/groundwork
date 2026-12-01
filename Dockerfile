@@ -1,7 +1,7 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 #
 # One image, two uses: the MCP server (the default "serve" arguments)
-# and the Cloud Run job, whose arguments select sync, evaluate or
+# and the Cloud Run job, whose arguments select watch, evaluate or
 # extract. The bundle is baked in at the commit the gate admitted.
 #
 #   docker build --build-arg=BUNDLE=bundle --build-arg=COMMIT=<sha> .

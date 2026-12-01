@@ -17,13 +17,15 @@ For example:
     ...     image="us-docker.pkg.dev/acme/images/groundwork",
     ...     account="server@acme.iam.gserviceaccount.com",
     ...     commit="0123abc", config="c0ffee42", mode="group",
-    ...     auth="invoker")
+    ...     auth="invoker", groups=("analysts@acme.com",),
+    ...     scheduler="scheduler@acme.iam.gserviceaccount.com")
     >>> decision = gate.Decision(True, ("all rules passed",),
     ...                          commit="0123abc", config="c0ffee42")
     >>> seen = []
     >>> deployer = deploy.Deployer(lambda argv: seen.append(argv) or 0)
-    >>> deployer.ship(release, decision)
-    ['build', 'push', 'service', 'job', 'trigger default']
+    >>> names = deployer.ship(release, decision)
+    >>> names[4:]
+    ['grant analysts@acme.com', 'grant scheduler', 'trigger default']
     >>> seen[2][:4]
     ['gcloud', 'run', 'deploy', 'groundwork']
 """

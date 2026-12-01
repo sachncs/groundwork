@@ -10,6 +10,9 @@ from groundwork.release import plan
 
 COMMIT = "0123abc"
 CONFIG = "c0ffee42"
+GROUP = "analysts@acme.com"
+NUMBER = "123456789012"
+SCHEDULER = "scheduler@acme.iam.gserviceaccount.com"
 HOLDOUT = values.Split.HOLDOUT
 Expectation = values.Expectation
 
@@ -106,6 +109,8 @@ def evidence(
 def release(mode: str = "user", auth: str = "oauth") -> plan.Release:
     """Builds a release of the commit and config the tests admit.
 
+    Group mode grants GROUP; IAP adds the project NUMBER.
+
     Args:
         mode: The access mode.
         auth: How callers are authenticated.
@@ -124,4 +129,7 @@ def release(mode: str = "user", auth: str = "oauth") -> plan.Release:
         config=CONFIG,
         mode=mode,
         auth=auth,
+        scheduler=SCHEDULER,
+        groups=(GROUP,) if mode == "group" else (),
+        number=NUMBER if auth == "iap" else "",
     )
