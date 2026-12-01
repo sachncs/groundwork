@@ -66,6 +66,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `attester` | the check that proves a metric's result |
 | `binding` | the link from a concept to its asset |
 | `fingerprint` | the hash that detects change |
+| `drift` | a sign, seen at runtime, that a source no longer matches the bundle |
 | `lease` | the freshness window of a concept |
 | `principal` | the caller, a person or a service account |
 | `credentials` | what a principal uses to reach data |

@@ -13,7 +13,7 @@ Every command takes `--config` (default `groundwork.yaml`). Exit codes: `0` on s
 | 3 | `groundwork build [--source S]` | Surveys, drafts a concept per asset, proves joins, drafts metrics from query history when enabled, publishes the packs' glossaries and metrics, and validates the bundle. | Draft concepts, pack concepts with their `.sql` files, `index.md` files and a `log.md` entry in the bundle |
 | 4 | `groundwork verify C… --reviewer R` | Records a person's review of the named concepts. | A `human:<reviewer>` verification event on each |
 | 5 | `groundwork serve` | Serves the bundle as an MCP server over streamable HTTP, on `PORT` (8080 locally). | Users' refresh tokens in the vault on sign-in; spent-code records |
-| 6 | `groundwork watch [S]` | Reconciles the bundle with one source or all. With `watch.remote`, reconciles a fresh clone and pushes a branch. | Fact-lane edits and renewed leases, a `log.md` entry, `.groundwork/state.json`; with `watch.remote`, a pushed `watch-<date>` branch holding them and `.groundwork/REVIEW.md`; prints review-lane proposals |
+| 6 | `groundwork watch [S] [--asset A]` | Reconciles the bundle with one source or all, or with `--asset` only one asset. With `watch.remote`, reconciles a fresh clone, first reconciling each asset the server's drift lines name, and pushes a branch. | Fact-lane edits and renewed leases, a `log.md` entry, `.groundwork/state.json`; with `watch.remote`, a pushed `watch-<date>` branch holding them and `.groundwork/REVIEW.md`; prints review-lane proposals |
 | 7 | `groundwork extract [collection]` | Reads each collection's PDFs from Cloud Storage and turns them into checked ledger facts. | Rows in BigQuery `ledger.documents` and `ledger.facts` |
 | 8 | `groundwork evaluate [--plan P] [--split dev\|holdout]` | Runs the evaluation harness, then the mutation self-test when `evaluation.mutations` is on. | `runs/<UTC timestamp>/report.md`, `report.json` and `evidence.json`; copies of them under `evaluation.archive` when set |
 | 9 | `groundwork evolve --run <folder>` | Classifies a run's development failures and proposes the kind of edit that would fix each. | Prints a Markdown summary; never edits the bundle |
@@ -41,12 +41,14 @@ Every command takes `--config` (default `groundwork.yaml`). Exit codes: `0` on s
 | Fact | Added or retyped columns, a removed asset, a broken claim, on concepts no person has reviewed | Written to the bundle at once. A removed asset's concept is deprecated; a broken claim marks its concept stale. |
 | Review | Anything touching a human-reviewed concept, deletions, renames, joins, metrics, re-drafted text, broken claims | Printed as a proposal for a person. |
 
+`--asset A` reconciles only the asset `A` (a fully qualified name, such as `acme.sales.orders`): every source is surveyed, so a rename is still recognized, but only changes to that asset are routed. It cannot be combined with a source name, and it reads no drift lines. The state file records it under `triggered`, not as a full reconcile.
+
 Each confirmed concept's lease (`stale_after`) is renewed only when less than two days remain, so most reconciles rewrite nothing. If watching stops, leases run out and concepts report stale, which makes the failure visible to every agent.
 
 Where the edits go depends on `watch.remote`:
 
 - **Without it**, the local bundle is reconciled and the command says the edits stay there. Commit them yourself.
-- **With it**, as in the job, the command clones the remote into a temporary folder (`git clone --quiet -- <remote> <folder>`), reconciles the clone, and publishes: it checks out `watch-<YYYY-MM-DD>`, writes the review lane's proposals into `.groundwork/REVIEW.md`, commits as "Groundwork watch", and pushes that one branch to the remote. It never pushes to `main` or `master`. It prints the branch and commit; a person or CI opens the pull request from it. A reconcile that wrote and proposed nothing pushes no branch. One branch is made per day, so a second push on the same day fails at the push. Every Git command runs as a list of arguments, never through a shell.
+- **With it**, as in the job, the command clones the remote into a temporary folder (`git clone --quiet -- <remote> <folder>`), reads the server's drift lines when a `deploy` block is set (see [drift signals](#drift-signals)), reconciles each drifted asset and then the clone, and publishes: it checks out `watch-<YYYY-MM-DD>`, writes the review lane's proposals into `.groundwork/REVIEW.md`, commits as "Groundwork watch", and pushes that one branch to the remote. It never pushes to `main` or `master`. It prints the branch and commit; a person or CI opens the pull request from it. A reconcile that wrote and proposed nothing pushes no branch. One branch is made per day, so a second push on the same day fails at the push. Every Git command runs as a list of arguments, never through a shell.
 
 **extract.** Runs from the configuration alone. For each collection (or the one named) it lists the PDFs under `documents.<name>.bucket` and downloads each once, as the running identity: the worker account in the job, application default credentials locally. The entity is the folder the PDF lies in; the basis and currency come from the collection. `pypdf` reads each page's text layer; pages with none go to the Document AI OCR processor `documents.<name>.ocr` names, and without one the run stops. The pack's document kind then chooses the locator, normalizer and checks, and `documents.<name>.extractor` the extractor (`gemini` reads the same page text). When `documents.<name>.xbrl` names an XBRL source, each figure is compared with the filing (V7). Before any document is read, the ledger's tables and view are created if missing and each pack's row access policies are applied, granted to `documents.<name>.readers`. After the facts load, the pack's `checks.sql` runs against the ledger, and any fact an assertion names is held with the assertion's message. A document is read once per extractor; facts for a document are replaced as a unit, so a crash is repaired by the next run without duplicates; facts that fail a check are stored with status `review` and their reasons; and the exit code is 1 when any fact was held.
 
@@ -55,6 +57,25 @@ Where the edits go depends on `watch.remote`:
 **evolve.** Each failed development trial falls into exactly one class: `coverage`, `agent`, `retrieval`, `ranking`, `join` or `metric`. No generated question records the tables its gold reads, so the classes that need them are not reached today. Before any proposed edit enters the bundle, a lint flags concept text that copies a development question's wording, so the bundle never learns the test. With `models.triage` set, a model also explains each failure in a Triage section, for people only: a note is flagged `disagree` when its class differs from the deterministic one, which stays the class reported, and `invalid` when it cites a call the answer never made.
 
 **deploy.** Without `--apply`, the commands are printed, not run. With `--previous`, the gate compares against the deployed release's evidence; without it, the run is judged as a first deploy. The command exits 1 when the gate refuses.
+
+## Drift signals
+
+A drift signal is the server telling the watch job that a source no longer holds what the bundle describes. It is a hint, never a change: the watcher surveys and decides, and reconcile stays the source of truth.
+
+1. **The server sees it.** A data call (`query` or `metric`) finds a table or object gone, and the source raises `Drift`. The caller gets a tool error saying the source no longer matches the bundle and that the concept may be stale until the watcher reconciles it. The concept is named when the tools can tell which one it is and the caller may see it: for a metric, the metric itself; for a query, the concept bound to the asset that the platform's message, or else the statement, names. A hidden concept is never named; the hint then says only "a concept".
+2. **The server logs it.** The same call writes exactly one JSON line to stdout, at warning level, through an injected logger (by default Python's `logging`):
+
+   ```json
+   {"event": "drift", "source": "warehouse", "asset": "acme.sales.orders", "concept": "bigquery/acme/sales/orders", "at": "2026-12-01T09:30:00+00:00"}
+   ```
+
+   `asset` and `concept` are `null` when the tools cannot tell them, for example when a statement names several tables and the platform's message names none. The line never holds the caller's identity, the statement or the platform's message. Cloud Run ships it to Cloud Logging as a `jsonPayload` in the service's `run.googleapis.com/stdout` log. No other line is logged per call.
+3. **The watch job reads it.** With `watch.remote` and a `deploy` block, `groundwork watch` first reads drift lines through a Logs source over `run.googleapis.com/stdout` in `deploy.project`, with the filter `resource.type="cloud_run_revision" AND resource.labels.service_name="<deploy.service>" AND jsonPayload.event="drift"`. The window starts at the earliest full reconcile recorded in `.groundwork/state.json`, but never more than `server.limits.window` (24 hours by default) before now, and at most `server.limits.entries` lines are read. No new key configures this.
+4. **The watch job triggers.** An event no newer than its source's last full reconcile, or its asset's last trigger, in the state file is ignored. Each remaining asset is reconciled once (`drift: reconciling <asset>` is printed), however many lines name it, oldest first. A line without an asset triggers nothing. Then the scheduled full reconcile runs, and the publish step pushes the edits and proposals of all of them on one branch, as before.
+
+The job reads the logs as `deploy.worker`, so grant it `roles/logging.viewer` on `deploy.project`; the release plan does not grant it. If the worker cannot read the logs, the job prints `drift: lines not read: <reason>` and runs the scheduled reconcile all the same. Without a `deploy` block, or without `watch.remote`, no drift lines are read.
+
+**Push-based change events are not implemented.** Nothing subscribes to audit-log triggers, Cloud Storage notifications or catalog change feeds, and no event starts a reconcile on its own. Watch is schedule-driven (Cloud Scheduler) and drift-driven (the server's lines, read when the scheduled job runs), so a change no caller trips over is found at the next scheduled reconcile, and a drift line waits for it too. `--asset` exists so that an operator, or a future event handler, can reconcile one asset by hand; reconcile stays the source of truth either way.
 
 ## One image, several modes
 
@@ -148,7 +169,7 @@ This moves all service traffic. The job keeps its image until the next release.
 
 ## What to watch
 
-Groundwork writes no structured logs of its own. What you see is each command's printed output (one line per error, on stderr), which Cloud Run captures for the service and each job execution, plus Cloud Run's request logs and the Cloud Scheduler job history.
+Groundwork writes one structured log line of its own: the server's drift line (see [drift signals](#drift-signals)). Everything else you see is each command's printed output (one line per error, on stderr), which Cloud Run captures for the service and each job execution, plus Cloud Run's request logs and the Cloud Scheduler job history.
 
 | Signal | Where | Means |
 |---|---|---|
@@ -156,6 +177,8 @@ Groundwork writes no structured logs of its own. What you see is each command's 
 | `the gate refused commit …` | Deploy output | Every blocking reason is listed beneath it. |
 | Stale concepts | `about` counts; the `stale` flag on every search hit | Leases ran out: the watch job is not running, or failing. Check its executions. |
 | `review: …` lines | Watch output | Changes a person must review. Unreviewed proposals mean the bundle lags its sources. |
+| `jsonPayload.event="drift"` lines | Cloud Logging, the service's stdout log | A caller found a source changed under the bundle. The next scheduled watch reconciles each named asset first. A steady stream for one asset means its reconcile proposes a change no one has merged. |
+| `drift: reconciling <asset>` | Watch job output | A drift line triggered a reconcile of that asset before the full one. |
 | `pushed branch watch-<date> at <commit>` | Watch job output | A reconcile's edits wait on that branch, with `.groundwork/REVIEW.md` listing the proposals. Open and merge a pull request; unmerged branches mean the served bundle lags. |
 | `the harness caught N of M mutations` | Evaluate output | The self-test's sensitivity. Below `deploy.gate.sensitivity`, the gate refuses the run. |
 | `archived gs://…` lines | Evaluate job output | Where the run's evidence was kept. Missing lines mean `evaluation.archive` is unset and the run died with its container. |
