@@ -1,0 +1,430 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+"""Model: the Writer that drafts text through Google ADK.
+
+A Model sends one prompt as one turn of an ADK LlmAgent and returns
+the final response text. When a schema is given, the agent is told to
+answer in that shape and the reply is checked to be a JSON object
+before it is returned. Every call is recorded with the temperature
+asked for and whether the model request actually carried it.
+
+Providers follow ADK's routing. "gemini" and "claude" stay on Vertex:
+the model string is passed as is, and a bare "claude-*" string routes
+to Google Cloud. "anthropic" uses ADK's AnthropicLlm and "litellm"
+its LiteLlm; both leave Google Cloud, so egress "deny" refuses them.
+
+The runner that executes a turn is injected. The default, Adk,
+imports google-adk only when it runs, so the library is needed only
+where a real model is called.
+
+Typical use:
+
+    >>> from groundwork.build import model
+    >>> def runner(request):
+    ...     return model.Reply("Orders.", request.temperature)
+    >>> writer = model.Model("gemini-x", runner=runner)
+    >>> writer.write("Name the table.")
+    'Orders.'
+    >>> writer.runs[-1].honoured
+    True
+"""
+
+import asyncio
+import dataclasses
+import importlib
+import json
+import math
+import re
+from collections.abc import Callable, Mapping
+from typing import Any
+
+import pydantic
+
+from groundwork.core import errors
+
+PROVIDERS = frozenset({"gemini", "claude", "anthropic", "litellm"})
+VERTEX = frozenset({"gemini", "claude"})
+EGRESS = frozenset({"deny", "allow"})
+APP = "groundwork"
+USER = "builder"
+AGENT = "writer"
+INSTRUCTION = "Answer the request in full. Write only the answer."
+FENCE = re.compile(r"^```[A-Za-z]*\s*(.*?)\s*```$", re.DOTALL)
+SCALARS = (
+    ("string", str),
+    ("integer", int),
+    ("number", float),
+    ("boolean", bool),
+)
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Request:
+    """One turn a runner must execute.
+
+    Attributes:
+        provider: "gemini", "claude", "anthropic" or "litellm".
+        model: The model string, as the provider names it.
+        prompt: The full prompt, sent as the user's message.
+        schema: The JSON schema the answer must match, if any.
+        temperature: The sampling temperature to ask for.
+    """
+
+    provider: str
+    model: str
+    prompt: str
+    schema: Mapping[str, object] | None
+    temperature: float
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Reply:
+    """What a runner returns for one turn.
+
+    Attributes:
+        text: The final response text.
+        temperature: The temperature the model request carried, or
+            None when it is unknown.
+    """
+
+    text: str
+    temperature: float | None
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Run:
+    """The record of one call, for the build report.
+
+    Attributes:
+        provider: The provider that served the call.
+        model: The model string.
+        temperature: The temperature asked for.
+        honoured: True when the model request carried it.
+    """
+
+    provider: str
+    model: str
+    temperature: float
+    honoured: bool
+
+
+Runner = Callable[[Request], Reply]
+
+
+class Model:
+    """A language model reached through Google ADK.
+
+    Attributes:
+        name: The model string, such as "gemini-x".
+        provider: The provider that serves it.
+        temperature: The sampling temperature of every call.
+        runner: Executes one turn and returns its reply.
+        runs: One record per call, oldest first.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        provider: str = "gemini",
+        egress: str = "deny",
+        temperature: float = 0.0,
+        runner: Runner | None = None,
+    ) -> None:
+        """Chooses the model, refusing what egress forbids.
+
+        Args:
+            name: The model string.
+            provider: "gemini", "claude", "anthropic" or "litellm".
+            egress: "deny" keeps prompts on Vertex; "allow" permits
+                other providers.
+            temperature: The sampling temperature.
+            runner: Executes one turn; Adk when not given.
+
+        Raises:
+            groundwork.core.errors.Invalid: The name is empty, the
+                provider or egress is unknown, a claude model is not
+                a bare claude-* string, or egress is "deny" and the
+                provider is not on Vertex.
+        """
+        if not name:
+            raise errors.Invalid("a model needs a name")
+        if provider not in PROVIDERS:
+            raise errors.Invalid(f"unknown provider {provider!r}")
+        if egress not in EGRESS:
+            raise errors.Invalid(f"egress must be deny or allow: {egress!r}")
+        if egress == "deny" and provider not in VERTEX:
+            raise errors.Invalid(
+                f"provider {provider} is not on Vertex; egress is deny"
+            )
+        if provider == "claude" and not name.startswith("claude-"):
+            raise errors.Invalid(f"{name!r} is not a bare claude-* string")
+        self.name = name
+        self.provider = provider
+        self.temperature = temperature
+        self.runner: Runner = runner if runner is not None else Adk()
+        self.runs: list[Run] = []
+
+    def write(
+        self, prompt: str, schema: Mapping[str, object] | None = None
+    ) -> str:
+        """Writes a response to a prompt in one agent turn.
+
+        Records the call in runs, noting whether the temperature was
+        honoured.
+
+        Args:
+            prompt: The full prompt.
+            schema: A JSON schema the response must match, if any.
+
+        Returns:
+            The response text; with a schema, a JSON object.
+
+        Raises:
+            groundwork.core.errors.Invalid: A schema was given and the
+                reply is not a JSON object holding its required keys.
+        """
+        request = Request(
+            provider=self.provider,
+            model=self.name,
+            prompt=prompt,
+            schema=schema,
+            temperature=self.temperature,
+        )
+        reply = self.runner(request)
+        self.runs.append(
+            Run(
+                provider=self.provider,
+                model=self.name,
+                temperature=self.temperature,
+                honoured=honoured(self.temperature, reply.temperature),
+            )
+        )
+        if schema is None:
+            return reply.text
+        return conform(reply.text, schema)
+
+
+def honoured(asked: float, carried: float | None) -> bool:
+    """Rules whether a model request carried the temperature asked.
+
+    Args:
+        asked: The temperature asked for.
+        carried: The temperature the request carried, if known.
+
+    Returns:
+        True when both are known and equal.
+    """
+    return carried is not None and math.isclose(asked, carried)
+
+
+def conform(text: str, schema: Mapping[str, object]) -> str:
+    """Checks that a reply is a JSON object holding required keys.
+
+    A Markdown code fence around the JSON is removed first.
+
+    Args:
+        text: The reply text.
+        schema: The JSON schema the reply should match.
+
+    Returns:
+        The object, written as compact JSON.
+
+    Raises:
+        groundwork.core.errors.Invalid: The text is not a JSON object,
+            or a required key is missing.
+    """
+    stripped = text.strip()
+    match = FENCE.match(stripped)
+    if match is not None:
+        stripped = match.group(1)
+    try:
+        parsed = json.loads(stripped)
+    except json.JSONDecodeError as failure:
+        raise errors.Invalid(f"the reply is not JSON: {failure}") from failure
+    if not isinstance(parsed, dict):
+        raise errors.Invalid("the reply is not a JSON object")
+    required = schema.get("required", [])
+    if isinstance(required, list):
+        missing = [key for key in required if key not in parsed]
+        if missing:
+            raise errors.Invalid(f"the reply lacks {missing}")
+    return json.dumps(parsed, ensure_ascii=False)
+
+
+def annotation(spec: object, title: str) -> Any:
+    """Turns one JSON schema node into a Python type annotation.
+
+    Args:
+        spec: The schema node.
+        title: The name a nested object's model takes.
+
+    Returns:
+        The annotation: a scalar type, a list, a nested model, or Any
+        when the node names no known type.
+    """
+    if not isinstance(spec, Mapping):
+        return Any
+    kind = spec.get("type")
+    for name, scalar in SCALARS:
+        if kind == name:
+            return scalar
+    if kind == "array":
+        return list[annotation(spec.get("items"), title)]  # type: ignore[misc]
+    if kind == "object" and isinstance(spec.get("properties"), Mapping):
+        return shape(spec, title)
+    if kind == "object":
+        return dict[str, Any]
+    return Any
+
+
+def shape(
+    schema: Mapping[str, object], title: str = "Answer"
+) -> type[pydantic.BaseModel]:
+    """Builds the pydantic model ADK takes as an output schema.
+
+    Args:
+        schema: A JSON schema for an object.
+        title: The model's name.
+
+    Returns:
+        A model with one field per property; properties that are not
+        required may be null.
+    """
+    properties = schema.get("properties")
+    required = schema.get("required")
+    needed = set(required) if isinstance(required, list) else set()
+    fields: dict[str, Any] = {}
+    if isinstance(properties, Mapping):
+        for key, spec in properties.items():
+            kind = annotation(spec, str(key).capitalize())
+            if key in needed:
+                fields[key] = (kind, ...)
+            else:
+                fields[key] = (kind | None, None)
+    return pydantic.create_model(title, **fields)
+
+
+def texts(event: Any) -> list[str]:
+    """Reads the answer text of an ADK event, skipping thoughts.
+
+    Args:
+        event: An ADK event.
+
+    Returns:
+        The text of each answer part, in order.
+    """
+    content = getattr(event, "content", None)
+    parts = getattr(content, "parts", None) or []
+    return [
+        part.text
+        for part in parts
+        if getattr(part, "text", None) and not getattr(part, "thought", False)
+    ]
+
+
+class Adk:
+    """The runner that executes one turn of an ADK LlmAgent.
+
+    Each call builds a fresh agent, runner and in-memory session, so
+    no state is shared between calls.
+
+    Attributes:
+        loader: Imports a module by its dotted name; tests pass a
+            fake that returns stand-in modules.
+    """
+
+    def __init__(
+        self, loader: Callable[[str], Any] = importlib.import_module
+    ) -> None:
+        """Creates the runner.
+
+        Args:
+            loader: Imports a module by its dotted name.
+        """
+        self.loader = loader
+
+    def __call__(self, request: Request) -> Reply:
+        """Executes one turn and waits for its final response.
+
+        Args:
+            request: The turn to execute.
+
+        Returns:
+            The final response text and the temperature the model
+            request carried.
+        """
+        return asyncio.run(self.turn(request))
+
+    def resolve(self, request: Request) -> Any:
+        """Chooses the model value an LlmAgent takes.
+
+        Args:
+            request: The turn to execute.
+
+        Returns:
+            The model string for Vertex providers, or an AnthropicLlm
+            or LiteLlm instance for the others.
+        """
+        if request.provider in VERTEX:
+            return request.model
+        if request.provider == "anthropic":
+            module = self.loader("google.adk.models.anthropic_llm")
+            return module.AnthropicLlm(model=request.model)
+        module = self.loader("google.adk.models.lite_llm")
+        return module.LiteLlm(model=request.model)
+
+    async def turn(self, request: Request) -> Reply:
+        """Runs the agent for one user message.
+
+        Args:
+            request: The turn to execute.
+
+        Returns:
+            The joined text of the final response and the temperature
+            the last model request carried.
+        """
+        agents = self.loader("google.adk.agents")
+        runners = self.loader("google.adk.runners")
+        types = self.loader("google.genai.types")
+        seen: list[float | None] = []
+
+        def observe(*given: Any, **named: Any) -> None:
+            """Records the temperature each model request carries.
+
+            ADK passes the callback context and the model request,
+            by keyword in current releases.
+
+            Args:
+                *given: The positional arguments ADK passes.
+                **named: The keyword arguments ADK passes.
+            """
+            outgoing = named.get("llm_request", given[-1] if given else None)
+            config = getattr(outgoing, "config", None)
+            seen.append(getattr(config, "temperature", None))
+
+        options: dict[str, Any] = {}
+        if request.schema is not None:
+            options["output_schema"] = shape(request.schema)
+        agent = agents.LlmAgent(
+            name=AGENT,
+            model=self.resolve(request),
+            instruction=INSTRUCTION,
+            generate_content_config=types.GenerateContentConfig(
+                temperature=request.temperature
+            ),
+            before_model_callback=observe,
+            **options,
+        )
+        runner = runners.InMemoryRunner(agent=agent, app_name=APP)
+        session = await runner.session_service.create_session(
+            app_name=APP, user_id=USER
+        )
+        message = types.Content(
+            role="user", parts=[types.Part(text=request.prompt)]
+        )
+        found: list[str] = []
+        async for event in runner.run_async(
+            user_id=USER, session_id=session.id, new_message=message
+        ):
+            if event.is_final_response():
+                found.extend(texts(event))
+        return Reply("".join(found), seen[-1] if seen else None)
