@@ -52,6 +52,7 @@ build-backend = "hatchling.build"
 packages = ["groundwork"]
 
 [tool.pyink]
+exclude = "/(\\.git|\\.venv|\\.mypy_cache|\\.pytest_cache|__pycache__|dist|plan)/"
 extend-exclude = "tests/lint/fixtures"
 line-length = 79
 pyink-indentation = 4
