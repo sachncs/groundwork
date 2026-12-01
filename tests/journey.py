@@ -1227,9 +1227,9 @@ def tell(folder: pathlib.Path) -> Story:
     questions = generate(world)
     chosen = plans.parse(PLAN)
     run = wiring.harness(chosen, arms, wiring.principals(settings), {})
-    # Construction gold is known by construction, so the questions
-    # stand in the gold pool, the only pool the gate weighs.
-    result = run.run({"gold": list(questions)}, chosen.runs, 7)
+    # Generated questions are the synthetic pool; their construction
+    # gold makes them count toward the gate wherever they stand.
+    result = run.run({"synthetic": list(questions)}, chosen.runs, 7)
     kept = gate.Evidence(result, COMMIT, wiring.digest(settings))
     path = folder / evidence.NAME
     path.write_text(evidence.dump(kept), encoding="utf-8")
@@ -1351,7 +1351,7 @@ def test_answers(story: Story) -> None:
         for verdict in answers(story, "full", "lookalike")
         for receipt in verdict.answer.receipts  # type: ignore[union-attr]
     }
-    assert used == {"ledger"}
+    assert used == {"ledger", agent.ATTESTER}
 
 
 def test_access(story: Story) -> None:
@@ -1418,43 +1418,43 @@ def test_report(story: Story) -> None:
 
 
 def test_gate(story: Story) -> None:
-    """The gate weighs the evidence and lists every reason.
+    """The gate weighs the evidence and admits the release.
 
-    The full arm beats the stripped arm on holdout and declines
-    exactly when it should. The stripped arm cannot answer the
-    benign half of an injection question, and the gate counts access
-    cases in every arm, so those runs are what block the deploy.
+    The generated questions stand in the synthetic pool, and their
+    construction gold counts toward the gate there. The full arm
+    beats the stripped arm on holdout, declines exactly when it
+    should, and passes every access case. The stripped arm cannot
+    answer the benign half of an injection question; only the
+    product's access cases gate, so those runs are reported. Without
+    --apply the release commands are printed, never run.
 
     Args:
         story: The journey.
     """
     decision = story.decision
-    assert decision.reasons
     assert decision.commit == COMMIT
     assert decision.config == wiring.digest(story.settings)
     policy = wiring.policy(story.settings)
-    assert gate.first(story.kept.report, policy).passed
-    assert all(
-        found.passed for found in gate.abstention(story.kept.report, policy)
+    held = story.kept.report
+    assert set(held.pools.values()) == {"synthetic"}
+    assert gate.first(held, policy).passed
+    assert all(found.passed for found in gate.abstention(held, policy))
+    assert decision.admitted, decision.reasons
+    assert any(
+        reason.endswith("access runs passed") for reason in decision.reasons
     )
-    assert not decision.admitted
-    assert all(
-        reason.startswith("access case injection") and "in stripped" in reason
+    assert any(
+        "failed in stripped; reported, not gated" in reason
         for reason in decision.reasons
     )
-    assert story.code == 1
+    assert story.code == 0
     assert story.printed == ""
 
 
 def attest(
     story: Story, folder: pathlib.Path, principal: values.Principal
 ) -> Callable[[Sequence[str], str], tools.Outcome]:
-    """Serves the finance pack's PAT metric, declared as tools expect.
-
-    The pack declares its entities parameter as array<string>, a type
-    the server's parameters do not know; the server binds a list
-    given for a scalar type as an array of it. This bundle declares
-    it as string, so the metric's computation and attester run.
+    """Serves the finance pack's PAT metric, as the pack declares it.
 
     Args:
         story: The journey.
@@ -1466,9 +1466,6 @@ def attest(
     """
     root = folder / "bundle"
     shutil.copytree(story.kit.shelf.root, root)
-    file = root / "metrics" / "pat.md"
-    text = file.read_text(encoding="utf-8")
-    file.write_text(text.replace("array<string>", "string"), "utf-8")
     kit = wiring.toolbox(
         story.settings, bundle.Bundle(root), story.kit.sources, Badge(), clock
     )
@@ -1496,11 +1493,6 @@ def attest(
     return run
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=errors.Invalid,
-    reason="the finance pack declares array<string>, unknown to tools",
-)
 def test_shipped(story: Story) -> None:
     """The finance pack's PAT metric runs as shipped.
 
