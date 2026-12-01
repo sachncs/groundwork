@@ -8,9 +8,10 @@ through the bundle; the review lane's proposals are collected for a
 person. Each reconcile adds a dated entry to log.md and keeps its
 cursor in .groundwork/state.json, a dot-path OKF ignores.
 
-Reconcile alone is the truth. Events such as storage notifications,
-audit logs or a server's "not found" are only hints: they call
-trigger, which reconciles the one asset they name.
+Reconcile alone is the truth. A hint, such as the server's drift
+signal, calls trigger, which reconciles the one asset it names. The
+watch job reads drift signals on its own schedule; no push-based
+change event (audit logs, storage notifications) reaches it.
 
 Typical use:
 
@@ -112,6 +113,41 @@ def claims(concept: values.Concept) -> tuple[values.Claim, ...]:
             listing = () if expected is None else (str(expected),)
         found.append(values.Claim(kind=kind, column=column, expected=listing))
     return tuple(found)
+
+
+def combine(reports: Sequence[Report]) -> Report:
+    """Joins the reports of several reconciles of one watch into one.
+
+    Targeted reconciles and the full one that follows may find the
+    same change; it is kept once, with its dependents, and so are
+    facts and proposals.
+
+    Args:
+        reports: The reports, in the order the reconciles ran.
+
+    Returns:
+        One report holding every distinct change, fact and proposal,
+        in first-seen order.
+    """
+    found: list[changes.Change] = []
+    dependents: list[impact.Impact] = []
+    facts: list[str] = []
+    proposals: list[str] = []
+    for report in reports:
+        for change, effect in zip(report.changes, report.dependents):
+            if change not in found:
+                found.append(change)
+                dependents.append(effect)
+        facts += [path for path in report.facts if path not in facts]
+        proposals += [
+            text for text in report.proposals if text not in proposals
+        ]
+    return Report(
+        changes=tuple(found),
+        facts=tuple(facts),
+        proposals=tuple(proposals),
+        dependents=tuple(dependents),
+    )
 
 
 def load(file: pathlib.Path) -> dict[str, object]:

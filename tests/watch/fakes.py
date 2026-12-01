@@ -2,6 +2,7 @@
 """Fakes: an in-memory source and concept builders for watch tests."""
 
 import datetime
+import json
 from collections.abc import Sequence
 
 from groundwork.core import errors
@@ -172,3 +173,121 @@ class Fake:
             groundwork.core.errors.Breach: Always.
         """
         raise errors.Breach(statement)
+
+
+def line(asset: str, at: datetime.datetime, source: str = SOURCE) -> str:
+    """Writes one drift line as the server logs it.
+
+    Args:
+        asset: The asset that no longer matched.
+        at: When the server saw it.
+        source: The source it was seen on.
+
+    Returns:
+        The JSON payload.
+    """
+    return json.dumps(
+        {
+            "event": "drift",
+            "source": source,
+            "asset": asset,
+            "concept": None,
+            "at": at.isoformat(),
+        }
+    )
+
+
+class Logbook:
+    """A Logs source holding the server's stdout lines.
+
+    Its query returns every payload it holds, in the column layout
+    of the Logs source, whatever the filter; the real filter is
+    checked by recording the statements.
+
+    Attributes:
+        name: The source name.
+        payloads: The lines each query returns, newest first.
+        statements: Each statement queried, with its credentials.
+    """
+
+    def __init__(self, *payloads: str) -> None:
+        """Holds the lines.
+
+        Args:
+            *payloads: The JSON payloads, newest first.
+        """
+        self.name = "events"
+        self.payloads = list(payloads)
+        self.statements: list[tuple[str, object]] = []
+
+    def survey(self) -> Sequence[values.Asset]:
+        """Lists no assets; the watch job never surveys it.
+
+        Returns:
+            Nothing.
+        """
+        return []
+
+    def fingerprint(self, asset: values.Asset) -> values.Fingerprint:
+        """Hashes an asset as every real source does.
+
+        Args:
+            asset: The asset.
+
+        Returns:
+            Its fingerprint.
+        """
+        return fingerprints.fingerprint(asset)
+
+    def profile(
+        self, asset: values.Asset, claims: Sequence[values.Claim]
+    ) -> values.Profile:
+        """Profiles nothing.
+
+        Args:
+            asset: The asset.
+            claims: The claims.
+
+        Returns:
+            An empty profile.
+        """
+        del asset, claims  # Unused: the log asserts nothing.
+        return values.Profile(rows=None, modified=None)
+
+    def authorize(self, asset: values.Asset, credentials: object) -> bool:
+        """Grants every caller.
+
+        Args:
+            asset: The asset.
+            credentials: Ignored.
+
+        Returns:
+            True.
+        """
+        del asset, credentials
+        return True
+
+    def query(
+        self, statement: str, credentials: object, limits: values.Limits
+    ) -> values.Receipt:
+        """Records a statement and returns every held line.
+
+        Args:
+            statement: The JSON log query.
+            credentials: The credentials it ran with.
+            limits: The caps; at most limits.entries lines return.
+
+        Returns:
+            One row per line: timestamp, log, severity and payload.
+        """
+        self.statements.append((statement, credentials))
+        rows = tuple(
+            ("", "run.googleapis.com/stdout", "WARNING", payload)
+            for payload in self.payloads[: limits.entries]
+        )
+        return values.Receipt(
+            source=self.name,
+            statement=statement,
+            columns=("timestamp", "log", "severity", "payload"),
+            rows=rows,
+        )
