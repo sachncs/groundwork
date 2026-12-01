@@ -20,16 +20,26 @@ history comes with a check, each shape is checked first: one whose
 names do not resolve is a failure and is not drafted. Without a
 check, shapes are drafted and reported as unchecked.
 
+The loaded domain packs come in with the drafter. Their glossary and
+metric concepts are published as people wrote them, under glossary/
+and metrics/, each metric with its .sql and .attest.sql files: their
+own generated and verified fields are kept, and a copy in the bundle
+that a person reviewed is never overwritten, only proposed a diff.
+Their sensitivity rules mark matching columns sensitive in drafts and
+joins, even where the source did not tag them; the binding's
+fingerprint is still the source's own, so watch sees no change.
+
 Typical use:
 
     >>> import pathlib
     >>> import tempfile
-    >>> from groundwork.build import builder
+    >>> from groundwork.build import builder, drafts
     >>> from groundwork.bundle import bundle
     >>> from groundwork.bundle import validation
+    >>> drafter = drafts.Drafter(None, "groundwork")
     >>> with tempfile.TemporaryDirectory() as folder:
     ...     shelf = bundle.Bundle(pathlib.Path(folder))
-    ...     build = builder.Builder([], None, None, shelf,
+    ...     build = builder.Builder([], drafter, None, shelf,
     ...                             validation.validate)
     ...     report = build.build()
     >>> report.clean(), report.written
@@ -42,6 +52,7 @@ import difflib
 import re
 from collections.abc import Callable, Mapping, Sequence
 
+from groundwork.build import domain
 from groundwork.build import drafts
 from groundwork.build import history as queries
 from groundwork.build import joins
@@ -73,10 +84,11 @@ class Failure:
     """One step that failed for a source or an asset.
 
     Attributes:
-        source: The source's name.
-        asset: The asset's name, or empty for a source-wide step.
-        step: "survey", "draft", "joins", "history", "metrics" or
-            "publish".
+        source: The source's name, or the pack's for a pack step.
+        asset: The asset's name, or empty for a source-wide step. For
+            a pack step, the concept ID, or empty for the whole pack.
+        step: "survey", "draft", "joins", "history", "metrics",
+            "publish" or "packs".
         message: What went wrong, for people.
     """
 
@@ -159,6 +171,7 @@ class Tally:
         checked: The metric concept IDs whose SQL was checked.
         unchecked: The metric concept IDs whose SQL was not checked.
         asked: The normalized statements sent to the writer.
+        adopted: The concepts the packs publish, as people wrote them.
     """
 
     concepts: list[values.Concept] = dataclasses.field(default_factory=list)
@@ -170,6 +183,7 @@ class Tally:
     checked: list[str] = dataclasses.field(default_factory=list)
     unchecked: list[str] = dataclasses.field(default_factory=list)
     asked: list[str] = dataclasses.field(default_factory=list)
+    adopted: list[domain.Entry] = dataclasses.field(default_factory=list)
 
 
 def unchanged(fresh: values.Concept, old: values.Concept) -> bool:
@@ -216,6 +230,46 @@ def merge(fresh: values.Concept, old: values.Concept | None) -> values.Concept:
     return merged
 
 
+def same(entry: domain.Entry, old: values.Concept) -> bool:
+    """Reports whether a pack concept says what the bundle's copy says.
+
+    Args:
+        entry: The pack's concept.
+        old: The copy in the bundle.
+
+    Returns:
+        True when the pack's content and extensions equal the copy's,
+        so a reviewed copy needs no proposal; False when they differ
+        or the pack's text cannot be read as a concept.
+    """
+    try:
+        fresh = okf.decode(entry.path, entry.text)
+    except errors.Invalid:
+        return False
+    return fresh is not None and unchanged(fresh, old)
+
+
+def compare(path: str, original: str, drafted: str) -> Proposal:
+    """Writes the diff a build proposes for a kept concept.
+
+    Args:
+        path: The concept ID.
+        original: The file as it is in the bundle.
+        drafted: The file the build would have written.
+
+    Returns:
+        The unified diff from the original to the drafted text.
+    """
+    name = path + bundles.SUFFIX
+    diff = difflib.unified_diff(
+        original.splitlines(keepends=True),
+        drafted.splitlines(keepends=True),
+        fromfile=f"a/{name}",
+        tofile=f"b/{name}",
+    )
+    return Proposal(path, "".join(diff))
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class History:
     """How to read, and optionally check, one source's query history.
@@ -237,7 +291,8 @@ class Builder:
 
     Attributes:
         sources: The sources to build from, by name.
-        drafter: Drafts each asset's concept.
+        drafter: Drafts each asset's concept, and holds the loaded
+            domain packs whose concepts and rules the build applies.
         joiner: Makes the Joiner for a source.
         bundle: The bundle written to.
         validator: Checks the bundle folder after publishing.
@@ -258,7 +313,9 @@ class Builder:
 
         Args:
             sources: The sources to build from.
-            drafter: Drafts each asset's concept.
+            drafter: Drafts each asset's concept. Its packs, none by
+                default, are published and their sensitivity rules
+                applied; it is where the packs come in.
             joiner: Makes the Joiner for a source, such as the
                 joins.Joiner class.
             bundle: The bundle written to.
@@ -298,7 +355,8 @@ class Builder:
     ) -> Report:
         """Builds one source, or all of them, into the bundle.
 
-        Writes concept files, every index.md and an entry in log.md.
+        Writes concept files, every pack's glossary and metrics, every
+        index.md and an entry in log.md.
 
         Args:
             name: A source's name, or None or "all" for every one.
@@ -314,6 +372,7 @@ class Builder:
         chosen = self.choose(name)
         tally = Tally()
         existing = {concept.path: concept for concept in self.bundle.load()}
+        self.adopt(tally)
         surveyed = self.survey(chosen, tally)
         paths = {
             concept.binding.name: concept.path
@@ -327,12 +386,14 @@ class Builder:
                 except errors.Invalid:
                     continue
         for source, assets in surveyed:
+            marked = [self.drafter.mark(asset) for asset in assets]
             for asset in assets:
-                self.compose(source, asset, assets, paths, tally)
+                self.compose(source, asset, marked, paths, tally)
         for source in chosen:
             if source.name in self.history:
                 self.mine(source, tally)
         written = self.settle(tally, existing)
+        written += self.lay(tally, existing)
         self.compute(tally, written)
         moment = now or datetime.datetime.now(datetime.timezone.utc)
         self.bundle.catalog(self.bundle.load())
@@ -392,10 +453,14 @@ class Builder:
     ) -> None:
         """Drafts one asset's concept with its binding and joins.
 
+        The draft and the joins see the columns the packs' rules mark
+        sensitive; the binding's fingerprint is the source's own.
+
         Args:
             source: The source that holds the asset.
-            asset: The asset.
-            assets: Every asset of the same source.
+            asset: The asset, as the source surveyed it.
+            assets: Every asset of the same source, marked by the
+                packs' rules.
             paths: The concept ID of each asset, by name.
             tally: The running record; the concept, rejected joins
                 and failures are added to it.
@@ -415,7 +480,9 @@ class Builder:
             )
             return
         try:
-            outcome = self.joiner(source).join(asset, assets)
+            outcome = self.joiner(source).join(
+                self.drafter.mark(asset), assets
+            )
         except Exception as failure:
             # The concept is still written, without joins.
             tally.failures.append(
@@ -481,6 +548,9 @@ class Builder:
         shapes, the most frequent first and at most twenty, reach the
         writer, one call each.
 
+        A shape whose concept ID a pack already publishes is a
+        failure: the pack's metric wins.
+
         Args:
             source: An opted-in source.
             tally: The running record; metric concepts, their SQL,
@@ -497,6 +567,7 @@ class Builder:
             )
             return
         taken = {concept.path for concept in tally.concepts}
+        taken.update(entry.path for entry in tally.adopted)
         for candidate in found:
             try:
                 resolved = history.check is None or history.check(
@@ -609,15 +680,90 @@ class Builder:
         """
         file = self.bundle.file(concept.path)
         original = file.read_text(encoding="utf-8")
-        drafted = okf.encode(concept, original)
-        name = concept.path + bundles.SUFFIX
-        diff = difflib.unified_diff(
-            original.splitlines(keepends=True),
-            drafted.splitlines(keepends=True),
-            fromfile=f"a/{name}",
-            tofile=f"b/{name}",
-        )
-        return Proposal(concept.path, "".join(diff))
+        return compare(concept.path, original, okf.encode(concept, original))
+
+    def adopt(self, tally: Tally) -> None:
+        """Reads the concepts every pack publishes.
+
+        Args:
+            tally: The running record; the concepts, or a failure for
+                a pack that cannot be read, are added to it.
+        """
+        for loaded in self.drafter.packs:
+            try:
+                tally.adopted.extend(domain.entries(loaded))
+            except Exception as failure:
+                tally.failures.append(
+                    Failure(loaded.name, "", "packs", describe(failure))
+                )
+
+    def lay(
+        self, tally: Tally, existing: Mapping[str, values.Concept]
+    ) -> list[str]:
+        """Writes the packs' concepts as people wrote them.
+
+        Each concept file is copied verbatim, so its own generated
+        and verified fields stand, and a metric's .sql and .attest.sql
+        go beside it. A copy in the bundle whose current verification
+        is a person's is kept as it is: when the pack says something
+        else, the diff is proposed instead. A concept ID two packs
+        both publish is written once, for the first pack.
+
+        Args:
+            tally: The running record; kept concepts, proposals and
+                failures are added to it.
+            existing: The bundle's concepts before the build, by ID.
+
+        Returns:
+            The concept IDs written.
+        """
+        written: list[str] = []
+        seen: set[str] = set()
+        for entry in tally.adopted:
+            if entry.path in seen:
+                tally.failures.append(
+                    Failure(entry.pack, entry.path, "packs", "repeats")
+                )
+                continue
+            seen.add(entry.path)
+            old = existing.get(entry.path)
+            if old is not None and trust.tier(old) is values.Tier.HUMAN:
+                tally.kept.append(entry.path)
+                if not same(entry, old):
+                    original = self.bundle.file(entry.path).read_text(
+                        encoding="utf-8"
+                    )
+                    tally.proposals.append(
+                        compare(entry.path, original, entry.text)
+                    )
+                continue
+            try:
+                self.copy(entry)
+            except (errors.Error, OSError) as failure:
+                tally.failures.append(
+                    Failure(entry.pack, entry.path, "packs", describe(failure))
+                )
+                continue
+            written.append(entry.path)
+        return written
+
+    def copy(self, entry: domain.Entry) -> None:
+        """Writes one pack concept and its files into the bundle.
+
+        Args:
+            entry: The pack's concept.
+
+        Raises:
+            groundwork.core.errors.Invalid: The concept ID is not
+                valid in the bundle.
+            OSError: A file cannot be written.
+        """
+        file = self.bundle.file(entry.path)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(entry.text, encoding="utf-8", newline="\n")
+        for suffix, text in entry.files.items():
+            beside = file.parent / (file.stem + suffix)
+            beside.write_text(text, encoding="utf-8", newline="\n")
 
 
 def describe(failure: BaseException) -> str:

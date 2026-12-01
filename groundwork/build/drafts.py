@@ -9,7 +9,9 @@ one line per column, at most fifty columns per prompt.
 Prompts carry metadata only, never a value from the data. A sensitive
 column contributes its name and type but not its description, since
 a description may quote a value, and a restricted asset is described
-only by its structure.
+only by its structure. A column is sensitive when the source tags it
+or when its name matches a pattern in a loaded pack's sensitivity
+rules; the drafter holds the packs for the build.
 
 Typical use:
 
@@ -29,9 +31,11 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 
+from groundwork.build import domain
 from groundwork.core import errors
 from groundwork.core import seams
 from groundwork.core import values
+from groundwork.packs import pack
 
 BATCH = 50
 COMMA = ", "
@@ -359,6 +363,10 @@ class Drafter:
         writer: The language model that drafts text.
         producer: The producer named in generated events.
         clock: Reads the current moment.
+        packs: The loaded domain packs. Their sensitivity rules mark
+            columns here, and the builder publishes their glossary
+            and metrics.
+        rules: The column-name patterns the packs mark sensitive.
     """
 
     def __init__(
@@ -366,6 +374,7 @@ class Drafter:
         writer: seams.Writer,
         producer: str,
         clock: Callable[[], datetime.datetime] = now,
+        packs: Sequence[pack.Pack] = (),
     ) -> None:
         """Creates the drafter.
 
@@ -373,15 +382,35 @@ class Drafter:
             writer: The language model that drafts text.
             producer: The producer named in generated events.
             clock: Reads the current moment.
+            packs: The loaded domain packs; none by default.
+
+        Raises:
+            groundwork.core.errors.Invalid: A pack's sensitivity
+                columns are not a list of text.
         """
         self.writer = writer
         self.producer = producer
         self.clock = clock
+        self.packs = tuple(packs)
+        self.rules = domain.rules(self.packs)
+
+    def mark(self, asset: values.Asset) -> values.Asset:
+        """Applies the packs' sensitivity rules to an asset.
+
+        Args:
+            asset: The asset as the source surveyed it.
+
+        Returns:
+            The asset with every column a pack pattern names marked
+            sensitive; the same asset when none matches.
+        """
+        return domain.mark(asset, self.rules)
 
     def draft(self, asset: values.Asset) -> values.Concept:
         """Drafts the concept that describes one asset.
 
         Calls the writer once per batch of at most fifty columns.
+        Columns the packs' rules name are treated as sensitive.
 
         Args:
             asset: The asset.
@@ -394,6 +423,7 @@ class Drafter:
             groundwork.core.errors.Invalid: A reply is not a JSON
                 object, or the asset has no usable concept ID.
         """
+        asset = self.mark(asset)
         path = place(asset)
         drafted: dict[str, str] = {}
         summary: dict[str, object] = {}
