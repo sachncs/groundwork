@@ -64,7 +64,7 @@ A model block:
 
 | Key | Type | Default | Rule |
 |---|---|---|---|
-| `provider` | *word* | `gemini` | `gemini` or `claude` stay on Vertex. `anthropic` and `litellm` leave Google Cloud and need `egress: allow`. |
+| `provider` | *word* | `gemini` | `gemini` or `claude` stay on Vertex. `anthropic` and `litellm` leave Google Cloud and need `egress: allow`. `claude` and `anthropic` need the `anthropic` package and `litellm` the `litellm` package; the `agents` extra installs neither. |
 | `model` | text | `gemini-x` | The model identifier. `gemini-x` is a placeholder; set a real one. |
 
 ## `sources[]`
