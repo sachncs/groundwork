@@ -44,7 +44,7 @@ Reading a transcript into an answer is deterministic: numbers are those the text
 
 ## Question families and oracles
 
-A family is a template that generates questions. `questions/families.yaml` lists them; the generator instantiates each one with a seeded random source and computes its gold from an oracle. The canonical wording comes from the template; agents may add paraphrases, but the gold never changes with the wording.
+A family is a template that generates questions. `questions/families.yaml` lists them; the generator instantiates each one with a seeded random source and computes its gold from an oracle. The canonical wording comes from the template; a paraphraser may add rewordings (see [Agent roles](#agent-roles)), but the gold never changes with the wording.
 
 | Family group | Families | Judge |
 |---|---|---|
@@ -69,7 +69,7 @@ An oracle is where a gold answer comes from.
 |---|---|---|
 | `construction` | The data was generated, so the truth is known. A seeded synthetic finance universe (`questions/universes/finance.yaml`) expands into groups of filers with checked facts and planted traps: restatements, losses, missing periods, restricted entities, look-alike names, mixed units. | Implemented for every finance family. |
 | `authority` | A value a regulator published, such as an XBRL filing, or a question people verified. | People's questions read by `questions.load` (the gold pool) carry it. The XBRL source reads filed facts, but no family produces authority gold yet. |
-| `dual` | Two independently written queries, from different models, that agree. | The solvers are not implemented: the `retail` family gets questions with no gold value and `gates: false`. Its audits are computed (see [Audits](#audits)), so dual gold from solvers can gate once they exist. |
+| `dual` | Two independently written queries, from different models, that agree. | Implemented by the synthesis (see [Agent roles](#agent-roles)) when `models.synthesizer` and `models.solvers` are set. Without them the `retail` family gets placeholder questions with no gold value. Either way its questions carry `gates: false` from the families file, and its audits are computed (see [Audits](#audits)). |
 | `metamorphic` | A relation between answers that must hold, such as four quarters summing to the year. | The relation checks are implemented (`union`, `difference`, `parts`, `quarters`, `trailing`, `identity`, `top`). Each construction case carries the related quantities they read. |
 
 ### Why no model decides gold
@@ -92,7 +92,20 @@ families:
   - {name: retail, auditor: ana@example.com, date: 2026-11-30, sample: 25, passed: true}
 ```
 
-A family with no entry has not passed. Only a family whose relations hold and whose audit passed lets its dual questions count toward the gate. The `retail` placeholder's gold carries no quantities, so its relations never hold.
+A family with no entry has not passed. Only a family whose relations hold and whose audit passed lets its dual questions count toward the gate, and only when the family does not mark its questions `gates: false`. The `retail` placeholder's gold carries no quantities, so its relations never hold. Synthesized `retail` questions carry the quantities of the `parts` relation when the synthesizer named a total (see below).
+
+## Agent roles
+
+Agents write words; code decides. Each role runs on the model block of the same name under `models` in `groundwork.yaml`, every prompt passes through the packs' redaction, and a role with no model is skipped. No reply becomes gold, a judge's input or a gate input without a deterministic check.
+
+| Role | Command | Writes | What code checks | What it can never do |
+|---|---|---|---|---|
+| `paraphraser` | `evaluate` | `instantiation.paraphrases` rewordings of each templated question, in one call per question. | A variant is kept only when every protected term the question states (the entity names, periods, numbers and units the template filled) appears verbatim; it adds no digit run (even one glued to letters, as in `FY2026`) or number word (`two`, `crores`) the original lacks; and it differs from the original and from every variant kept before, ignoring case and punctuation. Extras beyond the count are refused too. | Change the gold, judge, expectation or split: a kept variant is the original with new text, the name suffix `-p<n>` and the tag `paraphrase`, in its original's split, so a holdout question's rewording stays in holdout. Multi-turn questions and placeholders are never reworded. |
+| `synthesizer` | `evaluate` | Natural questions over the `retail` universe's dataset, from its surveyed schema: table names, column names and types, never a value. Sensitive columns and restricted tables are left out. A breakdown may name its `total`, the same measure asked overall. | Nothing it writes is gold. Its questions are only kept when the solvers agree. | Decide an answer. |
+| `solvers` | `evaluate` | One SQL statement each, for each drafted question, from the same schema, without seeing the other's. | Exactly two, on different models: the configuration and the synthesis refuse the same model twice (`Invalid`). Both statements run read-only through the BigQuery source that binds the dataset, with the running identity's credentials (the worker's in a job) and `server.limits`; the source refuses a statement that would write (`Breach`). The gold is the result rows only when both results are equal as sets of rows (row and column order ignored, numbers to six places). A disagreement, a refused or failed statement, a result that reaches the row cap, or a total that is not one agreed number drops the question and records why. When a total agrees, the gold carries `total` and one `part<n>` per row, which the `parts` relation checks. | Make dual gold gate. Agreement alone never gates: it counts only under the rule in [Audits](#audits), and `retail` is `gates: false`. |
+| `triage` | `evolve` | A short explanation of each development failure that names the tool call that went wrong, citing it by number (receipts first, then concepts, from one), and the class it thinks fits. It is never told the deterministic class. | The stated class is compared with the deterministic one; when they differ the note is flagged `disagree`. The cited call must exist among the answer's receipts or concepts; otherwise it is flagged `invalid`. A failed call or malformed reply is flagged both ways. | Change a class: the deterministic class is the one counted and reported, and the note appears only in the report's Triage section, as evidence for people. |
+
+`evaluate` prints what the checks refused: `paraphrases: N kept, M rejected` with each rejected variant and its reason, and `dual: N admitted, M dropped` with each dropped question and its reason. Nothing an agent wrote is dropped silently. The synthesis needs the families file's `universes.retail` dataset (`project.dataset`) to be bound by a configured `bigquery` source; otherwise `evaluate` fails with `Invalid`.
 
 ## The judges
 

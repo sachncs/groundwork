@@ -53,7 +53,11 @@ Concepts are written with OKF version 0.3; it is not configurable.
 |---|---|---|---|
 | `builder` | model block | `{provider: gemini, model: gemini-x}` | Drafts concepts in build; reads pages for the `gemini` extractor; the model of the `bigquery` extractor. |
 | `agent` | model block | `{provider: gemini, model: gemini-x}` | The subject agent of the `full` and `stripped` arms, in evaluation only. |
-| `temperature` | number | `0.0` | Between 0 and 2. The builder's sampling temperature. |
+| `paraphraser` | model block | none | Rewords generated questions in `evaluate`; code keeps a variant only when it passes the checks in [evaluation](evaluation.md#agent-roles). |
+| `synthesizer` | model block | none | Drafts the `dual` families' questions from a surveyed schema in `evaluate`. Needs `solvers`. |
+| `solvers` | list of model blocks | `[]` | None, or exactly two with different `model` identifiers. Each writes SQL for a drafted question; the gold is the rows both agree on. |
+| `triage` | model block | none | Explains each development failure in `evolve`, for people only. |
+| `temperature` | number | `0.0` | Between 0 and 2. The sampling temperature of every model above. |
 | `egress` | `deny` or `allow` | `deny` | With `deny`, every provider must be `gemini` or `claude`, which run on Vertex. |
 
 A model block:
@@ -282,6 +286,11 @@ bundle:
 models:
   builder: {provider: gemini, model: gemini-x}
   agent: {provider: gemini, model: gemini-x}
+  # paraphraser: {provider: gemini, model: gemini-x}
+  # synthesizer: {provider: gemini, model: gemini-x}
+  # solvers: [{provider: gemini, model: gemini-x},
+  #           {provider: claude, model: claude-x}]
+  # triage: {provider: gemini, model: gemini-x}
   temperature: 0
   egress: deny
 
