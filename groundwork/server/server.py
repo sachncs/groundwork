@@ -2,7 +2,9 @@
 """Server: the tools over MCP, behind whoever names the caller.
 
 build() registers the six tools under one-word names and publishes
-the grounding rule as instructions and as a resource. An
+the grounding rule as instructions and as a resource. It takes the
+tools, or a callable that gives them on every call, so the tools can
+be rebuilt while the app serves, as the mutation self-test does. An
 authenticator from identity names each caller, and each tool reads
 its caller through it again. With the Bearer authenticator, the
 default, build also mounts this server's OAuth endpoints, and the SDK
@@ -70,6 +72,8 @@ STORE = {"Cache-Control": "no-store"}
 EXACT = "exact"
 SAFE = 2**53
 NOTE = " Numbers in an answer must come from receipts; see the rule."
+
+Toolbox = Callable[[], tools.Tools]
 DESCRIPTIONS = (
     (
         "search",
@@ -297,14 +301,15 @@ def verifier(authority: oauth.Authority) -> Any:
 
 def register(
     app: mcpserver.MCPServer,
-    toolbox: tools.Tools,
+    toolbox: Toolbox,
     gate: identity.Authenticator,
 ) -> None:
     """Registers the six tools under one-word names.
 
     Args:
         app: The MCP app.
-        toolbox: The tool logic.
+        toolbox: Gives the tool logic; asked on every call, so the
+            tools it gives may be replaced while the app serves.
         gate: Names each tool's caller.
     """
 
@@ -331,7 +336,9 @@ def register(
             context,
             gate,
             lambda principal: {
-                "hits": toolbox.search(principal, query, kinds, source, limit)
+                "hits": toolbox().search(
+                    principal, query, kinds, source, limit
+                )
             },
         )
 
@@ -348,7 +355,7 @@ def register(
         return answer(
             context,
             gate,
-            lambda principal: toolbox.concept(principal, path),
+            lambda principal: toolbox().concept(principal, path),
         )
 
     def related(
@@ -368,7 +375,7 @@ def register(
             context,
             gate,
             lambda principal: {
-                "related": toolbox.related(principal, path, depth)
+                "related": toolbox().related(principal, path, depth)
             },
         )
 
@@ -390,7 +397,7 @@ def register(
         return answer(
             context,
             gate,
-            lambda principal: toolbox.metric(
+            lambda principal: toolbox().metric(
                 principal, path, parameters or {}
             ),
         )
@@ -411,7 +418,7 @@ def register(
         return answer(
             context,
             gate,
-            lambda principal: toolbox.query(principal, source, statement),
+            lambda principal: toolbox().query(principal, source, statement),
         )
 
     def about(context: mcpserver.Context) -> dict[str, Any]:
@@ -423,7 +430,7 @@ def register(
         Returns:
             The summary.
         """
-        return answer(context, gate, toolbox.about)
+        return answer(context, gate, toolbox().about)
 
     functions: dict[str, Callable[..., dict[str, Any]]] = {
         "search": search,
@@ -590,7 +597,7 @@ class Guard:
 
 
 def build(
-    toolbox: tools.Tools,
+    toolbox: tools.Tools | Toolbox,
     authority: oauth.Authority,
     transport: str = TRANSPORT,
     authenticator: identity.Authenticator | None = None,
@@ -598,7 +605,9 @@ def build(
     """Builds the MCP app.
 
     Args:
-        toolbox: The tool logic.
+        toolbox: The tool logic, or a callable that gives it on every
+            call, so a caller can replace the tools while the app
+            serves, as the mutation self-test does.
         authority: Issues and validates this server's tokens.
         transport: Must be "streamable-http": only HTTP carries the
             headers every call is authorized by.
@@ -632,7 +641,11 @@ def build(
     app: mcpserver.MCPServer = mcpserver.MCPServer(
         NAME, instructions=grounding.RULE, **options
     )
-    register(app, toolbox, gate)
+    if isinstance(toolbox, tools.Tools):
+        fixed = toolbox
+        register(app, lambda: fixed, gate)
+    else:
+        register(app, toolbox, gate)
 
     def rule() -> str:
         """Reads the grounding rule.
