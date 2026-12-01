@@ -332,6 +332,38 @@ def test_providers() -> None:
     assert adk.resolve(request("litellm")) == ("litellm", "some-model")
 
 
+def test_packages() -> None:
+    """A provider whose package is missing is refused before a turn."""
+    found = modules()
+
+    def bare(name: str) -> Any:
+        """Imports like a google-adk without anthropic or litellm.
+
+        Args:
+            name: The module's dotted name.
+
+        Returns:
+            The stand-in module.
+
+        Raises:
+            ImportError: The module needs a missing package.
+        """
+        if name.startswith("google.adk.models."):
+            raise ImportError(f"{name} needs a missing package")
+        return found[name]
+
+    adk = model.Adk(bare)
+    assert adk.resolve(model.Request("gemini", "g", "Hi.", None, 0.0)) == "g"
+    for provider, package in (
+        ("claude", "anthropic"),
+        ("anthropic", "anthropic"),
+        ("litellm", "litellm"),
+    ):
+        request = model.Request(provider, "some-model", "Hi.", None, 0.0)
+        with pytest.raises(errors.Invalid, match=package):
+            adk.resolve(request)
+
+
 def test_unknown() -> None:
     """A callback without a request config records no temperature."""
 

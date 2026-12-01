@@ -11,6 +11,9 @@ Providers follow ADK's routing. "gemini" and "claude" stay on Vertex:
 the model string is passed as is, and a bare "claude-*" string routes
 to Google Cloud. "anthropic" uses ADK's AnthropicLlm and "litellm"
 its LiteLlm; both leave Google Cloud, so egress "deny" refuses them.
+"claude" and "anthropic" need the anthropic package, and "litellm"
+the litellm package; google-adk installs neither, so a turn without
+them is refused before it starts.
 
 The runner that executes a turn is injected. The default, Adk,
 imports google-adk only when it runs, so the library is needed only
@@ -360,17 +363,53 @@ class Adk:
         Args:
             request: The turn to execute.
 
+        ADK serves every claude-* model, on Vertex or not, from its
+        anthropic_llm module, which imports the anthropic package; its
+        lite_llm module needs litellm. Neither package comes with
+        google-adk, so each is imported here, before the turn starts.
+
         Returns:
             The model string for Vertex providers, or an AnthropicLlm
             or LiteLlm instance for the others.
+
+        Raises:
+            groundwork.core.errors.Invalid: The package the provider
+                needs is not installed.
         """
-        if request.provider in VERTEX:
+        if request.provider == "gemini":
             return request.model
-        if request.provider == "anthropic":
-            module = self.loader("google.adk.models.anthropic_llm")
+        if request.provider in ("claude", "anthropic"):
+            module = self.require(
+                "google.adk.models.anthropic_llm", "anthropic"
+            )
+            if request.provider == "claude":
+                return request.model
             return module.AnthropicLlm(model=request.model)
-        module = self.loader("google.adk.models.lite_llm")
+        module = self.require("google.adk.models.lite_llm", "litellm")
         return module.LiteLlm(model=request.model)
+
+    def require(self, module: str, package: str) -> Any:
+        """Imports an ADK model module that needs an extra package.
+
+        Args:
+            module: The module's dotted name.
+            package: The package it imports, which google-adk does
+                not install.
+
+        Returns:
+            The module.
+
+        Raises:
+            groundwork.core.errors.Invalid: The module cannot be
+                imported, so the package is missing.
+        """
+        try:
+            return self.loader(module)
+        except ImportError as error:
+            raise errors.Invalid(
+                f"this provider needs the {package} package, which the"
+                f" agents extra does not install: {error}"
+            ) from error
 
     async def turn(self, request: Request) -> Reply:
         """Runs the agent for one user message.
