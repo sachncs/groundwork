@@ -153,7 +153,6 @@ These are the risks we know of, stated plainly.
 7. **Unverified against a live cloud.** Every cloud call in the test suite runs against a fake. The behaviours below are stated in the code's docstrings and relied on, but have not been verified against a live project in this repository:
    - The `bigquery.readonly` scope admits `jobs.query`, including dry runs, and refuses any write through it.
    - `maximum_bytes_billed` stops a job that would bill more.
-   - Firestore's create fails when the document exists, which makes a code claim atomic.
    - Cloud KMS refuses to decrypt under a different additional authenticated data context.
    - Impersonated group credentials honour the narrowed scopes and five-minute lifetime.
    - Cloud Run sets `CLOUD_RUN_TASK_INDEX` and `CLOUD_RUN_TASK_COUNT` for each job task.
