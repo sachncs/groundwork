@@ -1,0 +1,115 @@
+[project]
+name = "groundwork"
+version = "0.1.0"
+description = "A configurable semantic layer that agents query through MCP."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pyyaml>=6.0",
+    "pydantic>=2.8",
+    "mcp>=1.10",
+    "google-auth>=2.30",
+    "google-cloud-bigquery>=3.25",
+    "google-cloud-logging>=3.10",
+    "google-cloud-storage>=2.17",
+    "google-cloud-firestore>=2.16",
+    "google-cloud-kms>=2.24",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+agents = ["google-adk>=1.20"]
+documents = ["google-cloud-documentai>=2.30"]
+
+[project.scripts]
+groundwork = "groundwork.cli.main:main"
+
+[project.entry-points."groundwork.sources"]
+bigquery = "groundwork.sources.bigquery:Bigquery"
+logs = "groundwork.sources.logs:Logs"
+storage = "groundwork.sources.storage:Storage"
+xbrl = "groundwork.sources.xbrl:Xbrl"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "hypothesis>=6.100",
+    "pylint>=3.3",
+    "mypy>=1.11",
+    "pydocstyle>=6.3",
+    "interrogate>=1.7",
+    "import-linter>=2.1",
+    "pyink>=24.8",
+    "coverage>=7.6",
+    "types-PyYAML>=6.0",
+]
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["groundwork"]
+
+[tool.pyink]
+extend-exclude = "tests/lint/fixtures"
+line-length = 79
+pyink-indentation = 4
+target-version = ["py312"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["groundwork", "tools", "tests"]
+exclude = ["tests/lint/fixtures/"]
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = ["google.*", "mcp.*", "hypothesis.*", "astroid.*"]
+ignore_missing_imports = true
+
+[tool.pydocstyle]
+convention = "google"
+match_dir = "^(?!fixtures)[a-z]+$"
+
+[tool.interrogate]
+exclude = ["tests/lint/fixtures"]
+fail-under = 100
+ignore-init-module = false
+ignore-magic = false
+ignore-module = false
+ignore-nested-functions = false
+verbose = 1
+
+[tool.pytest.ini_options]
+addopts = "--doctest-modules -q"
+testpaths = ["tests", "groundwork"]
+python_files = ["*.py"]
+python_classes = []
+python_functions = ["test_*"]
+norecursedirs = ["fixtures", ".*", "__pycache__"]
+
+[tool.coverage.run]
+source = ["groundwork"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+exclude_also = ["^\\s*\\.\\.\\.$", "if __name__ == .__main__.:"]
+
+[tool.importlinter]
+root_package = "groundwork"
+
+[[tool.importlinter.contracts]]
+name = "Chapters depend only on lower chapters"
+type = "layers"
+layers = [
+    "groundwork.cli",
+    "groundwork.settings",
+    "groundwork.evolve | groundwork.release",
+    "groundwork.server | groundwork.evaluation",
+    "groundwork.retrieval | groundwork.watch | groundwork.build",
+    "groundwork.bundle | groundwork.sources | groundwork.documents | groundwork.credentials | groundwork.packs",
+    "groundwork.core",
+]
