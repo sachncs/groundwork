@@ -17,22 +17,11 @@ pools:
   adversarial:
     adversaries: [intruder, injection, absence, needle]
     count: 25
-    target: staging
-  synthetic: {families: questions/families.yaml, audit: 0.2}
-agents:
-  subject: {provider: gemini, model: gemini-x}
-  simulator: {provider: gemini, model: gemini-x}
-  adversary: {provider: claude, model: claude-x}
-  synthesizer: {provider: gemini, model: gemini-x}
-  solver: {provider: claude, model: claude-x}
-  triage: {provider: gemini, model: gemini-x}
+  synthetic: {families: questions/families.yaml}
 runner:
   kind: cloud
   parallel: 50
-  limits: {bytes: 1073741824, rows: 50}
-  budget: 200
 mutations: [join, description, attester, visibility, scale]
-gates: {holdout: bootstrap, access: strict, refusal: {accuracy: 0.9, wrong: 0.1}}
 """
 
 
@@ -46,15 +35,9 @@ def test_load() -> None:
     assert loaded.pools["gold"] == plan.Pool(path="questions/real.yaml")
     assert loaded.pools["adversarial"].adversaries[-1] == "needle"
     assert loaded.pools["adversarial"].count == 25
-    assert loaded.pools["adversarial"].target == "staging"
-    assert loaded.pools["synthetic"].audit == 0.2
-    assert loaded.agents["solver"] == plan.Agent("claude", "claude-x")
-    assert loaded.runner.kind == "cloud"
-    assert loaded.runner.limits.bytes == 1073741824
-    assert loaded.runner.limits.rows == 50
-    assert loaded.runner.budget == 200.0
+    assert loaded.pools["synthetic"].families == "questions/families.yaml"
+    assert loaded.runner == plan.Runner(kind="cloud", parallel=50)
     assert loaded.mutations[0] == "join"
-    assert loaded.gates.refusal == plan.Abstention(0.9, 0.1)
 
 
 def test_defaults() -> None:
@@ -63,7 +46,7 @@ def test_defaults() -> None:
     assert loaded == plan.Plan(arms=("full",))
     assert loaded.runs == 3
     assert loaded.runner == plan.Runner()
-    assert loaded.gates == plan.Gates()
+    assert not loaded.mutations
 
 
 @pytest.mark.parametrize(
@@ -73,12 +56,13 @@ def test_defaults() -> None:
         "arms: [full]\npools: {gold: {paths: x}}",
         "arms: [full]\npools: {gold: {families: x}}",
         "arms: [full]\npools: {real: {path: x}}",
-        "arms: [full]\nagents: {judge: {provider: a, model: b}}",
-        "arms: [full]\nagents: {subject: {provider: a, model: b, heat: 1}}",
-        "arms: [full]\nrunner: {limits: {window: 3}}",
+        "arms: [full]\npools: {adversarial: {target: staging}}",
+        "arms: [full]\npools: {synthetic: {audit: 0.1}}",
+        "arms: [full]\nagents: {subject: {provider: a, model: b}}",
+        "arms: [full]\nrunner: {limits: {rows: 3}}",
+        "arms: [full]\nrunner: {budget: 50}",
         "arms: [full]\nrunner: {cores: 3}",
-        "arms: [full]\ngates: {refusal: {recall: 0.9}}",
-        "arms: [full]\ngates: {speed: fast}",
+        "arms: [full]\ngates: {holdout: bootstrap}",
     ],
 )
 def test_unknown(source: str) -> None:
@@ -103,16 +87,11 @@ def test_unknown(source: str) -> None:
         "arms: [full]\nruns: true",
         "arms: [full]\npools: [gold]",
         "arms: [full]\npools: {gold: {path: 3}}",
-        "arms: [full]\npools: {synthetic: {audit: 2}}",
-        "arms: [full]\npools: {synthetic: {audit: high}}",
         "arms: [full]\npools: {adversarial: {count: -1}}",
-        "arms: [full]\nagents: {subject: {provider: a}}",
+        "arms: [full]\npools: {synthetic: {families: 3}}",
         "arms: [full]\nrunner: {kind: lambda}",
         "arms: [full]\nrunner: {parallel: 0}",
-        "arms: [full]\nrunner: {limits: {bytes: 0}}",
-        "arms: [full]\nrunner: {budget: PENDING}",
-        "arms: [full]\nrunner: {budget: true}",
-        "arms: [full]\ngates: {holdout: 1}",
+        "arms: [full]\nmutations: scale",
     ],
 )
 def test_invalid(source: str) -> None:
@@ -122,15 +101,4 @@ def test_invalid(source: str) -> None:
         source: A plan with one malformed value.
     """
     with pytest.raises(errors.Invalid):
-        plan.parse(source)
-
-
-def test_solver() -> None:
-    """The solver may not share the synthesizer's model."""
-    source = (
-        "arms: [full]\nagents:\n"
-        "  synthesizer: {provider: gemini, model: gemini-x}\n"
-        "  solver: {provider: gemini, model: gemini-x}\n"
-    )
-    with pytest.raises(errors.Invalid, match="solver"):
         plan.parse(source)
