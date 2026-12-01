@@ -1,0 +1,33 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Every standard in docs/standards.md, checked on each push and pull request.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install
+        run: uv sync --frozen
+      - name: Format
+        run: uv run pyink --check groundwork tools tests
+      - name: Lint
+        run: PYTHONPATH=. uv run pylint groundwork tools tests --ignore=fixtures
+      - name: Types
+        run: uv run mypy
+      - name: Docstrings
+        run: |
+          uv run pydocstyle groundwork tools tests
+          uv run interrogate groundwork tools tests
+      - name: Layers
+        run: uv run lint-imports
+      - name: Names
+        run: uv run python -m tools.lint.names
+      - name: Tests
+        run: uv run coverage run -m pytest && uv run coverage report
