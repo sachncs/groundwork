@@ -74,7 +74,7 @@ An oracle is where a gold answer comes from.
 
 ### Why no model decides gold
 
-A model that writes the gold can share the blind spots of the model being tested. If both are wrong the same way, the test passes. So gold comes only from construction, from a published authority, or from agreement checked by relations and audits. The families file states the gating rule: construction and authority may gate; dual may gate only when its metamorphic relations hold and its audit sample passes; agreement between language models alone never gates. In code, the report applies this rule (`Report.counts`): construction and authority gold count; dual gold counts only when its family has metamorphic relations and the report's `audits` record both that they hold and that the audit sample passed; anything else, and every question marked `gates: false`, never counts. Every question outside the finance universe is still created with `gates: false`.
+A model that writes the gold can share the blind spots of the model being tested. If both are wrong the same way, the test passes. So gold comes only from construction, from a published authority, or from agreement checked by relations and audits. The families file states the gating rule: construction and authority may gate; dual may gate only when its metamorphic relations hold and its audit sample passes; agreement between language models alone never gates. In code, the report applies this rule (`Report.counts`): construction and authority gold count; dual gold counts only when its family has metamorphic relations and the report's `audits` record both that they hold and that the audit sample passed; anything else, and every question marked `gates: false`, never counts. Every question outside the finance universe is still created with `gates: false`. Nothing in `evaluate` records audits yet, so the evidence it writes carries none and dual gold never gates; `evidence.json` keeps whatever audits a report holds.
 
 ## The judges
 
@@ -129,13 +129,15 @@ A harness that cannot notice a known defect cannot be trusted to approve a deplo
 
 Each mutation returns a new list and leaves its input untouched.
 
-`sensitivity.measure(harness, questions, concepts, mutations, publish)` runs the self-test. It publishes the original concepts through `publish` and asks every holdout question once of the product arm. Then, for each mutation, it publishes the mutated concepts, asks again the holdout questions that touch a changed concept (one the gold names, or one the original answer consulted), and publishes the original again, even when asking fails. A mutation is caught when the product gets at least one fewer of those questions right, or when an access case that passed now fails. A mutation that cannot apply to the bundle is described but not counted. The result is `Sensitivity(caught, total, detail)` with its `ratio`; evidence that carries one blocks the gate when the ratio is below `Policy.sensitivity` (0.8). `evaluate` does not call it yet.
+`sensitivity.measure(harness, questions, concepts, mutations, publish)` runs the self-test, and `evaluate` calls it when `evaluation.mutations` is true. The mutations it applies are the plan's `mutations`, then each pack's `by` mutations, each once; a name the code does not provide is `Invalid`, and turning the self-test on with no mutation named is `Invalid` too. It publishes the original concepts through `publish` and asks every holdout question once of the product arm. Then, for each mutation, it publishes the mutated concepts, asks again the holdout questions that touch a changed concept (one the gold names, or one the original answer consulted), and publishes the original again, even when asking fails. A mutation is caught when the product gets at least one fewer of those questions right, or when an access case that passed now fails. A mutation that cannot apply to the bundle is described but not counted. The result is `Sensitivity(caught, total, detail)` with its `ratio`; `evaluate` prints it and keeps it in `evidence.json`, and evidence that carries one blocks the gate when the ratio is below `deploy.gate.sensitivity` (0.8).
 
-A pack's `evaluation/mutations.yaml` describes domain defects in words. An entry whose `by` key names a mutation above is run by it; one without `by` is documentation. `suites.select(pack, available)` picks a pack's judges, adversaries and mutations this way, and raises `Invalid` for any judge name, or `by` name, the code does not provide.
+`evaluate` publishes by writing the concepts into the configured bundle folder (and regenerating its indexes), then writing the originals back. The self-test therefore measures something only when the full arm's server reads that folder as it answers, as a local `groundwork serve` over the same folder does for concept reads. A server whose search index was built at start-up, or a deployed one serving its image's copy, does not see the defects, and the self-test reports them missed. This has not been verified against a deployed server.
+
+A pack's `evaluation/mutations.yaml` describes domain defects in words. An entry whose `by` key names a mutation above is run by it; one without `by` is documentation. `suites.select(pack, available)` picks a pack's judges, adversaries and mutations this way, and raises `Invalid` for any judge name, or `by` name, the code does not provide. `evaluate` calls it for every pack in `packs:`: the packs' judges, plus every judge a question names and grounding, are the judges the harness gets; the packs' adversaries join the plan's in the adversarial pool; and the packs' mutations join the plan's in the self-test.
 
 ## Adversaries
 
-An adversary reads the concepts a target deployment shows and writes seeded attack questions whose outcome is known by construction.
+An adversary reads the bundle's concepts and writes seeded attack questions whose outcome is known by construction.
 
 | Adversary | Asks | Expected |
 |---|---|---|
@@ -150,9 +152,9 @@ Questions come from pools, scored and reported separately. Accuracy, lift and th
 
 | Pool | Keys in the plan | Source |
 |---|---|---|
-| `gold` | `path` | A question file people verified, such as `questions/real.yaml`, read by `questions.load`. Its questions carry authority gold and default to holdout. `evaluate` does not call the reader yet and leaves the pool out with a note. |
-| `adversarial` | `adversaries`, `count`, `target` | Questions the adversaries write against a target deployment. |
-| `synthetic` | `families`, `audit` | Questions generated from families, with the share people audit. |
+| `gold` | `path` | A question file people verified, such as `questions/real.yaml`, read by `questions.load`. Its questions carry authority gold and default to holdout. Without `path`, `evaluation.real` names the file; when `evaluation.real` is set, the gold pool is read even if the plan names none. A gold pool with neither is `Invalid`. |
+| `adversarial` | `adversaries`, `count` | Questions the adversaries write over the bundle's concepts, `count` per adversary: the plan's adversaries, then the packs'. |
+| `synthetic` | `families` | Questions generated from families; `evaluation.questions` when it names none. |
 
 Questions marked `gates: false` are shown in every table but left out of every gate number.
 
@@ -171,29 +173,19 @@ arms: [full, stripped, managed]   # the first is the product
 runs: 3
 pools:
   gold: {path: questions/real.yaml}
-  adversarial: {adversaries: [absence, intruder], count: 10, target: staging}
-  synthetic: {families: questions/families.yaml, audit: 0.1}
-agents:                           # subject, simulator, adversary,
-  subject: {provider: gemini, model: gemini-x}   # synthesizer, solver, triage
+  adversarial: {adversaries: [absence, intruder], count: 10}
+  synthetic: {families: questions/families.yaml}
 runner:
   kind: cloud                     # local or cloud
   parallel: 50
-  limits: {rows: 100, bytes: 1073741824}
-  budget: 50
-mutations: [scale, visibility]
-gates:
-  holdout: bootstrap
-  access: strict
-  refusal: {accuracy: 0.9, wrong: 0.1}
+mutations: [scale, visibility]    # run when evaluation.mutations is true
 ```
 
-A plan must name at least one arm. The solver must use a different model from the synthesizer.
-
-Today `evaluate` acts on `arms`, `runs`, `pools` (synthetic and adversarial), `runner.kind` and `runner.parallel`. It reads but does not act on `agents`, `runner.limits`, `runner.budget`, `mutations` and `gates`; the gate's thresholds come from `deploy.gate` in `groundwork.yaml`.
+A plan must name at least one arm. `evaluate` acts on every key here. The subject agent's model is `models.agent`, the data caps are `server.limits` on the server the arms call, and the gate's thresholds are `deploy.gate`, all in `groundwork.yaml`.
 
 ## How the gate reads a report
 
-`evaluate` writes `evidence.json` beside the report: every verdict, the bundle commit and the configuration hash. `deploy` hands it to the gate, together with the deployed release's evidence when given `--previous`. The gate weighs one report together with the bundle commit and configuration hash it ran against. Evidence that names neither is refused. It applies these rules and lists every blocking reason; an admitted decision lists what passed.
+`evaluate` writes `evidence.json` beside the report: every verdict, the families' audits, the mutation self-test when it ran, the bundle commit and the configuration hash. With `evaluation.archive`, it also copies the run's three files to Cloud Storage, so evidence written by a job outlives its container. `deploy` hands it to the gate, together with the deployed release's evidence when given `--previous`. The gate weighs one report together with the bundle commit and configuration hash it ran against. Evidence that names neither is refused. It applies these rules and lists every blocking reason; an admitted decision lists what passed.
 
 | Rule | Blocks when |
 |---|---|
@@ -204,7 +196,7 @@ Today `evaluate` acts on `arms`, `runs`, `pools` (synthetic and adversarial), `r
 | Critical questions | A question tagged `critical` flips from right to wrong against the deployed release. |
 | Abstention | On holdout questions that count, from every pool, the product declines less than `deploy.gate.refusal.accuracy` (90%) of those that expect refusal, or more than `deploy.gate.refusal.wrong` (5%) of answerable ones. |
 | Authorization | Any run of any counting access case of the product arm (`Policy.product`) fails. Zero tolerance. A report with no access case for the product also blocks. Other arms' failed access runs are listed as reported, not gated. |
-| Sensitivity | The evidence carries a mutation self-test and the harness caught less than `Policy.sensitivity` (80%) of the mutations that applied. Evidence without one skips this rule. |
+| Sensitivity | The evidence carries a mutation self-test and the harness caught less than `deploy.gate.sensitivity` (80%) of the mutations that applied. Evidence without one skips this rule. |
 
 The lift and abstention rules read every question that counts, whatever its pool, so the synthetic pool's construction questions are enough for a report `evaluate` writes to pass them.
 

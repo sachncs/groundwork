@@ -15,8 +15,8 @@ Sources are **surveyed**. Concepts are **drafted**, **verified** and **published
 | `groundwork build` | surveys sources and writes draft concepts |
 | `groundwork verify` | records a person's review of concepts |
 | `groundwork serve` | serves the bundle as an MCP server |
-| `groundwork watch` | reconciles the bundle with changed sources |
-| `groundwork extract` | turns statement documents into checked ledger facts |
+| `groundwork watch` | reconciles the bundle with changed sources, and pushes the edits on a branch |
+| `groundwork extract` | turns statement PDFs in Cloud Storage into checked ledger facts |
 | `groundwork evaluate` | runs the evaluation harness |
 | `groundwork evolve` | classifies evaluation failures |
 | `groundwork deploy` | ships a release that passed the gate |

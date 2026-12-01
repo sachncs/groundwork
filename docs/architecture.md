@@ -39,15 +39,15 @@ Each package under `groundwork/` is a chapter.
 | `sources` | One module per source: `bigquery`, `logs` (Cloud Logging), `storage` (Cloud Storage) and `xbrl` (filed financial facts). Fingerprints and freshness rules shared by all. |
 | `credentials` | The three credential modes (`service`, `group`, `user`), the read-only scopes, and the vault that keeps users' refresh tokens. |
 | `bundle` | Reading and writing OKF concept files, frontmatter, links, `log.md`, trust tiers and OKF validation. |
-| `documents` | Statement documents turned into checked ledger facts: locator, extractors, normalizer, checks, ledger and pipeline. |
+| `documents` | Statement documents turned into checked ledger facts: the reader of page text and OCR, locator, extractors, normalizer, checks, `checks.sql` assertions, ledger and pipeline. |
 | `packs` | Loading and validating a domain pack. It holds no domain rules itself. |
 | `retrieval` | An in-memory BM25 index and the search that ranks hits by status, trust and freshness. No vector store. |
 | `build` | The builder: survey, draft, prove joins, publish, validate. Also `verify`, query-history shapes, and the ADK model that writes text. |
-| `watch` | The watcher: classify changes, find dependents, route each change to the fact lane or the review lane, renew leases. |
-| `server` | The six MCP tools, the access model, metric parameters, the grounding rule, and the OAuth facade with its tokens. |
+| `watch` | The watcher: classify changes, find dependents, route each change to the fact lane or the review lane, renew leases; and the publisher that pushes a reconcile's edits on a dated branch. |
+| `server` | The six MCP tools, the access model, metric parameters, the grounding rule, the authenticators that name each caller (bearer token, IAP assertion with directory groups, or development), and the OAuth facade with its tokens. |
 | `evaluation` | The harness, arms, judges, runners, question families, mutations, adversaries, statistics and the report. |
 | `evolve` | Classifies failed development trials and proposes the kind of bundle edit that would fix each. |
-| `release` | The gate that admits a release, the plan of exact deploy commands, and the deployer. |
+| `release` | The gate that admits a release, the plan of exact deploy commands, the deployer, and the archive that keeps evaluation runs in Cloud Storage. |
 | `cli` | The composition root: the `groundwork` command and its ten sub-commands (`main`), the factories that choose every implementation (`wiring`), and the evidence file the gate reads (`evidence`). |
 
 ## Layers
@@ -112,7 +112,8 @@ Services hold no state of their own, so any number of server instances can run b
 Three things sit beside these and are worth knowing about:
 
 - **Spent authorization codes.** To make each OAuth code work once, the server claims the code's identifier in a Firestore collection (`server.codes`, in user mode). Records carry an expiry so a TTL policy can delete them once the code is dead.
-- **Evaluation runs.** `evaluate` writes `runs/<timestamp>/` with the report and the evidence the gate reads. These are local files, kept as long as you keep them.
+- **Evaluation runs.** `evaluate` writes `runs/<timestamp>/` with the report and the evidence the gate reads. These are local files, kept as long as you keep them; with `evaluation.archive` they are also copied to Cloud Storage.
+- **Watch branches.** With `watch.remote`, a reconcile's edits are pushed to the bundle repository on a `watch-<date>` branch, never to `main`, for a person to merge.
 - **The image.** A release bakes the bundle into the container image at the commit the gate admitted. The running server reads the bundle from the image, not from Git.
 
 Nothing else is stored: no vector index, no cache that outlives a process, no session state. The visibility cache in the server lives in memory for five minutes by default.

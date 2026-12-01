@@ -8,9 +8,10 @@ What the commands do with a pack today:
 
 | Part | Used by |
 |---|---|
-| `documents/<kind>/` | `extract`: the locator, normalizer and checks read the kind's rules. |
-| `glossary/`, `metrics/` | Validated only. No command copies them into the bundle yet. To serve them, copy them into the bundle and review them like any concept; the server's `metric` tool runs a metric from the bundle. |
-| `evaluation/`, `sensitivity.yaml` | Validated only. |
+| `documents/<kind>/` | `extract`: the locator, normalizer and checks read the kind's rules, and `checks.sql` audits the loaded facts. |
+| `glossary/`, `metrics/` | `build` publishes them into the bundle as written, each metric with its `.sql` and `.attest.sql`; a copy a person has verified is kept and the difference proposed. The server's `metric` tool runs a metric from the bundle. |
+| `evaluation/` | `evaluate`, through `suites.select`: judges, adversaries and mutations. |
+| `sensitivity.yaml` | `build`: its `columns` mark matching columns sensitive. `patterns` and `restricted` are validated only. |
 
 ## The layout
 
@@ -111,13 +112,15 @@ identities:
     optional: {discontinued: 1}
 ```
 
-`checks.sql` restates V2 to V5 as BigQuery `ASSERT` statements over the facts one document loaded. The pack loader requires and validates it; nothing in the pipeline runs it yet.
+`checks.sql` restates V2 to V5 as BigQuery `ASSERT` statements over the facts one document loaded. `extract` runs it after every document's facts load: each statement's query runs on its own with `@document` set to the document's digest, and every fact a returned row names (or every validated fact, for a row that names none) is loaded again as `review` with the assertion's message as its reason.
+
+V7 runs when the collection's `documents.<name>.xbrl` names an `xbrl` source: the entity's filed facts are fetched once per document and each value compared with the filing's.
 
 ### Evaluation and sensitivity
 
-`evaluation/judges.yaml` maps question tags to judges, `adversaries.yaml` describes domain probes (a fifth quarter, a look-alike entity, a missing basis), and `mutations.yaml` describes domain defects (lakhs for crores, swapped bases). The loader validates them. The harness's judges, adversaries and mutations are code. Every judge name in `judges.yaml` is a judge the code provides. An adversary or mutation entry with a `by` key is run by the code adversary or mutation it names; one without `by` describes the domain's intent for people. `suites.select` checks these names and raises `Invalid` for unknown ones; `evaluate` does not call it yet.
+`evaluation/judges.yaml` maps question tags to judges, `adversaries.yaml` describes domain probes (a fifth quarter, a look-alike entity, a missing basis), and `mutations.yaml` describes domain defects (lakhs for crores, swapped bases). The loader validates them. The harness's judges, adversaries and mutations are code. Every judge name in `judges.yaml` is a judge the code provides. An adversary or mutation entry with a `by` key is run by the code adversary or mutation it names; one without `by` describes the domain's intent for people. `suites.select` checks these names and raises `Invalid` for unknown ones. `evaluate` calls it for every loaded pack: the judges it picks are given to the harness, the `by` adversaries join the adversarial pool, and the `by` mutations join the self-test.
 
-`sensitivity.yaml` lists columns such as `pan`, `account` and `aadhaar`, and regular expressions for identifiers that must never be sent anywhere. The loader validates the file; column sensitivity in the code today comes from BigQuery policy tags.
+`sensitivity.yaml` lists columns such as `pan`, `account` and `aadhaar`, and regular expressions for identifiers that must never be sent anywhere. `build` applies the `columns`: a column whose name matches one, as a whole, as its last dotted part, or as one of its words, is treated as sensitive in drafts and join proofs even when BigQuery did not tag it. The `patterns` and `restricted` entries are validated but no command applies them yet.
 
 ## The proof: the retail pack
 
@@ -149,7 +152,7 @@ Two parts of the code are still shaped by finance, and you should know them:
 4. If you read documents, add a folder per kind with the four files. Put every unit, sign rule, period cue, line mapping and identity in `normalize.yaml`.
 5. Fill `evaluation/` and `sensitivity.yaml`.
 6. Add the pack to `packs:` in `groundwork.yaml` and run `uv run python -m tools.lint.names` to check the names.
-7. Copy the glossary and metrics into the bundle, then `verify` them once a person has reviewed them.
+7. Run `groundwork build`: it publishes the glossary and metrics into the bundle. `verify` them once a person has reviewed them.
 
 ## What still needs code
 

@@ -1,6 +1,6 @@
 # Security
 
-Groundwork's rule is simple: the data platform decides who sees what. Groundwork never widens access, and it narrows it wherever it can. This page describes the access model, the OAuth facade, the guardrails on every data call, what never enters a prompt or the bundle, and the residual risks we know of.
+Groundwork's rule is simple: the data platform decides who sees what. Groundwork never widens access, and it narrows it wherever it can. This page describes the access model, how each request's caller is named, the OAuth facade, the guardrails on every data call, what never enters a prompt or the bundle, and the residual risks we know of.
 
 ## The access model
 
@@ -32,7 +32,7 @@ Credentials are issued per request and never handed from one principal to anothe
 
 In `user` and `group` mode, answering a caller needs no BigQuery, Logging or Storage read roles on the server's own account. Every data call and every visibility check runs with the caller's credentials. The server needs only what lets it act for callers: permission to impersonate the group accounts in group mode, and access to the vault (the Firestore collections and the Cloud KMS key) in user mode. In `service` mode the server's account must hold data roles itself, which is one reason that mode is never deployed.
 
-Surveying is different. `build`, `watch` and `preflight` read metadata as the running identity's own application default credentials, narrowed to the read-only scopes. That identity needs metadata read access to every source. As the release plan stands, the Cloud Run job that runs `watch` uses the same service account as the server (`deploy.account`), so in a deployed system that account does hold read roles. Keep surveying on a separate account if you want the serving identity to hold none.
+Surveying is different. `build`, `watch`, `extract` and `preflight` read metadata, and `extract` reads documents, as the running identity's own application default credentials, narrowed to the read-only scopes. That identity needs read access to every source. In a deployed system the Cloud Run job runs as `deploy.worker`, which must differ from the server's `deploy.account`; the deployer refuses a release without a worker or whose worker is the server's account. So the data roles go to the worker alone, and the serving identity holds none. The worker also writes: it pushes the watch branch (`watch.remote`), loads the `ledger` dataset and copies runs to `evaluation.archive`, so grant it exactly those.
 
 ### Hidden concepts read as "not found"
 
@@ -50,9 +50,20 @@ Every failure hides: an unknown source, credentials that cannot be issued, or a 
 
 Each decision is reused per caller and asset for `access.cache` (five minutes by default), so a search does not ask the platform again for every hit. A revoked grant can therefore stay visible for up to that long.
 
+## How each request's caller is named
+
+Before any tool runs, an authenticator names the caller from the request's headers; each tool asks it again. `access.mode` chooses it:
+
+| Mode | Authenticator | Trusts |
+|---|---|---|
+| `user` | Bearer | Only access tokens this server signed (below). |
+| `group` behind IAP | IAP proxy | The `x-goog-iap-jwt-assertion` header, verified against IAP's published keys for issuer `https://cloud.google.com/iap` and audience `/projects/<deploy.number>/locations/<deploy.region>/services/<deploy.service>`, unexpired, with an email. The caller's groups are every group Cloud Identity lists for that email, directly or transitively, asked as the server itself and reused for five minutes. Every other request gets 401 before the MCP app sees it. |
+| `group` behind `run.invoker` | Bearer | Only access tokens this server signed. |
+| `service` | Development | Nothing: every request is `server.development.principal`. It refuses every request unless `server.development.enabled` is true, and the configuration is rejected if that is set outside service mode. Never deployed. |
+
 ## The OAuth facade
 
-The MCP server is its own OAuth authorization server. It sits in front of the MCP endpoint at `/mcp`.
+The MCP server is its own OAuth authorization server in user mode, and in group mode behind `run.invoker`. Behind IAP it serves no OAuth endpoints. It sits in front of the MCP endpoint at `/mcp`.
 
 | Endpoint | Does |
 |---|---|
@@ -98,7 +109,7 @@ A refresh token from this server lives 30 days. Each renewal checks that the use
 | **Bound parameters** (metrics) | Metric values travel as BigQuery query parameters beside the SQL, never written into it, so no value can change what the SQL means. |
 | **Checked names** | Names written into SQL text (datasets, tables, columns) are checked first, since SQL cannot take them as parameters. |
 
-The evaluation harness has its own byte cap, `evaluation.limits.bytes`.
+The evaluation harness has no byte cap of its own: its arms call the same server, under the same `server.limits`.
 
 ## What never enters prompts or the bundle
 
@@ -120,7 +131,9 @@ Two things do enter prompts on purpose, and you should know them:
 - **Document pages.** The `gemini` extractor sends the text of the located statement pages to the model. Page text is fenced and declared to be content, not instructions. Every extracted value is then checked against its page (check V1), so an invented or injected number is held for review, not loaded.
 - **Query shapes.** With history enabled, normalized, literal-free statement shapes are sent to the writer to name and describe.
 
-A pack's `sensitivity.yaml` lists column names and text patterns that must never enter the bundle or a prompt. The pack loader reads and validates it. Column sensitivity in the code today comes from BigQuery policy tags.
+A pack's `sensitivity.yaml` lists column names and text patterns that must never enter the bundle or a prompt. `build` applies its `columns`: a column whose name matches one is treated as sensitive in drafts and join proofs, exactly like a policy-tagged column, even where the source did not tag it. Its `patterns` and `restricted` entries are validated but not applied by any command; column sensitivity otherwise comes from BigQuery policy tags.
+
+Document pages also leave the process on purpose when `documents.<name>.ocr` is set: a PDF whose pages have no text layer is sent, with the page numbers, to that Document AI OCR processor in your project.
 
 ## Known residuals
 
@@ -131,7 +144,7 @@ These are the risks we know of, stated plainly.
 3. **Signing key.** Every token is signed with one shared HS256 secret of at least 32 bytes. Anyone who holds it can mint tokens for any user. Rotating it signs every user out.
 4. **Revocation lag.** An access token stays valid until it expires (at most an hour), and a visibility decision is reused for `access.cache`. Revoking a user's grant stops refresh, not tokens already issued.
 5. **Groups in user mode.** The groups in a token come from a directory lookup at sign-in. The default directory returns no groups, so concepts restricted by `x-groundwork-visibility` stay hidden from everyone until a directory is wired in.
-6. **Sign-in outside user mode.** In group and service mode the server issues and validates its own tokens but does not exchange Google sign-ins, so the OAuth flow cannot complete and a client has no way to obtain a token from it. Group mode therefore cannot serve interactive clients yet; evaluation reaches it with tokens the harness issues for test identities.
+6. **Sign-in in group mode behind run.invoker.** Behind IAP, IAP signs people in and the server reads its assertion. Behind `run.invoker` alone, the server validates its own tokens but does not exchange Google sign-ins, so a client has no way to obtain one; only the evaluation harness, which issues tokens for test identities, can call it. Use IAP for interactive group-mode clients.
 7. **Unverified against a live cloud.** Every cloud call in the test suite runs against a fake. The behaviours below are stated in the code's docstrings and relied on, but have not been verified against a live project in this repository:
    - The `bigquery.readonly` scope admits `jobs.query`, including dry runs, and refuses any write through it.
    - `maximum_bytes_billed` stops a job that would bill more.
@@ -139,4 +152,7 @@ These are the risks we know of, stated plainly.
    - Cloud KMS refuses to decrypt under a different additional authenticated data context.
    - Impersonated group credentials honour the narrowed scopes and five-minute lifetime.
    - Cloud Run sets `CLOUD_RUN_TASK_INDEX` and `CLOUD_RUN_TASK_COUNT` for each job task.
+   - IAP signs `x-goog-iap-jwt-assertion` for the Cloud Run audience `/projects/<number>/locations/<region>/services/<service>`, and Cloud Identity's `searchTransitiveGroups` answers the server's own credentials with the caller's group emails.
+   - The job's worker can push the watch branch to `watch.remote` with the credentials it is given, and can upload to `evaluation.archive`.
+   - Document AI's Enterprise OCR returns page numbers as the PDF numbers them.
    - The exact flags of the `add-iam-policy-binding` commands in the release plan; the code says they are to be verified against the gcloud release in use.

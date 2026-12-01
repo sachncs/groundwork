@@ -6,6 +6,7 @@ Groundwork reads one file, `groundwork.yaml`. `groundwork init` writes a starter
 
 - **Every key is one word.** Nesting carries context: `server.limits.rows`, not `max_rows`.
 - **Unknown keys are errors.** Every block rejects keys it does not know, so a typo fails loudly instead of being ignored.
+- **Every key is read.** No key loads only to be ignored: each one below is acted on by the command named in its rule. `tests/cli/keys.py` walks the schema and fails when a field is referenced nowhere in the code.
 - **Durations** are a whole count and one unit: `s`, `m`, `h`, `d` or `w`. For example `300s`, `24h`, `7d`.
 - **Words** (marked *word* below) must match `^[a-z]+$`: lowercase letters only.
 - `load()` reports every problem as one `Invalid` error naming the file. The CLI exits with code 2 on it.
@@ -25,7 +26,7 @@ Anything else is rejected at load time, because it might be the secret itself. T
 
 | Key | Type | Default | Rule |
 |---|---|---|---|
-| `version` | text | none | Required. The configuration format version, such as `"0.5"`. |
+| `version` | text | none | Required. The configuration format version; `"0.5"` is the only one this code reads. Quote it. |
 | `bundle` | block | see below | |
 | `models` | block | see below | |
 | `sources` | list of blocks | `[]` | Source names must be unique. |
@@ -42,16 +43,17 @@ Anything else is rejected at load time, because it might be the secret itself. T
 | Key | Type | Default | Rule |
 |---|---|---|---|
 | `path` | text | `./bundle` | The OKF folder, kept in Git. It is also the folder a release bakes into the image. |
-| `okf` | text | `"0.3"` | The OKF version. |
 | `producer` | text | `groundwork` | Named in generated events. |
+
+Concepts are written with OKF version 0.3; it is not configurable.
 
 ## `models`
 
 | Key | Type | Default | Rule |
 |---|---|---|---|
-| `builder` | model block | `{provider: gemini, model: gemini-x}` | Drafts concepts in build; also the model of the `bigquery` extractor. |
-| `agent` | model block | `{provider: gemini, model: gemini-x}` | The subject agent in evaluation only. |
-| `temperature` | number | `0.0` | Between 0 and 2. |
+| `builder` | model block | `{provider: gemini, model: gemini-x}` | Drafts concepts in build; reads pages for the `gemini` extractor; the model of the `bigquery` extractor. |
+| `agent` | model block | `{provider: gemini, model: gemini-x}` | The subject agent of the `full` and `stripped` arms, in evaluation only. |
+| `temperature` | number | `0.0` | Between 0 and 2. The builder's sampling temperature. |
 | `egress` | `deny` or `allow` | `deny` | With `deny`, every provider must be `gemini` or `claude`, which run on Vertex. |
 
 A model block:
@@ -68,7 +70,7 @@ Each entry is one source. Each kind uses only its own keys; the others keep thei
 | Key | Type | Default | Used by | Rule |
 |---|---|---|---|---|
 | `name` | *word* | none | all | Required. Unique across sources. |
-| `kind` | *word* | none | all | Required. `bigquery`, `logs` or `storage`. |
+| `kind` | *word* | none | all | Required. `bigquery`, `logs`, `storage` or `xbrl`. |
 | `projects` | list of text | `[]` | bigquery | Exactly one project, or the CLI refuses the source. |
 | `datasets` | list of text | `[]` | bigquery | Datasets to survey. |
 | `history` | block | see below | bigquery | Query history, off by default. |
@@ -76,8 +78,12 @@ Each entry is one source. Each kind uses only its own keys; the others keep thei
 | `logs` | list of text | `[]` | logs | Log names to bind. Empty binds every log. |
 | `bucket` | text | none | storage | The bucket that relative prefixes sit in. |
 | `prefixes` | list of text | `[]` | storage | Prefixes to bind: full `gs://` URIs, or paths under `bucket`. Queries may not leave them. |
+| `entities` | list of text | `[]` | xbrl | Required. The reporting entities to bind, such as ten-digit CIKs. |
+| `elements` | map of *word* to text | `{}` | xbrl | Required. The taxonomy element each canonical line (`pbt`, `tax`, `pat`, `owners`, `minority`) maps to, such as `{pat: "us-gaap:ProfitLoss"}`. |
+| `url` | text | the SEC's companyfacts URL | xbrl | The `https://` URL template with an `{entity}` placeholder. By default `https://data.sec.gov/api/xbrl/companyfacts/CIK{entity}.json`. |
+| `agent` | *reference* | none | xbrl | Required. Names where the User-Agent contact is kept, such as `GROUNDWORK_AGENT`; its value names the caller and a contact (`Acme Finance ops@acme.example`), which the SEC asks of automated clients. |
 
-An `xbrl` source exists in the code and is registered as a plugin, but it cannot be configured from `groundwork.yaml` yet: the CLI refuses that kind.
+An `xbrl` source is built through `Xbrl.build`. Building it reads the agent reference but makes no request; each survey, profile, query or fact read fetches the entity's filings over HTTPS.
 
 ### `sources[].history`
 
@@ -90,23 +96,29 @@ An `xbrl` source exists in the code and is registered as a plugin, but it cannot
 
 A collection named after a pack's document kind, or its plural (`statements` for `statement`), is read as that kind. Otherwise the packs must define exactly one kind.
 
+`extract` lists the collection's PDFs under `bucket` and reads each from Cloud Storage as the running identity (the job's worker account in production). Each PDF must lie in a folder named for its reporting entity, directly under the bucket path: `gs://acme/statements/<entity>/<file>.pdf`. A PDF elsewhere stops the run. Objects that do not end in `.pdf` are skipped. At most 10,000 objects are listed per run.
+
 | Key | Type | Default | Rule |
 |---|---|---|---|
-| `bucket` | text | none | Required. Where the documents live, such as `gs://acme/statements/`. |
-| `prefer` | `xbrl` or `pdf` | `xbrl` | Prefer filed facts, or read pages. |
-| `extractor` | text | `""` | `gemini`, `documentai` or `bigquery`. Any other value fails when the collection is used. |
-| `dataset` | text | `""` | The BigQuery dataset facts are loaded into. A `project.dataset` form bills the ledger to that project. |
+| `bucket` | text | none | Required. Where the documents live, a `gs://` URI such as `gs://acme/statements/`. |
+| `extractor` | text | `""` | `gemini`, `documentai` or `bigquery`. Any other value fails when the collection is used. `gemini` reads the page text `extract` read; it needs no other key. |
+| `project` | text | none | The project the `ledger` dataset lives in and its queries bill. By default the BigQuery client's own. The dataset is always `ledger`. |
 | `processor` | text | `""` | The Document AI Form Parser's resource name. Required by `documentai`. |
 | `table` | text | `""` | The BigQuery object table over the bucket. Required by `bigquery`. |
 | `connection` | text | `""` | The BigQuery connection to the model. Required by `bigquery`. |
+| `ocr` | text | `""` | The Document AI Enterprise Document OCR processor's resource name. Pages without a text layer (scans) are sent to it; its region is read from the name (`…/locations/<region>/…`). Without it, a scanned page stops the run. |
+| `xbrl` | *word* | none | The name of an `xbrl` source in `sources`. When set, each figure is compared with the entity's filed fact (check V7). Checked at load: it must name a source of kind `xbrl`. |
+| `basis` | `standalone` or `consolidated` | `standalone` | The basis every document of the collection reports on. |
+| `currency` | text | `""` | The ISO currency code the documents report in, such as `INR`. Required by `extract`. |
+
+Every collection's facts are also audited by the pack's `checks.sql` after they load; see [packs](packs.md#the-checks).
 
 ## `server`
 
 | Key | Type | Default | Rule |
 |---|---|---|---|
-| `transport` | `streamable-http` or `stdio` | `streamable-http` | The server accepts only `streamable-http`, because only HTTP carries the bearer token each call is authorized by. `stdio` passes validation but `serve` refuses it. |
+| `transport` | `streamable-http` | `streamable-http` | The only transport, because only HTTP carries the headers each call is authorized by. Any other value fails at load. |
 | `expose` | true/false | `true` | `false` serves meaning only: every data call is refused, while visibility still asks each source as the caller. |
-| `trust` | block | see below | |
 | `limits` | block | see below | |
 | `url` | text | none | The server's public base URL, the OAuth issuer. Required by `serve` and by `evaluate`. |
 | `redirects` | list of text | `[]` | Client redirect URIs allowed besides loopback addresses. |
@@ -114,12 +126,7 @@ A collection named after a pack's document kind, or its plural (`statements` for
 | `google` | block | see below | The server's own Google OAuth client. |
 | `vault` | block | see below | Where users' refresh tokens are kept, in user mode. |
 | `codes` | *word* | `codes` | The Firestore collection that records spent authorization codes, in user mode. |
-
-### `server.trust`
-
-| Key | Type | Default | Rule |
-|---|---|---|---|
-| `strict` | true/false | `false` | Meant to serve only human-reviewed concepts. |
+| `development` | block | see below | The one caller of every request, in service mode. |
 
 ### `server.limits`
 
@@ -149,29 +156,48 @@ The caps every data call obeys. All must be greater than 0.
 
 Firestore collections live in `deploy.project` when a deploy block exists, else the default project.
 
+### `server.development`
+
+In service mode `serve` names one configured principal for every request. It refuses every request unless this block enables it, and the file is rejected if it is enabled in any other mode.
+
+| Key | Type | Default | Rule |
+|---|---|---|---|
+| `principal` | text | none | The account email every request runs as. Required when `enabled`. |
+| `enabled` | true/false | `false` | `true` to accept requests at all. Only with `access.mode: service`. |
+
+### Who names the caller
+
+`serve` chooses how each request's caller is named from `access.mode`:
+
+| Mode | Authenticator | Caller comes from |
+|---|---|---|
+| `user` | Bearer over the OAuth authority | The server's own OAuth access token. The OAuth endpoints are served. |
+| `group`, behind IAP (`deploy.auth: iap`, or `deploy.number` set with no `auth`) | IAP proxy | The `x-goog-iap-jwt-assertion` header, verified against IAP's public keys for the audience `/projects/<deploy.number>/locations/<deploy.region>/services/<deploy.service>`; groups from Cloud Identity. No OAuth endpoints are served. |
+| `group`, behind `run.invoker` | Bearer over the OAuth authority | The server's own OAuth access token. |
+| `service` | Development | `server.development.principal`, when enabled. |
+
 ## `watch`
 
 | Key | Type | Default | Rule |
 |---|---|---|---|
-| `schedule` | map of source name to schedule | `{default: daily}` | `default` covers every source not named. A schedule is `hourly`, `daily`, `weekly` or a five-field cron line in UTC. Checked when a release is planned, not when the file loads. |
-| `lease` | duration | `7d` | How long a concept stays fresh after a reconcile confirms it. |
-| `merge` | `none` or `facts` | `none` | What is merged without review. |
-| `retention` | duration | `30d` | How long reconcile reports are kept. |
+| `schedule` | map of source name to schedule | `{default: daily}` | `default` covers every source not named. A schedule is `hourly`, `daily`, `weekly` or a five-field cron line in UTC. Each becomes a Cloud Scheduler trigger. Checked when a release is planned, not when the file loads. |
+| `remote` | text | none | The Git remote of the bundle's own repository, such as `https://github.com/acme/bundle.git`. When set, `watch` clones it into a working folder, reconciles the clone, and pushes the edits on a branch `watch-<date>`, never to `main`. When not set, `watch` reconciles the local bundle and the edits stay there. May not start with `-`. |
+
+A concept's lease is seven days and the fact lane always applies; neither is configurable.
 
 ## `evaluation`
 
 | Key | Type | Default | Rule |
 |---|---|---|---|
-| `plan` | text | `questions/plan.yaml` | The evaluation plan file. `evaluate --plan` overrides it. |
+| `plan` | text | `questions/plan.yaml` | The evaluation plan file. `evaluate --plan` overrides it. Arms, runs, pools, the runner and the plan's mutations come from it. |
 | `questions` | text | `questions/families.yaml` | The families file, when the plan's synthetic pool names none. |
-| `real` | text | none | A file of real users' questions. |
+| `real` | text | none | People's verified questions, read with `questions.load` as the gold pool when the plan's gold pool names no `path`. When set, the gold pool is read even if the plan names none. |
 | `split` | block | see below | |
-| `runs` | whole number | `3` | Greater than 0. |
-| `arms` | list of *word* | `[full, stripped, managed]` | |
-| `limits` | block | see below | |
 | `endpoints` | map of *word* to text | `{}` | The MCP endpoint each arm's agent calls. `full` defaults to `server.url` + `/mcp`; `stripped` must be set. |
 | `managed` | text | none | The managed arm's data agent: `projects/…/locations/…/dataAgents/…`. Required by the `managed` arm. |
 | `identities` | map of *word* to identity | `{}` | Test identities, by the name questions use. `default` serves questions that name none. |
+| `mutations` | true/false | `false` | `true` runs the mutation self-test after the trials, so the evidence carries the harness's sensitivity and the gate weighs it. The plan or a pack must name at least one mutation. |
+| `archive` | text | none | A `gs://` prefix. When set, each run's `report.md`, `report.json` and `evidence.json` are copied to `<archive>/<run folder>/`. |
 
 An identity:
 
@@ -186,24 +212,19 @@ A question naming an identity that is not configured fails. Without a `default`,
 
 | Key | Type | Default | Rule |
 |---|---|---|---|
-| `holdout` | number | `0.3` | Between 0 and 1. |
-| `seed` | whole number | `7` | The seed for generated questions and for the statistics. |
+| `seed` | whole number | `7` | The seed for generated questions, adversaries and the statistics. |
 
-### `evaluation.limits`
-
-| Key | Type | Default | Rule |
-|---|---|---|---|
-| `bytes` | whole number | `1073741824` (1 GiB) | Greater than 0. |
+Which questions are holdout is decided by the families file and each gold question's `split`; it is not configured here.
 
 ## `access`
 
 | Key | Type | Default | Rule |
 |---|---|---|---|
-| `mode` | `user`, `group` or `service` | `user` | Who data calls run as. `service` is for development and evaluation only; deploy refuses it. |
-| `visibility` | text | `iam` | How concept visibility is decided. |
+| `mode` | `user`, `group` or `service` | `user` | Who data calls run as, and who names the caller (see [above](#who-names-the-caller)). `service` is for development and evaluation only; deploy refuses it. |
 | `cache` | duration | `300s` | How long a visibility decision is reused. |
-| `sensitive` | list of text | `[]` | Columns whose values never enter the bundle. |
-| `groups` | map of group to service account | `{}` | Required and non-empty when `mode` is `group`. |
+| `groups` | map of group email to service account | `{}` | Required and non-empty when `mode` is `group`. Each key must be a group's email, as IAP's directory names groups. |
+
+Visibility is always decided by the sources, as the caller. Column sensitivity comes from BigQuery policy tags and from the loaded packs' `sensitivity.yaml`.
 
 ## `deploy`
 
@@ -211,18 +232,20 @@ Optional. `groundwork deploy` refuses a file without it, and refuses `access.mod
 
 | Key | Type | Default | Rule |
 |---|---|---|---|
-| `target` | `cloudrun` | `cloudrun` | The only target. |
 | `project` | text | none | Required. The Google Cloud project. |
 | `region` | text | none | Required. |
-| `account` | text | none | Required. The service account the service and job run as. |
+| `account` | text | none | Required. The service account the service runs as. It needs no data roles. |
+| `worker` | text | none | Required. The service account the job runs as (watch, evaluate, extract). It must differ from `account`; the deployer refuses a release otherwise. Grant it the data roles the job needs. |
 | `scheduler` | text | none | The account Cloud Scheduler runs the job as. Required by `deploy`. |
-| `number` | digits | `""` | The project number. Needed for IAP. |
+| `number` | digits | `""` | The project number. Needed for IAP: it names IAP's service agent and the audience `serve` verifies. |
 | `instances` | whole number | `10` | The most instances the service may scale to. Greater than 0. |
 | `groups` | list of text | `[]` | Group emails granted access in group mode. Each must contain `@`. Must be empty in user mode. |
 | `service` | text | `groundwork` | The Cloud Run service's name. |
 | `job` | text | `groundwork-job` | The Cloud Run job's name. |
 | `image` | text | `<region>-docker.pkg.dev/<project>/groundwork/groundwork` | The untagged image repository. The commit becomes the tag. |
-| `auth` | `oauth`, `iap` or `invoker` | by mode | `oauth` in user mode; in group mode `iap` when `number` is set, else `invoker`. |
+| `auth` | `oauth`, `iap` or `invoker` | by mode | `oauth` in user mode; in group mode `iap` when `number` is set, else `invoker`. `serve` reads it too, to choose the IAP proxy or a bearer token. |
+
+Cloud Run is the only target.
 | `gate` | block | see below | |
 
 ### `deploy.gate`
@@ -232,6 +255,7 @@ Optional. `groundwork deploy` refuses a file without it, and refuses `access.mod
 | `holdout` | true/false | `true` | Require the holdout rules to pass. |
 | `access` | true/false | `true` | Require every authorization case to pass. |
 | `refusal` | block | see below | |
+| `sensitivity` | number | `0.8` | The least share of applied mutations the harness must catch, when the evidence carries a self-test. Between 0 and 1. |
 
 ### `deploy.gate.refusal`
 
@@ -240,29 +264,15 @@ Optional. `groundwork deploy` refuses a file without it, and refuses `access.mod
 | `accuracy` | number | `0.9` | The least share of holdout questions expecting refusal that the product must decline. Between 0 and 1. |
 | `wrong` | number | `0.05` | The most share of answerable holdout questions it may decline. Between 0 and 1. |
 
-## Keys the code does not act on yet
-
-These keys load and validate, but no command reads them today. Setting them changes nothing until the code does.
-
-| Key | Note |
-|---|---|
-| `bundle.okf` | Concepts are written with OKF version 0.3 regardless. |
-| `documents.<name>.prefer` | |
-| `server.trust.strict` | Search orders by trust but serves every visible concept. |
-| `access.visibility`, `access.sensitive` | Visibility is always decided by the sources; column sensitivity comes from BigQuery policy tags. |
-| `watch.lease`, `watch.merge`, `watch.retention` | The watcher uses a fixed seven-day lease and always applies the fact lane. |
-| `evaluation.real`, `evaluation.runs`, `evaluation.arms`, `evaluation.limits`, `evaluation.split.holdout` | `evaluate` takes runs and arms from the plan file and the holdout share from the families file. |
-
 ## A complete example
 
-A group-mode deployment with one warehouse, logs and a statements collection.
+A group-mode deployment behind IAP with one warehouse, logs, XBRL filings and a statements collection checked against them.
 
 ```yaml
 version: "0.5"
 
 bundle:
   path: ./bundle
-  okf: "0.3"
   producer: groundwork
 
 models:
@@ -285,21 +295,28 @@ sources:
     kind: storage
     bucket: acme-raw
     prefixes: [raw/]
+  - name: filings
+    kind: xbrl
+    entities: ["0000320193"]
+    elements: {pat: "us-gaap:ProfitLoss"}
+    agent: projects/acme/secrets/xbrl-agent
 
 packs: [finance]
 
 documents:
   statements:
     bucket: gs://acme-statements/
-    prefer: pdf
     extractor: documentai
     processor: projects/acme/locations/us/processors/0123456789
-    dataset: acme.ledger
+    ocr: projects/acme/locations/us/processors/9876543210
+    project: acme
+    xbrl: filings
+    basis: consolidated
+    currency: USD
 
 server:
   transport: streamable-http
   expose: true
-  trust: {strict: false}
   limits:
     rows: 100
     bytes: 10737418240
@@ -314,39 +331,36 @@ server:
     collection: tokens
     key: projects/acme/locations/global/keyRings/gw/cryptoKeys/tokens
   codes: codes
+  development: {enabled: false}
 
 watch:
   schedule: {default: daily, requests: hourly}
-  lease: 7d
-  merge: none
-  retention: 30d
+  remote: https://github.com/acme/bundle.git
 
 evaluation:
   plan: questions/plan.yaml
   questions: questions/families.yaml
-  split: {holdout: 0.3, seed: 7}
-  runs: 3
-  arms: [full, stripped]
-  limits: {bytes: 1073741824}
+  real: questions/real.yaml
+  split: {seed: 7}
   endpoints:
     stripped: https://mcp-stripped.acme.example/mcp
   identities:
-    default: {name: tester@acme.example, groups: [analysts]}
+    default: {name: tester@acme.example, groups: [analysts@acme.example]}
     restricted: {name: outsider@acme.example}
+  mutations: true
+  archive: gs://acme-runs/groundwork
 
 access:
   mode: group
-  visibility: iam
   cache: 300s
-  sensitive: []
   groups:
-    analysts: analysts-reader@acme.iam.gserviceaccount.com
+    analysts@acme.example: analysts-reader@acme.iam.gserviceaccount.com
 
 deploy:
-  target: cloudrun
   project: acme
   region: us-central1
   account: groundwork@acme.iam.gserviceaccount.com
+  worker: groundwork-worker@acme.iam.gserviceaccount.com
   scheduler: scheduler@acme.iam.gserviceaccount.com
   number: "123456789012"
   instances: 10
@@ -357,6 +371,7 @@ deploy:
     holdout: true
     access: true
     refusal: {accuracy: 0.9, wrong: 0.05}
+    sensitivity: 0.8
 ```
 
 ## The evaluation plan file
