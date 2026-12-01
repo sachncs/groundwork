@@ -13,7 +13,7 @@ questions ──stage──▶ trials ──runner──▶ arm.answer ──▶
 2. **Run.** A runner executes the trials. Each trial is isolated: no session, cache or state is shared between trials.
 3. **Answer.** The arm answers as the question's principal: the default test identity, or the one the question names (such as `restricted`).
 4. **Rule.** The question's judge rules on the answer. Every answered numeric question is also ruled on by the grounding judge, so an invented number fails however right the rest is.
-5. **Report.** Verdicts are gathered into a report. Pools are never mixed.
+5. **Report.** Verdicts are gathered into a report. Accuracy and lift are shown per pool; the gate weighs every question that counts toward it, whatever its pool (see [How a question counts](#how-a-question-counts)).
 
 A failure of the system under test becomes a failing verdict with its reason, never a crashed run. A trial whose answering failed has no answer, which counts against the run's health.
 
@@ -68,13 +68,13 @@ An oracle is where a gold answer comes from.
 | Oracle | Gold comes from | In the code today |
 |---|---|---|
 | `construction` | The data was generated, so the truth is known. A seeded synthetic finance universe (`questions/universes/finance.yaml`) expands into groups of filers with checked facts and planted traps: restatements, losses, missing periods, restricted entities, look-alike names, mixed units. | Implemented for every finance family. |
-| `authority` | A value a regulator published, such as an XBRL filing. | A declared kind. The XBRL source reads filed facts, but no family produces authority gold yet. |
+| `authority` | A value a regulator published, such as an XBRL filing, or a question people verified. | People's questions read by `questions.load` (the gold pool) carry it. The XBRL source reads filed facts, but no family produces authority gold yet. |
 | `dual` | Two independently written queries, from different models, that agree. | Placeholder only. The `retail` family gets questions with no gold value and `gates: false`; the solvers are not implemented. |
 | `metamorphic` | A relation between answers that must hold, such as four quarters summing to the year. | The relation checks are implemented (`union`, `difference`, `parts`, `quarters`, `trailing`, `identity`, `top`). Each construction case carries the related quantities they read. |
 
 ### Why no model decides gold
 
-A model that writes the gold can share the blind spots of the model being tested. If both are wrong the same way, the test passes. So gold comes only from construction, from a published authority, or from agreement checked by relations and audits. The families file states the gating rule: construction and authority may gate; dual may gate only when its metamorphic relations hold and its audit sample passes; agreement between language models alone never gates. In code, every question outside the finance universe is created with `gates: false`.
+A model that writes the gold can share the blind spots of the model being tested. If both are wrong the same way, the test passes. So gold comes only from construction, from a published authority, or from agreement checked by relations and audits. The families file states the gating rule: construction and authority may gate; dual may gate only when its metamorphic relations hold and its audit sample passes; agreement between language models alone never gates. In code, the report applies this rule (`Report.counts`): construction and authority gold count; dual gold counts only when its family has metamorphic relations and the report's `audits` record both that they hold and that the audit sample passed; anything else, and every question marked `gates: false`, never counts. Every question outside the finance universe is still created with `gates: false`.
 
 ## The judges
 
@@ -127,7 +127,11 @@ A harness that cannot notice a known defect cannot be trusted to approve a deplo
 | `scale` | The first "lakhs" in a concept body becomes "crores". | `number` |
 | `visibility` | A restricted concept loses its visibility list. | `access` |
 
-Each mutation returns a new list and leaves its input untouched. The plan file has a `mutations` key, but `evaluate` does not apply mutations yet: the five are implemented and pass their conformance suite, and running them against the harness is still to be wired. A pack's `evaluation/mutations.yaml` describes domain defects in words; those are documentation for now, not code.
+Each mutation returns a new list and leaves its input untouched.
+
+`sensitivity.measure(harness, questions, concepts, mutations, publish)` runs the self-test. It publishes the original concepts through `publish` and asks every holdout question once of the product arm. Then, for each mutation, it publishes the mutated concepts, asks again the holdout questions that touch a changed concept (one the gold names, or one the original answer consulted), and publishes the original again, even when asking fails. A mutation is caught when the product gets at least one fewer of those questions right, or when an access case that passed now fails. A mutation that cannot apply to the bundle is described but not counted. The result is `Sensitivity(caught, total, detail)` with its `ratio`; evidence that carries one blocks the gate when the ratio is below `Policy.sensitivity` (0.8). `evaluate` does not call it yet.
+
+A pack's `evaluation/mutations.yaml` describes domain defects in words. An entry whose `by` key names a mutation above is run by it; one without `by` is documentation. `suites.select(pack, available)` picks a pack's judges, adversaries and mutations this way, and raises `Invalid` for any judge name, or `by` name, the code does not provide.
 
 ## Adversaries
 
@@ -146,11 +150,17 @@ Questions come from pools, scored and reported separately. Accuracy, lift and th
 
 | Pool | Keys in the plan | Source |
 |---|---|---|
-| `gold` | `path` | A question file with known gold. The gate reads this pool. `evaluate` has no reader for it yet and leaves it out with a note. |
+| `gold` | `path` | A question file people verified, such as `questions/real.yaml`, read by `questions.load`. Its questions carry authority gold and default to holdout. `evaluate` does not call the reader yet and leaves the pool out with a note. |
 | `adversarial` | `adversaries`, `count`, `target` | Questions the adversaries write against a target deployment. |
 | `synthetic` | `families`, `audit` | Questions generated from families, with the share people audit. |
 
 Questions marked `gates: false` are shown in every table but left out of every gate number.
+
+### How a question counts
+
+A question counts toward the gate by its oracle, not by its pool. Construction and authority gold count; dual gold counts only when its family's metamorphic relations hold and its audit passed. When counting questions come from more than one pool, the headline adds an `all` section of every pool together, which is what the gate weighs.
+
+A gold-pool file holds one key, `questions`, listing entries with the keys `name`, `text`, `family`, `judge`, `gold` (`kind`, `value`, `tolerance`), and optionally `expect` (default `answered`), `identity`, `tags` and `split` (default `holdout`). Unknown keys, unknown kinds, expectations or splits, and repeated names raise `Invalid`.
 
 ## The plan file
 
@@ -192,9 +202,10 @@ Today `evaluate` acts on `arms`, `runs`, `pools` (synthetic and adversarial), `r
 | First deploy | The low bound of the full arm's holdout lift over the stripped arm is not above zero. |
 | Later deploy | The high bound of the lift over the deployed release's report is below zero: a credible regression. |
 | Critical questions | A question tagged `critical` flips from right to wrong against the deployed release. |
-| Abstention | On gating holdout questions of the gold pool, the product declines less than `deploy.gate.refusal.accuracy` (90%) of those that expect refusal, or more than `deploy.gate.refusal.wrong` (5%) of answerable ones. |
-| Authorization | Any run of any gating access case fails, in any arm. Zero tolerance. A report with no access case also blocks. |
+| Abstention | On holdout questions that count, from every pool, the product declines less than `deploy.gate.refusal.accuracy` (90%) of those that expect refusal, or more than `deploy.gate.refusal.wrong` (5%) of answerable ones. |
+| Authorization | Any run of any counting access case of the product arm (`Policy.product`) fails. Zero tolerance. A report with no access case for the product also blocks. Other arms' failed access runs are listed as reported, not gated. |
+| Sensitivity | The evidence carries a mutation self-test and the harness caught less than `Policy.sensitivity` (80%) of the mutations that applied. Evidence without one skips this rule. |
 
-The lift and abstention rules read the `gold` pool only. Because `evaluate` cannot fill that pool yet, a report it writes has no gold holdout questions: the first-deploy and later-deploy rules then block with "share no holdout question", and no release can be admitted with `deploy.gate.holdout: true` until the gold pool has a reader.
+The lift and abstention rules read every question that counts, whatever its pool, so the synthetic pool's construction questions are enough for a report `evaluate` writes to pass them.
 
 `deploy.gate.holdout: false` skips the first-deploy, later-deploy and abstention rules. `deploy.gate.access: false` skips authorization. The deployer then refuses any release whose commit or configuration hash differs from what the gate judged.

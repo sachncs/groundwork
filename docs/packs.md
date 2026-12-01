@@ -115,7 +115,7 @@ identities:
 
 ### Evaluation and sensitivity
 
-`evaluation/judges.yaml` maps question tags to judges, `adversaries.yaml` describes domain probes (a fifth quarter, a look-alike entity, a missing basis), and `mutations.yaml` describes domain defects (lakhs for crores, swapped bases). The loader validates them. The harness's judges, adversaries and mutations are code; these files describe the domain's intent and are not yet read by the harness. Note that the judge names in the files do not all match the code's: the finance pack says `numeric` where the judge is `number`.
+`evaluation/judges.yaml` maps question tags to judges, `adversaries.yaml` describes domain probes (a fifth quarter, a look-alike entity, a missing basis), and `mutations.yaml` describes domain defects (lakhs for crores, swapped bases). The loader validates them. The harness's judges, adversaries and mutations are code. Every judge name in `judges.yaml` is a judge the code provides. An adversary or mutation entry with a `by` key is run by the code adversary or mutation it names; one without `by` describes the domain's intent for people. `suites.select` checks these names and raises `Invalid` for unknown ones; `evaluate` does not call it yet.
 
 `sensitivity.yaml` lists columns such as `pan`, `account` and `aadhaar`, and regular expressions for identifiers that must never be sent anywhere. The loader validates the file; column sensitivity in the code today comes from BigQuery policy tags.
 
@@ -130,7 +130,7 @@ packs/retail/
   metrics/revenue.md      parameters: stores, start, end, currency
   metrics/revenue.sql     SUM(completed) − SUM(refunded) in one currency
   metrics/revenue.attest.sql  every order has a known status and the currency
-  evaluation/…            numeric judge on [revenue]; a "gross" mutation; a refunds probe
+  evaluation/…            number judge on [revenue]; a "gross" mutation; a refunds probe
   sensitivity.yaml        email, phone, card, address; a card-number pattern
 ```
 
