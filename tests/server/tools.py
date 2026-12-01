@@ -103,7 +103,7 @@ def test_metric() -> None:
         assert set(bound) == {"basis", "entities"}
         assert bound["basis"].value == "x' OR '1'='1"
         assert bound["entities"] == parameters.Parameter(
-            "entities", "STRING", ("acme", "globex")
+            "entities", "STRING", ("acme", "globex"), True
         )
         assert jobs.calls[2][1] == ()
         assert {call[2] for call in jobs.calls} == {f"credentials:{ADA.name}"}

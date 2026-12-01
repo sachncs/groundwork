@@ -1,24 +1,38 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
-"""Server: the tools over MCP, behind this server's own OAuth.
+"""Server: the tools over MCP, behind whoever names the caller.
 
-build() registers the six tools under one-word names, publishes the
-grounding rule as instructions and as a resource, and mounts the
-OAuth endpoints. Every MCP request must carry a bearer token this
-server issued: the SDK refuses a request without one, pointing the
-client at the protected resource metadata, and each tool reads its
-caller from the token again through the authority's validate.
+build() registers the six tools under one-word names and publishes
+the grounding rule as instructions and as a resource. An
+authenticator from identity names each caller, and each tool reads
+its caller through it again. With the Bearer authenticator, the
+default, build also mounts this server's OAuth endpoints, and the SDK
+refuses a request without a token this server issued, pointing the
+client at the protected resource metadata. With any other, such as
+IAP's or development's, no OAuth is served and web() puts a guard in
+front of the app that refuses any request the authenticator refuses.
 
 web() turns the app into a stateless streamable HTTP application, so
 any number of instances can serve behind a load balancer.
+
+Tool results reach clients as JSON through plain(numbers=True).
+Numbers stay JSON numbers, so an agent and the evaluation's grounding
+read them as numbers; a table with decimal cells also carries their
+exact text in a sibling "exact".
 
 This is the only module that calls the MCP SDK.
 
 Typical use:
 
+    >>> import decimal
     >>> from groundwork.core import values
     >>> from groundwork.server import server
     >>> server.plain({"tier": values.Tier.HUMAN, "rows": ((1,),)})
     {'tier': 'human-reviewed', 'rows': [[1]]}
+    >>> table = {"rows": ((decimal.Decimal("0.10"), "x"),)}
+    >>> server.plain(table, numbers=True)
+    {'rows': [[0.1, 'x']], 'exact': [['0.10', None]]}
+    >>> server.plain(table)
+    {'rows': [['0.10', 'x']]}
 """
 
 import dataclasses
@@ -40,10 +54,12 @@ from mcp.server.mcpserver import exceptions
 from starlette import applications
 from starlette import requests
 from starlette import responses
+from starlette import types as asgi
 
 from groundwork.core import errors
 from groundwork.core import values
 from groundwork.server import grounding
+from groundwork.server import identity
 from groundwork.server import oauth
 from groundwork.server import tools
 
@@ -51,6 +67,8 @@ NAME = "groundwork"
 TRANSPORT = "streamable-http"
 RULE = "groundwork://grounding"
 STORE = {"Cache-Control": "no-store"}
+EXACT = "exact"
+SAFE = 2**53
 NOTE = " Numbers in an answer must come from receipts; see the rule."
 DESCRIPTIONS = (
     (
@@ -87,74 +105,144 @@ DESCRIPTIONS = (
 )
 
 
-def plain(value: object) -> Any:
+def numeric(value: decimal.Decimal) -> int | float | str:
+    """Turns a decimal into a JSON number.
+
+    Args:
+        value: The decimal, such as a BigQuery NUMERIC.
+
+    Returns:
+        An int when the value is whole and within 2**53, so it is
+        exact in any JSON reader; else the nearest float. A NaN or
+        infinity, which JSON cannot write, gives its text.
+    """
+    if not value.is_finite():
+        return str(value)
+    if value == value.to_integral_value() and abs(value) <= SAFE:
+        return int(value)
+    return float(value)
+
+
+def exact(rows: object) -> list[list[str | None]] | None:
+    """Writes the exact text of a table's decimal cells.
+
+    Args:
+        rows: A table's rows, each a sequence of cells.
+
+    Returns:
+        A table of the same shape holding each decimal cell's text and
+        None elsewhere, or None when no cell is a decimal.
+    """
+    if not isinstance(rows, (list, tuple)) or not all(
+        isinstance(row, (list, tuple)) for row in rows
+    ):
+        return None
+    found = [
+        [
+            str(cell) if isinstance(cell, decimal.Decimal) else None
+            for cell in row
+        ]
+        for row in rows
+    ]
+    return found if any(any(row) for row in found) else None
+
+
+def shape(fields: Mapping[str, object], numbers: bool) -> dict[str, Any]:
+    """Turns named fields into a JSON object.
+
+    Args:
+        fields: The fields, by name.
+        numbers: True to write decimals as numbers; see plain.
+
+    Returns:
+        The fields made plain. With numbers, when the rows field holds
+        decimals and no field is named "exact", their exact text is
+        added under it.
+    """
+    shaped = {name: plain(entry, numbers) for name, entry in fields.items()}
+    precise = exact(fields.get("rows")) if numbers else None
+    if precise is not None and EXACT not in shaped:
+        shaped[EXACT] = precise
+    return shaped
+
+
+def plain(value: object, numbers: bool = False) -> Any:
     """Turns a result into JSON-ready values.
 
     Args:
         value: A dataclass, enum, mapping, sequence, moment, decimal or
             scalar, nested in any way.
+        numbers: True for MCP replies, where a decimal is a JSON
+            number (see numeric) and an object whose rows hold
+            decimals also carries their exact text (see shape). False
+            keeps each decimal as its exact text, as evidence files
+            do.
 
     Returns:
         Dictionaries, lists, text, numbers, booleans and None. Enums
-        give their value, moments their ISO text, and decimals their
-        exact text.
+        give their value and moments their ISO text.
     """
     if isinstance(value, enum.Enum):
         return value.value
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return {
-            field.name: plain(getattr(value, field.name))
-            for field in dataclasses.fields(value)
-        }
+        return shape(
+            {
+                field.name: getattr(value, field.name)
+                for field in dataclasses.fields(value)
+            },
+            numbers,
+        )
     if isinstance(value, Mapping):
-        return {str(key): plain(entry) for key, entry in value.items()}
+        return shape(
+            {str(key): entry for key, entry in value.items()}, numbers
+        )
     if isinstance(value, (list, tuple)):
-        return [plain(entry) for entry in value]
+        return [plain(entry, numbers) for entry in value]
     if isinstance(value, (datetime.date, datetime.time)):
         return value.isoformat()
     if isinstance(value, decimal.Decimal):
-        return str(value)
+        return numeric(value) if numbers else str(value)
     if value is None or isinstance(value, (str, int, float)):
         return value
     return str(value)
 
 
 def caller(
-    context: mcpserver.Context, authority: oauth.Authority
+    context: mcpserver.Context, gate: identity.Authenticator
 ) -> values.Principal:
-    """Names the caller of a tool from the request's bearer token.
+    """Names the caller of a tool from the request's headers.
 
     Args:
         context: The SDK's request context.
-        authority: Validates the token.
+        gate: Names the caller from the headers.
 
     Returns:
-        The principal the token speaks for.
+        The principal the request speaks for.
 
     Raises:
-        groundwork.core.errors.Denial: The request carries no valid
-            token, or did not come over HTTP.
+        groundwork.core.errors.Denial: The authenticator refuses the
+            request; a request that did not come over HTTP has no
+            headers.
     """
     request = context.request_context.request
-    header = ""
+    headers: dict[str, str] = {}
     if isinstance(request, requests.Request):
-        header = request.headers.get("authorization", "")
-    scheme, _, token = header.partition(" ")
-    if scheme.lower() != "bearer" or not token.strip():
-        raise errors.Denial("a bearer token is required")
-    return authority.validate(token.strip())
+        headers = {
+            name.lower(): value for name, value in request.headers.items()
+        }
+    return gate.authenticate(headers)
 
 
 def answer(
     context: mcpserver.Context,
-    authority: oauth.Authority,
+    gate: identity.Authenticator,
     work: Callable[[values.Principal], object],
 ) -> dict[str, Any]:
     """Runs one tool as its caller and shapes the result.
 
     Args:
         context: The SDK's request context.
-        authority: Validates the caller's token.
+        gate: Names the caller.
         work: The tool's logic, given the caller.
 
     Returns:
@@ -166,7 +254,7 @@ def answer(
             reason, and hidden concepts read as not found.
     """
     try:
-        found = plain(work(caller(context, authority)))
+        found = plain(work(caller(context, gate)), numbers=True)
     except errors.Error as error:
         raise exceptions.ToolError(str(error)) from error
     return found if isinstance(found, dict) else {"result": found}
@@ -208,14 +296,16 @@ def verifier(authority: oauth.Authority) -> Any:
 
 
 def register(
-    app: mcpserver.MCPServer, toolbox: tools.Tools, authority: oauth.Authority
+    app: mcpserver.MCPServer,
+    toolbox: tools.Tools,
+    gate: identity.Authenticator,
 ) -> None:
     """Registers the six tools under one-word names.
 
     Args:
         app: The MCP app.
         toolbox: The tool logic.
-        authority: Validates each caller's token.
+        gate: Names each tool's caller.
     """
 
     def search(
@@ -239,7 +329,7 @@ def register(
         """
         return answer(
             context,
-            authority,
+            gate,
             lambda principal: {
                 "hits": toolbox.search(principal, query, kinds, source, limit)
             },
@@ -257,7 +347,7 @@ def register(
         """
         return answer(
             context,
-            authority,
+            gate,
             lambda principal: toolbox.concept(principal, path),
         )
 
@@ -276,7 +366,7 @@ def register(
         """
         return answer(
             context,
-            authority,
+            gate,
             lambda principal: {
                 "related": toolbox.related(principal, path, depth)
             },
@@ -299,7 +389,7 @@ def register(
         """
         return answer(
             context,
-            authority,
+            gate,
             lambda principal: toolbox.metric(
                 principal, path, parameters or {}
             ),
@@ -320,7 +410,7 @@ def register(
         """
         return answer(
             context,
-            authority,
+            gate,
             lambda principal: toolbox.query(principal, source, statement),
         )
 
@@ -333,7 +423,7 @@ def register(
         Returns:
             The summary.
         """
-        return answer(context, authority, toolbox.about)
+        return answer(context, gate, toolbox.about)
 
     functions: dict[str, Callable[..., dict[str, Any]]] = {
         "search": search,
@@ -447,10 +537,63 @@ def document(
     return handle
 
 
+class Guard:
+    """Refuses HTTP requests whose caller cannot be named.
+
+    Without this server's OAuth the SDK checks no token, so the guard
+    asks the authenticator about every HTTP request before the MCP
+    app sees it. Each tool still names its caller again.
+
+    Attributes:
+        app: The ASGI application behind the guard.
+        gate: Names each request's caller.
+    """
+
+    def __init__(
+        self, app: asgi.ASGIApp, gate: identity.Authenticator
+    ) -> None:
+        """Wraps an application.
+
+        Args:
+            app: The ASGI application to guard.
+            gate: Names each request's caller.
+        """
+        self.app = app
+        self.gate = gate
+
+    async def __call__(
+        self, scope: asgi.Scope, receive: asgi.Receive, send: asgi.Send
+    ) -> None:
+        """Serves a request only when its caller can be named.
+
+        Args:
+            scope: The ASGI connection scope.
+            receive: Reads the request's messages.
+            send: Writes the response's messages.
+        """
+        if scope["type"] == "http":
+            headers = {
+                name.decode("latin-1").lower(): value.decode("latin-1")
+                for name, value in scope.get("headers", ())
+            }
+            try:
+                await anyio.to_thread.run_sync(self.gate.authenticate, headers)
+            except errors.Denial as error:
+                refused = responses.JSONResponse(
+                    {"error": "unauthorized", "error_description": str(error)},
+                    status_code=401,
+                    headers=STORE,
+                )
+                await refused(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
 def build(
     toolbox: tools.Tools,
     authority: oauth.Authority,
     transport: str = TRANSPORT,
+    authenticator: identity.Authenticator | None = None,
 ) -> mcpserver.MCPServer:
     """Builds the MCP app.
 
@@ -458,11 +601,14 @@ def build(
         toolbox: The tool logic.
         authority: Issues and validates this server's tokens.
         transport: Must be "streamable-http": only HTTP carries the
-            bearer token every call is authorized by.
+            headers every call is authorized by.
+        authenticator: Names each caller; by default a Bearer over
+            the authority. Only a Bearer authenticator gets the OAuth
+            routes and the SDK's bearer check, from its authority.
 
     Returns:
-        The app, with the six tools, the grounding resource and the
-        OAuth routes.
+        The app, with the six tools, the grounding resource and, for
+        a Bearer authenticator, the OAuth routes.
 
     Raises:
         groundwork.core.errors.Invalid: The transport is not
@@ -470,19 +616,23 @@ def build(
     """
     if transport != TRANSPORT:
         raise errors.Invalid(f"transport must be {TRANSPORT}")
+    gate = authenticator or identity.Bearer(authority)
+    options: dict[str, Any] = {}
+    if isinstance(gate, identity.Bearer):
+        options = {
+            "token_verifier": verifier(gate.authority),
+            "auth": settings.AuthSettings.model_validate(
+                {
+                    "issuer_url": gate.authority.config.url,
+                    "resource_server_url": gate.authority.audience,
+                    "validate_token_resource": False,
+                }
+            ),
+        }
     app: mcpserver.MCPServer = mcpserver.MCPServer(
-        NAME,
-        instructions=grounding.RULE,
-        token_verifier=verifier(authority),
-        auth=settings.AuthSettings.model_validate(
-            {
-                "issuer_url": authority.config.url,
-                "resource_server_url": authority.audience,
-                "validate_token_resource": False,
-            }
-        ),
+        NAME, instructions=grounding.RULE, **options
     )
-    register(app, toolbox, authority)
+    register(app, toolbox, gate)
 
     def rule() -> str:
         """Reads the grounding rule.
@@ -493,6 +643,18 @@ def build(
         return grounding.RULE
 
     app.resource(RULE, name="grounding", mime_type="text/markdown")(rule)
+    if isinstance(gate, identity.Bearer):
+        mount(app, gate.authority)
+    return app
+
+
+def mount(app: mcpserver.MCPServer, authority: oauth.Authority) -> None:
+    """Mounts the OAuth endpoints.
+
+    Args:
+        app: The MCP app.
+        authority: Serves the endpoints.
+    """
     routes = (
         (oauth.RESOURCE, ["GET"], document(authority.resource)),
         (oauth.METADATA, ["GET"], document(authority.metadata)),
@@ -503,11 +665,12 @@ def build(
     )
     for path, methods, handle in routes:
         app.custom_route(path, methods=methods)(handle)
-    return app
 
 
 def web(
-    app: mcpserver.MCPServer, authority: oauth.Authority
+    app: mcpserver.MCPServer,
+    authority: oauth.Authority,
+    authenticator: identity.Authenticator | None = None,
 ) -> applications.Starlette:
     """Serves the app as stateless streamable HTTP.
 
@@ -517,6 +680,9 @@ def web(
     Args:
         app: The app from build.
         authority: Names the server's public URL.
+        authenticator: The one given to build. Any but a Bearer puts
+            a guard in front that refuses, with 401, every request it
+            cannot name a caller for.
 
     Returns:
         The ASGI application, with the MCP endpoint at /mcp.
@@ -526,9 +692,14 @@ def web(
         allowed_hosts=[parts.netloc],
         allowed_origins=[f"{parts.scheme}://{parts.netloc}"],
     )
-    return app.streamable_http_app(
+    served = app.streamable_http_app(
         streamable_http_path=oauth.ENDPOINT,
         stateless_http=True,
         json_response=True,
         transport_security=security,
     )
+    if authenticator is not None and not isinstance(
+        authenticator, identity.Bearer
+    ):
+        served.add_middleware(Guard, gate=authenticator)
+    return served

@@ -17,7 +17,9 @@ Typical use:
 import datetime
 import decimal
 import pathlib
-from collections.abc import Sequence
+import types
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from groundwork.bundle import bundle
 from groundwork.core import errors
@@ -26,6 +28,7 @@ from groundwork.core import values
 from groundwork.credentials import vault as vaults
 from groundwork.retrieval import search
 from groundwork.server import access
+from groundwork.server import directory as directories
 from groundwork.server import parameters
 from groundwork.server import tools
 from groundwork.sources import bigquery
@@ -484,7 +487,11 @@ def concepts() -> list[values.Concept]:
             extensions={
                 "runtime": "bigquery",
                 "parameters": [
-                    {"name": "entities", "type": "string", "required": True},
+                    {
+                        "name": "entities",
+                        "type": "array<string>",
+                        "required": True,
+                    },
                     {"name": "basis", "type": "string", "required": True},
                     {"name": "scale", "type": "int64", "default": 1},
                 ],
@@ -578,3 +585,57 @@ class Ledger:
             return False
         self.claims[key] = expiry
         return True
+
+
+class Identity:
+    """A Cloud Identity that answers transitive group searches.
+
+    Attributes:
+        members: Each member's group emails.
+        asked: The query and headers of each search.
+    """
+
+    def __init__(self, members: Mapping[str, Sequence[str]]) -> None:
+        """Creates the service.
+
+        Args:
+            members: Each member's group emails.
+        """
+        self.members = dict(members)
+        self.asked: list[tuple[str, Mapping[str, str]]] = []
+
+    def get(self, url: str, **options: Any) -> Any:
+        """Answers one search, as httpx.get would.
+
+        Args:
+            url: The searchTransitiveGroups URL.
+            **options: The query parameters, headers and timeout.
+
+        Returns:
+            A response listing the member's groups.
+        """
+        assert url == directories.SEARCH
+        query = options["params"]["query"]
+        self.asked.append((query, options["headers"]))
+        found = [
+            {"groupKey": {"id": group}}
+            for member, groups in self.members.items()
+            if f"'{member}'" in query
+            for group in groups
+        ]
+        return types.SimpleNamespace(
+            status_code=200, json=lambda: {"memberships": found}
+        )
+
+
+def directory(members: Mapping[str, Sequence[str]]) -> directories.Directory:
+    """Builds a directory over a fake Cloud Identity.
+
+    Args:
+        members: Each member's group emails.
+
+    Returns:
+        The directory, with credentials that are always valid.
+    """
+    badge = types.SimpleNamespace(valid=True, token="server")
+    return directories.Directory(Identity(members).get, badge)
