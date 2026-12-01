@@ -174,8 +174,7 @@ class Release:
         groups: The group emails granted access in group mode.
         worker: The service account the job runs as, distinct from
             account; the data roles the job needs are granted to it.
-            Empty only while the configuration names none, and then
-            the job runs as account.
+            Required: a release without one is refused.
     """
 
     project: str
@@ -207,7 +206,7 @@ class Release:
                 unknown, the auth, groups or number do not fit the
                 mode, or a name, the commit, the hash, the image, an
                 account, the instances or a schedule is malformed, or
-                the worker is the server's account.
+                the worker is missing or is the server's account.
         """
         require(self.mode, self.auth, self.groups, self.number)
         for name in (self.service, self.job):
@@ -221,8 +220,7 @@ class Release:
             raise errors.Invalid("a release needs a project, region, bundle")
         if not self.image or ":" in self.image.rsplit("/", 1)[-1]:
             raise errors.Invalid(f"{self.image!r} must be an untagged image")
-        named = (self.account, self.scheduler)
-        for account in named + ((self.worker,) if self.worker else ()):
+        for account in (self.account, self.scheduler, self.worker):
             if "@" not in account:
                 raise errors.Invalid(f"{account!r} is not an account")
         if self.worker == self.account:
@@ -337,7 +335,7 @@ class Release:
                 self.job,
                 *self.place(),
                 f"--image={self.tag}",
-                f"--service-account={self.worker or self.account}",
+                f"--service-account={self.worker}",
                 f"--labels={self.labels}",
                 "--args=watch",
                 "--quiet",

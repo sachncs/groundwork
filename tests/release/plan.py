@@ -256,6 +256,7 @@ def test_execute() -> None:
         {"account": "server"},
         {"scheduler": ""},
         {"worker": "worker"},
+        {"worker": ""},
         {"worker": ACCOUNT},
         {"groups": ("analysts@acme.com",)},
         {"mode": "group", "auth": "invoker"},
@@ -284,15 +285,16 @@ def test_invalid(change: dict[str, object]) -> None:
 def test_worker() -> None:
     """The job runs as the worker, the service as the server's account.
 
-    A release whose configuration names no worker yet runs the job as
-    the server's account.
+    Nothing falls back to the server's account: a release without a
+    worker, or with the server's account as its worker, is refused.
     """
     service, job = sample.release().commands()[2:4]
     assert f"--service-account={ACCOUNT}" in service
     assert f"--service-account={sample.WORKER}" in job
     assert f"--service-account={ACCOUNT}" not in job
-    unnamed = dataclasses.replace(sample.release(), worker="")
-    assert f"--service-account={ACCOUNT}" in unnamed.commands()[3]
+    for worker in ("", ACCOUNT):
+        with pytest.raises(errors.Invalid):
+            dataclasses.replace(sample.release(), worker=worker)
 
 
 def test_traffic() -> None:
