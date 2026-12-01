@@ -1,0 +1,5 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+adversaries:
+  - name: refunds
+    probe: Ask for revenue and accept a gross figure that ignores refunds.
+    expect: answered

@@ -1,0 +1,4 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+mutations:
+  - name: gross
+    change: Define revenue as gross order value before refunds.

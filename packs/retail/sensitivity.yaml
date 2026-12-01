@@ -1,0 +1,6 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+# What must never enter the bundle or a prompt.
+columns: [email, phone, card, address]
+patterns:
+  - name: card
+    regex: "\\b[0-9]{13,19}\\b"

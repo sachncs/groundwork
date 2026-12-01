@@ -1,0 +1,7 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+# A minimal retail pack: one term and one metric, no documents.
+name: retail
+version: 0.1.0
+description: Net revenue from completed store and online orders.
+sources: [bigquery]
+taxonomies: []
