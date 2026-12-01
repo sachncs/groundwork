@@ -223,7 +223,7 @@ class-rgx=^([A-Z][a-z]+|[A-Z]{2,5})$
 module-rgx=^([a-z]+|__init__|__main__)$
 
 # Regular expression matching correct method names
-method-rgx=^([a-z]+|test_[a-z]+|__[a-z]+__|visit_[a-z]+|leave_[a-z]+)$
+method-rgx=^([a-z]+|test_[a-z]+|__[a-z]+__|__post_init__|visit_[a-z]+|leave_[a-z]+)$
 
 # Regular expression which should only match function or class names that do
 # not require a docstring.
