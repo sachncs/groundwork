@@ -1,0 +1,54 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Synthetic financial universe: ground truth by construction.
+#
+# A deterministic generator expands this specification into:
+#   1. Ledger tables: entities, documents and facts
+#   2. Rendered statements in several layouts, for extraction tests
+#   3. Gold answers for every family in questions/families.yaml
+# The same seed always gives the same universe. Every key is one word.
+
+version: 1
+seed: 7
+fiscal: {start: 4}                     # April to March
+years: [FY2023, FY2024, FY2025]
+periods: [Q1, Q2, Q3, Q4, FY]          # Q4 published as a balancing figure (FY less 9M) by listed filers
+
+groups:
+  count: 6
+  size: {min: 3, max: 9}               # parent + subsidiaries; some associates
+decoys: 100000                         # look-alike names for the needle families
+
+lines:                                 # canonical line items, mapped to Ind AS elements
+  - revenue
+  - exceptional
+  - associates                         # share of profit of associates and joint ventures
+  - pbt                                # ind-as:ProfitBeforeTax
+  - tax                                # current + deferred
+  - pat                                # ind-as:ProfitLossForPeriod
+  - owners
+  - minority                           # non-controlling interests
+
+identities:                            # enforced by the generator and checked again on load
+  - "pbt - tax == pat"                 # discontinued operations, when present, are added after tax
+  - "owners + minority == pat"         # consolidated only
+  - "Q1 + Q2 + Q3 + Q4 == FY"
+  - "consolidated parent pat includes subsidiaries; never add standalone subsidiaries to it"
+
+bases: [standalone, consolidated]      # parents file both
+units:                                 # per filer, varied on purpose (scale family); keys are currency codes
+  inr: [lakhs, crores]
+  usd: [millions, thousands]
+
+traps:                                 # planted on purpose, each feeding a family
+  restatements: 2                      # prior period changed in a later filing
+  discontinued: 1
+  losses: 8
+  missing: 5                           # absence family
+  restricted: 3                        # access families (row-level security)
+  lookalikes: 20                       # lookalike family
+
+rendering:                             # extraction gold by construction
+  layouts: [results, statement, comparative]
+  scanned: 0.2                         # share rendered as images, needing OCR
+  header: "(₹ in {unit})"
+  negatives: parentheses
