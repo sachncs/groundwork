@@ -1,0 +1,328 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+"""Tests: the MCP app over streamable HTTP, behind its own OAuth."""
+
+import datetime
+import decimal
+import json
+import pathlib
+import tempfile
+import types
+import urllib.parse
+from collections.abc import Iterator
+from typing import Any
+
+import anyio
+import pytest
+from mcp.server.mcpserver import exceptions
+from starlette import testclient
+
+from groundwork.core import errors
+from groundwork.core import values
+from groundwork.server import grounding
+from groundwork.server import oauth
+from groundwork.server import server
+from groundwork.server import tokens
+from tests.server import fakes
+
+URL = "https://mcp.example.com"
+ADA = fakes.ADA
+VERSION = "2025-06-18"
+TOOLS = ["search", "concept", "related", "metric", "query", "about"]
+
+
+def authority(vault: Any = None) -> oauth.Authority:
+    """Builds the authority the app trusts.
+
+    Args:
+        vault: Where refresh tokens are kept, if anywhere.
+
+    Returns:
+        The authority, whose Google exchange always grants ada.
+    """
+    return oauth.Authority(
+        oauth.Config(url=URL, secret="s" * 32, client="google-client"),
+        vault,
+        lambda code, redirect: oauth.Grant(ADA.name, "refresh-9"),
+        directory=lambda email: ADA.groups,
+    )
+
+
+class Session:
+    """An MCP client speaking JSON-RPC over the test transport.
+
+    Attributes:
+        client: The HTTP test client.
+        token: The bearer token sent, if any.
+        count: The last request id.
+    """
+
+    def __init__(self, client: testclient.TestClient, token: str) -> None:
+        """Creates the session.
+
+        Args:
+            client: The HTTP test client.
+            token: The bearer token to send.
+        """
+        self.client = client
+        self.token = token
+        self.count = 0
+
+    def send(self, method: str, params: dict[str, Any]) -> Any:
+        """Sends one request.
+
+        Args:
+            method: The JSON-RPC method.
+            params: Its parameters.
+
+        Returns:
+            The HTTP response.
+        """
+        self.count += 1
+        return self.client.post(
+            "/mcp",
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+                "MCP-Protocol-Version": VERSION,
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": self.count,
+                "method": method,
+                "params": params,
+            },
+        )
+
+    def call(self, name: str, **arguments: Any) -> dict[str, Any]:
+        """Calls one tool.
+
+        Args:
+            name: The tool's name.
+            **arguments: Its arguments.
+
+        Returns:
+            The tool result.
+        """
+        response = self.send(
+            "tools/call", {"name": name, "arguments": arguments}
+        )
+        assert response.status_code == 200, response.text
+        result: dict[str, Any] = response.json()["result"]
+        return result
+
+
+def body(result: dict[str, Any]) -> Any:
+    """Reads a tool result's JSON text.
+
+    Args:
+        result: The tool result.
+
+    Returns:
+        The parsed JSON of its first text content.
+    """
+    return json.loads(result["content"][0]["text"])
+
+
+@pytest.fixture(name="app")
+def fixture() -> Iterator[tuple[testclient.TestClient, oauth.Authority, Any]]:
+    """Serves the app over the test bundle and fakes.
+
+    Yields:
+        The HTTP client, the authority and the vault.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        kit, _, _ = fakes.toolbox(pathlib.Path(folder))
+        vault = fakes.vault()
+        trusted = authority(vault)
+        mcp = server.build(kit, trusted)
+        with testclient.TestClient(
+            server.web(mcp, trusted), base_url=URL
+        ) as client:
+            yield client, trusted, vault
+
+
+def test_tools() -> None:
+    """The app lists exactly the six one-word tools."""
+    with tempfile.TemporaryDirectory() as folder:
+        kit, _, _ = fakes.toolbox(pathlib.Path(folder))
+        mcp = server.build(kit, authority())
+        listed = anyio.run(mcp.list_tools)
+        assert [tool.name for tool in listed] == TOOLS
+        assert all(tool.description for tool in listed)
+        resources = anyio.run(mcp.list_resources)
+        assert [str(resource.uri) for resource in resources] == [server.RULE]
+        with pytest.raises(errors.Invalid, match="streamable-http"):
+            server.build(kit, authority(), "stdio")
+
+
+def test_unauthenticated(app: Any) -> None:
+    """Requests without this server's token are refused before work.
+
+    Args:
+        app: The served app, its authority and vault.
+    """
+    client, trusted, _ = app
+    response = client.post("/mcp", json={})
+    assert response.status_code == 401
+    challenge = response.headers["www-authenticate"]
+    assert "resource_metadata=" in challenge
+    google = ".".join(
+        (
+            tokens.serialize({"alg": "RS256", "typ": "JWT"}),
+            tokens.serialize({"iss": "https://accounts.google.com"}),
+            tokens.encode(b"signature"),
+        )
+    )
+    for token in (google, "ya29.opaque", "x"):
+        session = Session(client, token)
+        assert session.send("tools/list", {}).status_code == 401
+    expired = oauth.Authority(trusted.config, None, None, lambda: 0.0).issue(
+        ADA
+    )
+    assert Session(client, expired).send("tools/list", {}).status_code == 401
+
+
+def test_session(app: Any) -> None:
+    """An authenticated caller calls the tools as themselves.
+
+    Args:
+        app: The served app, its authority and vault.
+    """
+    client, trusted, _ = app
+    session = Session(client, trusted.issue(ADA))
+    listed = session.send("tools/list", {}).json()["result"]["tools"]
+    assert [tool["name"] for tool in listed] == TOOLS
+    hits = body(session.call("search", query="profit", limit=20))["hits"]
+    paths = [hit["path"] for hit in hits]
+    assert "glossary/pat" in paths
+    assert "bigquery/acme/hr/salaries" not in paths
+    assert {hit["tier"] for hit in hits} <= {
+        tier.value for tier in values.Tier
+    }
+    hidden = session.call("concept", path="bigquery/acme/hr/salaries")
+    assert hidden["isError"]
+    assert "not found" in hidden["content"][0]["text"]
+    page = body(session.call("concept", path="bigquery/acme/sales/orders"))
+    assert page["tier"] == "human-reviewed"
+    assert page["binding"]["name"] == fakes.ORDERS
+    related = body(session.call("related", path="glossary/pat", depth=1))
+    assert [link["path"] for link in related["related"]] == [
+        "metrics/pat",
+        "bigquery/acme/sales/orders",
+    ]
+    outcome = body(
+        session.call(
+            "metric",
+            path="metrics/pat",
+            parameters={"entities": ["acme"], "basis": "standalone"},
+        )
+    )
+    assert outcome["attested"] is True
+    assert outcome["rows"] == [["1234.50"]]
+    missing = session.call("metric", path="metrics/pat")
+    assert missing["isError"]
+    assert "missing parameters" in missing["content"][0]["text"]
+    receipt = body(session.call("query", source="logs", statement="x"))
+    assert receipt["rows"] == [["entry"]]
+    summary = body(session.call("about"))
+    assert summary["okf"] == "0.3" and summary["counts"]["concepts"] == 4
+    rule = session.send("resources/read", {"uri": server.RULE}).json()
+    assert rule["result"]["contents"][0]["text"] == grounding.RULE
+
+
+def test_routes(app: Any) -> None:
+    """The OAuth endpoints are served over HTTP.
+
+    Args:
+        app: The served app, its authority and vault.
+    """
+    client, trusted, vault = app
+    root = client.get(oauth.RESOURCE).json()
+    assert root == trusted.resource()
+    suffixed = client.get(oauth.RESOURCE + oauth.ENDPOINT).json()
+    assert suffixed["resource"] == root["resource"]
+    assert suffixed["authorization_servers"] == root["authorization_servers"]
+    assert client.get(oauth.METADATA).json() == trusted.metadata()
+    verifier = "v" * 50
+    started = client.get(
+        oauth.AUTHORIZE,
+        params={
+            "response_type": "code",
+            "client_id": "claude",
+            "redirect_uri": "http://127.0.0.1:9/cb",
+            "code_challenge": oauth.challenge(verifier),
+            "code_challenge_method": "S256",
+            "state": "s1",
+        },
+        follow_redirects=False,
+    )
+    assert started.status_code == 302
+    google = urllib.parse.urlsplit(started.headers["location"])
+    state = dict(urllib.parse.parse_qsl(google.query))["state"]
+    back = client.get(
+        oauth.CALLBACK,
+        params={"code": "g", "state": state},
+        follow_redirects=False,
+    )
+    assert back.status_code == 302
+    assert vault.fetch(ADA) == "refresh-9"
+    code = dict(
+        urllib.parse.parse_qsl(
+            urllib.parse.urlsplit(back.headers["location"]).query
+        )
+    )["code"]
+    issued = client.post(
+        oauth.TOKEN,
+        content=urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": "http://127.0.0.1:9/cb",
+                "code_verifier": verifier,
+            }
+        ),
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    assert issued.status_code == 200
+    assert issued.headers["cache-control"] == "no-store"
+    token = issued.json()["access_token"]
+    assert trusted.validate(token) == ADA
+    assert Session(client, token).send("tools/list", {}).status_code == 200
+    refused = client.post(oauth.TOKEN, content="grant_type=password")
+    assert refused.status_code == 400
+
+
+def test_caller() -> None:
+    """A tool refuses a context without an HTTP bearer token."""
+    trusted = authority()
+    request = types.SimpleNamespace(request=None)
+    context: Any = types.SimpleNamespace(request_context=request)
+    with pytest.raises(exceptions.ToolError, match="bearer token"):
+        server.answer(context, trusted, lambda principal: principal)
+
+
+def test_plain() -> None:
+    """Results become JSON-ready values."""
+    moment = datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
+    shaped = server.plain(
+        {
+            "tier": values.Tier.HUMAN,
+            "at": moment,
+            "day": moment.date(),
+            "amount": decimal.Decimal("1.10"),
+            "receipt": values.Receipt(source="w", statement="s"),
+            "rows": ((1, None, True),),
+            "other": b"x",
+            1: frozenset(),
+        }
+    )
+    assert shaped["tier"] == "human-reviewed"
+    assert shaped["at"] == "2026-12-01T00:00:00+00:00"
+    assert shaped["day"] == "2026-12-01"
+    assert shaped["amount"] == "1.10"
+    assert shaped["receipt"]["source"] == "w"
+    assert shaped["rows"] == [[1, None, True]]
+    assert shaped["other"] == "b'x'"
+    assert shaped["1"] == "frozenset()"
+    assert server.plain(values.Receipt) is not None
