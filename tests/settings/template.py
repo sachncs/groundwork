@@ -56,7 +56,11 @@ def test_roundtrip() -> None:
     )
     assert server.vault.key and server.vault.key.startswith("projects/")
     assert server.codes == "codes" and server.redirects == ()
+    assert not server.development.enabled
     assert loaded.evaluation.endpoints == {}
+    assert not loaded.evaluation.mutations
+    assert deploy.worker != deploy.account
+    assert deploy.gate.sensitivity == 0.8
 
 
 def test_keys() -> None:

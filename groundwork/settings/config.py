@@ -8,13 +8,16 @@ being ignored. Durations are written as a count and a unit, such as
 every problem as groundwork.core.errors.Invalid; limits() and
 deployable() hand the parts other chapters need.
 
+Every key is read by some command: tests/cli/keys.py walks this model
+and fails when a field is referenced nowhere in the code.
+
 Typical use:
 
     >>> duration("7d")
     datetime.timedelta(days=7)
     >>> config = Config.model_validate(
     ...     {"version": "0.5", "access": {"mode": "group",
-    ...      "groups": {"analysts": "reader@example.com"}}})
+    ...      "groups": {"analysts@example.com": "reader@example.com"}}})
     >>> limits(config).rows
     100
 """
@@ -35,6 +38,8 @@ from groundwork.core import values
 PATTERN = re.compile(r"^(\d+)([smhdw])$")
 VARIABLE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 SECRET = re.compile(r"^projects/[^/\s]+/secrets/[^/\s]+(/versions/[^/\s]+)?$")
+EMAIL = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+ARCHIVE = re.compile(r"^gs://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9](/.*)?$")
 UNITS = {
     "s": datetime.timedelta(seconds=1),
     "m": datetime.timedelta(minutes=1),
@@ -100,6 +105,8 @@ Digits = Annotated[
     pydantic.StringConstraints(pattern=r"^[0-9]*$"),
 ]
 Word = Annotated[str, pydantic.StringConstraints(pattern=r"^[a-z]+$")]
+Prefix = Annotated[str, pydantic.StringConstraints(pattern=ARCHIVE.pattern)]
+Remote = Annotated[str, pydantic.StringConstraints(pattern=r"^[^-\s]\S*$")]
 
 
 class Bundle(pydantic.BaseModel, extra="forbid", frozen=True):
@@ -107,12 +114,10 @@ class Bundle(pydantic.BaseModel, extra="forbid", frozen=True):
 
     Attributes:
         path: The bundle folder.
-        okf: The OKF version written as okf_version in concepts.
         producer: The producer named in generated events.
     """
 
     path: str = "./bundle"
-    okf: str = "0.3"
     producer: str = "groundwork"
 
 
@@ -183,7 +188,7 @@ class Source(pydantic.BaseModel, extra="forbid", frozen=True):
 
     Attributes:
         name: The source's one-word name.
-        kind: The plugin, such as "bigquery", "logs" or "storage".
+        kind: The plugin: "bigquery", "logs", "storage" or "xbrl".
         projects: BigQuery projects to survey.
         datasets: BigQuery datasets to survey.
         history: Query history settings for BigQuery.
@@ -191,6 +196,14 @@ class Source(pydantic.BaseModel, extra="forbid", frozen=True):
         logs: Log names to survey.
         prefixes: Storage prefixes to survey.
         bucket: The storage bucket.
+        entities: The reporting entities an xbrl source binds, such
+            as ten-digit CIKs.
+        elements: The XBRL element each canonical line maps to, for
+            an xbrl source, such as {"pat": "us-gaap:ProfitLoss"}.
+        url: The companyfacts URL template of an xbrl source, with
+            an "{entity}" placeholder; by default the SEC's.
+        agent: Names where the User-Agent contact of an xbrl source
+            is kept, by reference only.
     """
 
     name: Word
@@ -202,42 +215,48 @@ class Source(pydantic.BaseModel, extra="forbid", frozen=True):
     logs: tuple[str, ...] = ()
     prefixes: tuple[str, ...] = ()
     bucket: str | None = None
+    entities: tuple[str, ...] = ()
+    elements: Mapping[Word, str] = pydantic.Field(default_factory=dict)
+    url: str | None = None
+    agent: Reference | None = None
 
 
 class Document(pydantic.BaseModel, extra="forbid", frozen=True):
     """One collection of source documents, such as statements.
 
+    Each PDF lies in a folder named for its reporting entity, directly
+    under the bucket path: gs://acme/statements/<entity>/<file>.pdf.
+
     Attributes:
         bucket: Where the documents live, such as "gs://acme/".
-        prefer: "xbrl" to prefer filings, "pdf" to read pages.
         extractor: The extractor's name: "gemini", "documentai" or
             "bigquery".
-        dataset: The BigQuery dataset facts are loaded into.
+        project: The project the ledger dataset lives in and its
+            queries bill; by default the client's own.
         processor: The Document AI Form Parser's resource name, for
             the documentai extractor.
         table: The object table over the bucket, for the bigquery
             extractor.
         connection: The BigQuery connection to the model, for the
             bigquery extractor.
+        ocr: The Document AI Enterprise OCR processor's resource
+            name, which reads pages that have no text layer.
+        xbrl: The xbrl source whose filed facts each document's
+            figures are compared with (check V7).
+        basis: The basis the documents report on.
+        currency: The ISO currency code the documents report in.
     """
 
     bucket: str
-    prefer: Literal["xbrl", "pdf"] = "xbrl"
     extractor: str = ""
-    dataset: str = ""
+    project: str | None = None
     processor: str = ""
     table: str = ""
     connection: str = ""
-
-
-class Trust(pydantic.BaseModel, extra="forbid", frozen=True):
-    """How the server treats unverified concepts.
-
-    Attributes:
-        strict: True to serve only human-reviewed concepts.
-    """
-
-    strict: bool = False
+    ocr: str = ""
+    xbrl: Word | None = None
+    basis: Literal["standalone", "consolidated"] = "standalone"
+    currency: str = ""
 
 
 class Limits(pydantic.BaseModel, extra="forbid", frozen=True):
@@ -282,13 +301,26 @@ class Vault(pydantic.BaseModel, extra="forbid", frozen=True):
     key: str | None = None
 
 
+class Development(pydantic.BaseModel, extra="forbid", frozen=True):
+    """The one caller every request speaks for, in service mode.
+
+    Attributes:
+        principal: The account email every request runs as.
+        enabled: True to accept requests at all; off by default, so
+            a development server refuses every caller until asked.
+    """
+
+    principal: str | None = None
+    enabled: bool = False
+
+
 class Server(pydantic.BaseModel, extra="forbid", frozen=True):
     """The MCP server.
 
     Attributes:
-        transport: The MCP transport, "streamable-http" or "stdio".
+        transport: The MCP transport; only "streamable-http" carries
+            the headers every call is authorized by.
         expose: False serves meaning only, with no data tools.
-        trust: How unverified concepts are treated.
         limits: The caps every data call obeys.
         url: The server's public base URL; the OAuth issuer.
         redirects: Client redirect URIs allowed besides loopback.
@@ -297,11 +329,11 @@ class Server(pydantic.BaseModel, extra="forbid", frozen=True):
         vault: Where users' refresh tokens are kept.
         codes: The Firestore collection that spends each
             authorization code once.
+        development: The caller of every request, in service mode.
     """
 
-    transport: Literal["streamable-http", "stdio"] = "streamable-http"
+    transport: Literal["streamable-http"] = "streamable-http"
     expose: bool = True
-    trust: Trust = Trust()
     limits: Limits = Limits()
     url: str | None = None
     redirects: tuple[str, ...] = ()
@@ -309,6 +341,7 @@ class Server(pydantic.BaseModel, extra="forbid", frozen=True):
     google: Google = Google()
     vault: Vault = Vault()
     codes: Word = "codes"
+    development: Development = Development()
 
 
 class Watch(pydantic.BaseModel, extra="forbid", frozen=True):
@@ -317,39 +350,26 @@ class Watch(pydantic.BaseModel, extra="forbid", frozen=True):
     Attributes:
         schedule: How often each source is reconciled, by source
             name, with "default" for the rest.
-        lease: How long a concept stays fresh after reconcile.
-        merge: "none" or "facts": what is merged without review.
-        retention: How long reconcile reports are kept.
+        remote: The Git remote of the bundle's own repository. When
+            set, watch clones it, reconciles the clone and pushes the
+            edits on a dated branch; when not, edits stay local.
     """
 
     schedule: Mapping[str, str] = pydantic.Field(
         default_factory=lambda: {"default": "daily"}
     )
-    lease: Duration = datetime.timedelta(days=7)
-    merge: Literal["none", "facts"] = "none"
-    retention: Duration = datetime.timedelta(days=30)
+    remote: Remote | None = None
 
 
 class Split(pydantic.BaseModel, extra="forbid", frozen=True):
-    """How questions are divided between development and holdout.
+    """How an evaluation's random draws are seeded.
 
     Attributes:
-        holdout: The fraction of questions held out for the gate.
-        seed: The seed of the division.
+        seed: The seed of generated questions, adversaries and the
+            statistics.
     """
 
-    holdout: float = pydantic.Field(default=0.3, ge=0.0, le=1.0)
     seed: int = 7
-
-
-class Budget(pydantic.BaseModel, extra="forbid", frozen=True):
-    """The caps on an evaluation's data calls.
-
-    Attributes:
-        bytes: Maximum bytes one query may bill.
-    """
-
-    bytes: int = pydantic.Field(default=1024**3, gt=0)
 
 
 class Identity(pydantic.BaseModel, extra="forbid", frozen=True):
@@ -370,28 +390,29 @@ class Evaluation(pydantic.BaseModel, extra="forbid", frozen=True):
     Attributes:
         plan: The evaluation plan file.
         questions: The question families file.
-        real: An optional file of real users' questions.
-        split: How questions are divided.
-        runs: Repetitions of each trial.
-        arms: The arms compared.
-        limits: The caps on data calls.
+        real: The file of people's verified questions, read as the
+            gold pool when the plan's gold pool names no path.
+        split: How the evaluation is seeded.
         endpoints: The MCP endpoint each arm's agent calls, by arm;
             the full arm defaults to the server's own.
         managed: The managed arm's data agent resource name.
         identities: The test identities, by the name questions use;
             "default" serves questions that name none.
+        mutations: True to run the mutation self-test after the
+            trials, so the evidence carries the harness's
+            sensitivity.
+        archive: The gs:// prefix each run folder is copied under.
     """
 
     plan: str = "questions/plan.yaml"
     questions: str = "questions/families.yaml"
     real: str | None = None
     split: Split = Split()
-    runs: int = pydantic.Field(default=3, gt=0)
-    arms: tuple[Word, ...] = ("full", "stripped", "managed")
-    limits: Budget = Budget()
     endpoints: Mapping[Word, str] = pydantic.Field(default_factory=dict)
     managed: str | None = None
     identities: Mapping[Word, Identity] = pydantic.Field(default_factory=dict)
+    mutations: bool = False
+    archive: Prefix | None = None
 
 
 class Access(pydantic.BaseModel, extra="forbid", frozen=True):
@@ -399,30 +420,31 @@ class Access(pydantic.BaseModel, extra="forbid", frozen=True):
 
     Attributes:
         mode: "user", "group" or "service" (development only).
-        visibility: How concept visibility is decided, such as "iam".
         cache: How long a visibility decision is reused.
-        sensitive: Columns whose values never enter the bundle.
-        groups: The service account for each group, in group mode.
+        groups: The service account for each group, by the group's
+            email, in group mode.
     """
 
     mode: Literal["user", "group", "service"] = "user"
-    visibility: str = "iam"
     cache: Duration = datetime.timedelta(seconds=300)
-    sensitive: tuple[str, ...] = ()
     groups: Mapping[str, str] = pydantic.Field(default_factory=dict)
 
     @pydantic.model_validator(mode="after")
     def complete(self) -> Self:
-        """Requires at least one group account in group mode.
+        """Requires group accounts in group mode, keyed by email.
 
         Returns:
             The access block, unchanged.
 
         Raises:
-            ValueError: The mode is "group" and no group is mapped.
+            ValueError: The mode is "group" and no group is mapped,
+                or a group is not named by its email.
         """
         if self.mode == "group" and not self.groups:
             raise ValueError("access.mode group needs access.groups")
+        for name in self.groups:
+            if not EMAIL.match(name):
+                raise ValueError(f"access.groups: {name!r} is not an email")
         return self
 
 
@@ -446,21 +468,26 @@ class Gate(pydantic.BaseModel, extra="forbid", frozen=True):
         holdout: True to require the holdout evaluation to pass.
         access: True to require every authorization case to pass.
         refusal: The abstention thresholds on holdout.
+        sensitivity: The least share of mutations the harness must
+            catch, when the evidence measured it.
     """
 
     holdout: bool = True
     access: bool = True
     refusal: Refusal = Refusal()
+    sensitivity: float = pydantic.Field(default=0.8, ge=0.0, le=1.0)
 
 
 class Deploy(pydantic.BaseModel, extra="forbid", frozen=True):
     """Where and as whom the server is deployed.
 
     Attributes:
-        target: The platform, such as "cloudrun".
         project: The Google Cloud project.
         region: The region.
-        account: The server's service account email.
+        account: The server's service account email. It holds no
+            data roles: the server reads data only as each caller.
+        worker: The job's service account email, which must differ
+            from account; the job's data roles are granted to it.
         gate: What must pass before a deploy.
         scheduler: The account Cloud Scheduler runs the job as.
         number: The project number, which IAP's service agent needs.
@@ -475,10 +502,10 @@ class Deploy(pydantic.BaseModel, extra="forbid", frozen=True):
             iap when the project number is given.
     """
 
-    target: Literal["cloudrun"] = "cloudrun"
     project: str
     region: str
     account: str
+    worker: str
     gate: Gate = Gate()
     scheduler: str | None = None
     number: Digits = ""
@@ -507,7 +534,7 @@ class Config(pydantic.BaseModel, extra="forbid", frozen=True):
         deploy: Where the server is deployed, if anywhere.
     """
 
-    version: str
+    version: Literal["0.5"]
     bundle: Bundle = Bundle()
     models: Models = Models()
     sources: tuple[Source, ...] = ()
@@ -533,6 +560,43 @@ class Config(pydantic.BaseModel, extra="forbid", frozen=True):
         for name in names:
             if names.count(name) > 1:
                 raise ValueError(f"source {name} is configured twice")
+        return self
+
+    @pydantic.model_validator(mode="after")
+    def linked(self) -> Self:
+        """Requires each collection's xbrl key to name an xbrl source.
+
+        Returns:
+            The configuration, unchanged.
+
+        Raises:
+            ValueError: A collection names a source that is missing
+                or is not of kind xbrl.
+        """
+        kinds = {source.name: source.kind for source in self.sources}
+        for name, entry in self.documents.items():
+            if entry.xbrl is not None and kinds.get(entry.xbrl) != "xbrl":
+                raise ValueError(
+                    f"documents.{name}.xbrl: {entry.xbrl} is not an"
+                    " xbrl source"
+                )
+        return self
+
+    @pydantic.model_validator(mode="after")
+    def contained(self) -> Self:
+        """Keeps development callers to service mode.
+
+        Returns:
+            The configuration, unchanged.
+
+        Raises:
+            ValueError: server.development is enabled while the
+                access mode is not "service".
+        """
+        if self.server.development.enabled and self.access.mode != "service":
+            raise ValueError(
+                "server.development is for access.mode service only"
+            )
         return self
 
 

@@ -71,8 +71,9 @@ def test_full() -> None:
     """The plan's full configuration block loads."""
     loaded = read(full())
     assert loaded.sources[0].history.days == 90
-    assert loaded.evaluation.split.holdout == 0.3
+    assert loaded.evaluation.split.seed == 7
     assert loaded.deploy is not None and loaded.deploy.gate.access
+    assert loaded.deploy.gate.sensitivity == 0.8
 
 
 # Each trail names a mapping inside the full configuration; an unknown
@@ -86,14 +87,13 @@ TRAILS = (
     ("sources", 0),
     ("sources", 0, "history"),
     ("server",),
-    ("server", "trust"),
     ("server", "limits"),
     ("server", "google"),
     ("server", "vault"),
+    ("server", "development"),
     ("watch",),
     ("evaluation",),
     ("evaluation", "split"),
-    ("evaluation", "limits"),
     ("access",),
     ("deploy",),
     ("deploy", "gate"),
@@ -119,10 +119,42 @@ def test_unknown(trail: tuple[str | int, ...]) -> None:
 def test_documents() -> None:
     """Document collections reject unknown keys and two-word names."""
     document = dict(MINIMAL, documents={"statements": {"bucket": "gs://x/"}})
-    assert read(document).documents["statements"].prefer == "xbrl"
+    entry = read(document).documents["statements"]
+    assert (entry.basis, entry.currency, entry.ocr) == ("standalone", "", "")
+    assert entry.xbrl is None and entry.project is None
     document["documents"]["statements"]["surprise"] = 1
     rejects(document)
     rejects(dict(MINIMAL, documents={"two_words": {"bucket": "gs://x/"}}))
+    for gone in ("prefer", "dataset"):
+        rejects(dict(MINIMAL, documents={"s": {"bucket": "x", gone: "y"}}))
+    rejects(dict(MINIMAL, documents={"s": {"bucket": "x", "basis": "both"}}))
+
+
+XBRL = {
+    "name": "filings",
+    "kind": "xbrl",
+    "entities": ["0000320193"],
+    "elements": {"pat": "us-gaap:ProfitLoss"},
+    "agent": "GROUNDWORK_AGENT",
+}
+
+
+def test_xbrl() -> None:
+    """An xbrl source names its agent by reference; collections link."""
+    loaded = read(dict(MINIMAL, sources=[XBRL]))
+    source = loaded.sources[0]
+    assert source.entities == ("0000320193",)
+    assert source.elements == {"pat": "us-gaap:ProfitLoss"}
+    assert source.agent == "GROUNDWORK_AGENT" and source.url is None
+    assert "never written" in rejects(
+        dict(MINIMAL, sources=[{**XBRL, "agent": "Acme ops@acme.com"}])
+    )
+    rejects(dict(MINIMAL, sources=[{**XBRL, "elements": {"Pat": "x"}}]))
+    linked = {"statements": {"bucket": "gs://x/", "xbrl": "filings"}}
+    assert read(dict(MINIMAL, sources=[XBRL], documents=linked))
+    assert "not an xbrl source" in rejects(dict(MINIMAL, documents=linked))
+    warehouse = {"name": "filings", "kind": "bigquery"}
+    rejects(dict(MINIMAL, sources=[warehouse], documents=linked))
 
 
 def test_words() -> None:
@@ -174,11 +206,9 @@ def test_malformed(text: object) -> None:
 def test_durations() -> None:
     """Durations in the file are parsed, and bad ones rejected."""
     loaded = read(full())
-    assert loaded.watch.lease == datetime.timedelta(days=7)
-    assert loaded.watch.retention == datetime.timedelta(days=30)
     assert loaded.access.cache == datetime.timedelta(seconds=300)
     assert loaded.server.limits.window == datetime.timedelta(hours=24)
-    rejects(dict(MINIMAL, watch={"lease": "a week"}))
+    rejects(dict(MINIMAL, server={"limits": {"window": "a day"}}))
     rejects(dict(MINIMAL, access={"cache": 300}))
 
 
@@ -186,11 +216,14 @@ def test_mode() -> None:
     """The mode is user, group or service; group needs accounts."""
     for mode in ("user", "service"):
         assert read(dict(MINIMAL, access={"mode": mode})).access.mode == mode
-    groups = {"analysts": "reader@example.com"}
+    groups = {"analysts@example.com": "reader@example.com"}
     loaded = read(dict(MINIMAL, access={"mode": "group", "groups": groups}))
     assert loaded.access.groups == groups
     rejects(dict(MINIMAL, access={"mode": "group"}))
     rejects(dict(MINIMAL, access={"mode": "admin"}))
+    named = {"analysts": "reader@example.com"}
+    message = rejects(dict(MINIMAL, access={"mode": "group", "groups": named}))
+    assert "not an email" in message
 
 
 def test_egress() -> None:
@@ -211,7 +244,7 @@ def test_deployable() -> None:
     """Deploy refuses service mode and a missing deploy block."""
     document = full()
     deploy = config.deployable(read(document))
-    assert deploy.target == "cloudrun"
+    assert deploy.worker.startswith("worker@")
     document["access"]["mode"] = "service"
     with pytest.raises(errors.Invalid, match="service"):
         config.deployable(read(document))
@@ -243,7 +276,7 @@ def test_frozen() -> None:
     """A loaded configuration cannot be changed."""
     loaded = read(MINIMAL)
     with pytest.raises(pydantic.ValidationError):
-        loaded.version = "9"  # type: ignore[misc]
+        loaded.version = "0.5"  # type: ignore[misc]
 
 
 def test_unreadable() -> None:
@@ -305,6 +338,76 @@ def test_deploy() -> None:
     rejects(dict(MINIMAL, deploy=dict(deploy, auth="password")))
     refusal = {"refusal": {"accuracy": 1.5}}
     rejects(dict(MINIMAL, deploy=dict(deploy, gate=refusal)))
+
+
+def test_version() -> None:
+    """Only the format this code reads loads."""
+    rejects({"version": "0.4"})
+    rejects({"version": 0.5})
+
+
+def test_removed() -> None:
+    """Keys no command reads are gone, so setting one is an error."""
+    for block, key in (
+        ("bundle", "okf"),
+        ("server", "trust"),
+        ("server", "transport"),
+        ("watch", "lease"),
+        ("watch", "merge"),
+        ("watch", "retention"),
+        ("evaluation", "runs"),
+        ("evaluation", "arms"),
+        ("evaluation", "limits"),
+        ("access", "visibility"),
+        ("access", "sensitive"),
+        ("deploy", "target"),
+    ):
+        document = full()
+        document[block][key] = "stdio" if key == "transport" else {}
+        rejects(document)
+    document = full()
+    document["evaluation"]["split"]["holdout"] = 0.3
+    rejects(document)
+
+
+def test_development() -> None:
+    """Development callers belong to service mode alone."""
+    server = {"development": {"principal": "dev@x.com", "enabled": True}}
+    access = {"mode": "service"}
+    loaded = read(dict(MINIMAL, server=server, access=access))
+    assert loaded.server.development.principal == "dev@x.com"
+    assert not read(MINIMAL).server.development.enabled
+    assert "service only" in rejects(dict(MINIMAL, server=server))
+
+
+def test_evaluation() -> None:
+    """The self-test is off by default; runs archive to gs:// only."""
+    loaded = read(MINIMAL)
+    assert not loaded.evaluation.mutations
+    assert loaded.evaluation.archive is None
+    prefix = "gs://acme-runs/groundwork"
+    archived = read(dict(MINIMAL, evaluation={"archive": prefix}))
+    assert archived.evaluation.archive == prefix
+    for bad in ("runs/", "s3://acme/runs", "gs://A/runs"):
+        rejects(dict(MINIMAL, evaluation={"archive": bad}))
+
+
+def test_watch() -> None:
+    """A watch remote may not pass for a Git option."""
+    remote = "https://git.example.com/acme/bundle.git"
+    assert read(dict(MINIMAL, watch={"remote": remote})).watch.remote
+    assert read(MINIMAL).watch.remote is None
+    rejects(dict(MINIMAL, watch={"remote": "--upload-pack=x"}))
+    rejects(dict(MINIMAL, watch={"remote": "two words"}))
+
+
+def test_worker() -> None:
+    """A deploy block names the job's own account."""
+    deploy = full()["deploy"]
+    del deploy["worker"]
+    assert "worker" in rejects(dict(MINIMAL, deploy=deploy))
+    sensitive = {"sensitivity": 1.5}
+    rejects(dict(MINIMAL, deploy=dict(full()["deploy"], gate=sensitive)))
 
 
 def test_identities() -> None:

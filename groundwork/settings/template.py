@@ -29,7 +29,6 @@ version: "0.5"
 
 bundle:
   path: ./bundle               # the OKF folder, kept in Git
-  okf: "0.3"                   # written as okf_version in concepts
   producer: groundwork
 
 models:
@@ -46,16 +45,18 @@ sources:
     history: {enabled: false, days: 90}   # opt in to query history
   # - {name: requests, kind: logs, project: example, logs: [requests]}
   # - {name: files, kind: storage, bucket: example, prefixes: [raw/]}
+  # - {name: filings, kind: xbrl, entities: ["0000320193"],
+  #    elements: {pat: "us-gaap:ProfitLoss"}, agent: GROUNDWORK_AGENT}
 
 packs: []                      # domain packs, such as [finance]
 
 documents: {}                  # e.g. statements: {bucket: gs://x/,
-                               #   extractor: documentai, processor: ...}
+                               #   extractor: documentai, processor: ...,
+                               #   currency: INR, xbrl: filings}
 
 server:
   transport: streamable-http
   expose: true                 # false serves meaning only, no data
-  trust: {strict: false}
   limits:
     rows: 100
     bytes: 10737418240
@@ -72,35 +73,32 @@ server:
     collection: tokens
     key: projects/example/locations/global/keyRings/gw/cryptoKeys/tokens
   codes: codes                 # spends each authorization code once
+  development: {enabled: false}   # service mode: {principal, enabled}
 
 watch:
   schedule: {default: daily}
-  lease: 7d
-  merge: none                  # none or facts
-  retention: 30d
+  # remote: https://example.com/acme/bundle.git   # push on a branch
 
 evaluation:
   plan: questions/plan.yaml
   questions: questions/families.yaml
-  split: {holdout: 0.3, seed: 7}
-  runs: 3
-  arms: [full, stripped, managed]
-  limits: {bytes: 1073741824}
+  # real: questions/real.yaml  # people's verified questions
+  split: {seed: 7}
   endpoints: {}                # by arm; full defaults to server.url
   identities: {}               # e.g. restricted: {name: x@example.com}
+  mutations: false             # true runs the mutation self-test
+  # archive: gs://example-runs/groundwork   # keep each run's files
 
 access:
   mode: user                   # user, group, or service (development)
-  visibility: iam
   cache: 300s
-  sensitive: []
-  groups: {}                   # group mode: {group: service account}
+  groups: {}                   # group mode: {group email: account}
 
 deploy:
-  target: cloudrun
   project: example
   region: us-central1
   account: groundwork@example.iam.gserviceaccount.com
+  worker: worker@example.iam.gserviceaccount.com   # runs the job
   scheduler: scheduler@example.iam.gserviceaccount.com
   number: ""                   # the project number, for IAP
   instances: 10
@@ -111,6 +109,7 @@ deploy:
     holdout: true
     access: true
     refusal: {accuracy: 0.9, wrong: 0.05}
+    sensitivity: 0.8           # least share of mutations caught
 """
 
 
