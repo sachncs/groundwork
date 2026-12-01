@@ -57,8 +57,8 @@ class Scribe:
             schema: The schema the reply must match.
 
         Returns:
-            A JSON object with a description, tags and one line per
-            listed column.
+            A JSON object with a name numbered by the prompt, a
+            description, tags and one line per listed column.
         """
         self.prompts.append(prompt)
         self.schemas.append(schema)
@@ -70,6 +70,7 @@ class Scribe:
         ]
         return json.dumps(
             {
+                "name": f"Metric {len(self.prompts)}",
                 "description": "Drafted text.",
                 "tags": ["Sales", "sales", " orders "],
                 "columns": columns,

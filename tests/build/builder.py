@@ -4,7 +4,7 @@
 import datetime
 import pathlib
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 import pytest
 
@@ -260,3 +260,190 @@ def test_unplaced() -> None:
         report = make(root, [fakes.Warehouse([nameless])]).build()
         assert [failure.step for failure in report.failures] == ["draft"]
         assert "no concept ID" in report.failures[0].message
+
+
+STATEMENTS = (
+    "SELECT SUM(amount) FROM `acme.sales.orders` WHERE region = 'north'",
+    "SELECT SUM(amount) FROM `acme.sales.orders` WHERE region = 'south'",
+    "SELECT COUNT(*) FROM `acme.sales.orders` WHERE amount > 42",
+)
+
+
+def statements() -> Sequence[str]:
+    """Returns raw query history that holds literals.
+
+    Returns:
+        The statements.
+    """
+    return STATEMENTS
+
+
+def metered(
+    root: pathlib.Path,
+    source: seams.Source,
+    scribe: seams.Writer,
+    reader: Callable[[], Sequence[str]] = statements,
+    check: Callable[[str], bool] | None = None,
+) -> builder.Builder:
+    """Builds a builder with query history enabled for one source.
+
+    Args:
+        root: The bundle folder.
+        source: The source.
+        scribe: The writer.
+        reader: Returns the source's raw query history.
+        check: Checks a normalized statement's names, if given.
+
+    Returns:
+        The builder.
+    """
+    return builder.Builder(
+        [source],
+        drafts.Drafter(scribe, "groundwork", fakes.clock),
+        joins.Joiner,
+        bundle.Bundle(root),
+        validation.validate,
+        history={source.name: builder.History(reader, check)},
+    )
+
+
+def test_off() -> None:
+    """Without history, no metric is drafted and no history is read."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        scribe = fakes.Scribe()
+        report = make(root, [fakes.Warehouse([])], scribe).build()
+        assert report.metrics == 0
+        assert not scribe.prompts
+        assert not (root / "metrics").exists()
+
+
+def test_metrics() -> None:
+    """History becomes unattested drafts; the writer sees no literal."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        scribe = fakes.Scribe()
+        source = fakes.Warehouse([])
+        report = metered(root, source, scribe).build()
+        assert report.clean(), report
+        assert report.written == ("metrics/metric-1", "metrics/metric-2")
+        assert report.metrics == 2
+        assert report.calls == 2
+        assert report.unchecked == report.written
+        assert not report.checked
+        for prompt in scribe.prompts:
+            for literal in ("north", "south", "42"):
+                assert literal not in prompt
+        shelf = bundle.Bundle(root)
+        concept = shelf.read("metrics/metric-1")
+        assert concept.kind == "Attested Computation"
+        assert concept.status is values.Status.DRAFT
+        assert concept.generated == values.Event(
+            "groundwork/gemini-x", fakes.NOW
+        )
+        assert concept.extensions["runtime"] == "bigquery"
+        assert concept.extensions["computation"] == "metric-1.sql"
+        assert "attester" not in concept.extensions
+        text = shelf.file("metrics/metric-1").read_text(encoding="utf-8")
+        assert "attester" not in text.split("---")[1]
+        sql = (root / "metrics" / "metric-1.sql").read_text(encoding="utf-8")
+        assert sql == (
+            "SELECT SUM(amount) FROM `acme.sales.orders` WHERE region = ?\n"
+        )
+
+
+def resolves(statement: str) -> bool:
+    """Checks a statement's names against a pretend catalog.
+
+    Args:
+        statement: The normalized statement.
+
+    Returns:
+        False for COUNT statements, whose names do not resolve.
+    """
+    return "COUNT" not in statement
+
+
+def test_checked() -> None:
+    """A check gates each shape; unresolved names are listed."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        scribe = fakes.Scribe()
+        source = fakes.Warehouse([])
+        report = metered(root, source, scribe, check=resolves).build()
+        assert report.written == ("metrics/metric-1",)
+        assert report.checked == ("metrics/metric-1",)
+        assert not report.unchecked
+        assert report.calls == 1
+        assert len(scribe.prompts) == 1
+        (failure,) = report.failures
+        assert (failure.step, failure.message) == (
+            "metrics",
+            "names do not resolve",
+        )
+        assert "COUNT" in failure.asset
+        assert not (root / "metrics" / "metric-2.md").exists()
+
+
+class Fixed:
+    """A writer that names every metric the same.
+
+    Attributes:
+        name: The model identifier.
+        reply: The reply to every prompt.
+    """
+
+    def __init__(self, reply: str) -> None:
+        """Creates the writer.
+
+        Args:
+            reply: The reply to every prompt.
+        """
+        self.name = "gemini-x"
+        self.reply = reply
+
+    def write(
+        self, prompt: str, schema: Mapping[str, object] | None = None
+    ) -> str:
+        """Returns the fixed reply.
+
+        Args:
+            prompt: The prompt.
+            schema: The schema.
+
+        Returns:
+            The reply.
+        """
+        del prompt, schema
+        return self.reply
+
+
+def test_broken() -> None:
+    """History, naming, repeats and SQL files fail visibly."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        source = fakes.Warehouse([])
+
+        def unreadable() -> Sequence[str]:
+            """Fails to read history.
+
+            Raises:
+                RuntimeError: Always.
+            """
+            raise RuntimeError("no JOBS access")
+
+        report = metered(root, source, fakes.Scribe(), unreadable).build()
+        assert [failure.step for failure in report.failures] == ["history"]
+        same = Fixed('{"name": "Orders total", "description": "Sum."}')
+        report = metered(root, source, same).build()
+        assert report.written == ("metrics/orders-total",)
+        assert "repeats" in report.failures[0].message
+        nameless = Fixed('{"name": "", "description": "Sum."}')
+        report = metered(root, source, nameless).build()
+        assert "named no metric" in report.failures[0].message
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        (root / "metrics" / "metric-1.sql").mkdir(parents=True)
+        report = metered(root, source, fakes.Scribe()).build()
+        assert [failure.step for failure in report.failures] == ["publish"]
+        assert report.metrics == 2

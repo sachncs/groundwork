@@ -10,6 +10,16 @@ recorded in the report as a proposed diff. Keys the build does not
 model are carried over, and a rebuild that changes nothing keeps the
 original generated event. Every failure is listed in the report.
 
+Query history is opt-in: only a source given a history callable has
+its statements read. They are normalized before anything else sees
+them, so the writer only ever receives literal-free shapes, and each
+recurring shape becomes a draft Attested Computation under metrics/
+with its SQL beside it. A draft has no attester, so it can never be
+shown as attested; a person adds one when certifying it. When the
+history comes with a check, each shape is checked first: one whose
+names do not resolve is a failure and is not drafted. Without a
+check, shapes are drafted and reported as unchecked.
+
 Typical use:
 
     >>> import pathlib
@@ -29,9 +39,11 @@ Typical use:
 import dataclasses
 import datetime
 import difflib
+import re
 from collections.abc import Callable, Mapping, Sequence
 
 from groundwork.build import drafts
+from groundwork.build import history as queries
 from groundwork.build import joins
 from groundwork.bundle import bundle
 from groundwork.bundle import okf
@@ -43,6 +55,12 @@ from groundwork.core import values
 
 ALL = "all"
 CONTENT = ("kind", "title", "description", "body", "tags", "binding")
+METRICS = "metrics"
+COMPUTATION = "Attested Computation"
+RUNTIME = "bigquery"
+SQL = ".sql"
+LIMIT = 20
+UNSAFE = re.compile(r"[^a-z0-9]+")
 
 # A failure in one source or asset must not stop the rest of the build,
 # so steps catch every exception; each one is listed in the report and
@@ -57,7 +75,8 @@ class Failure:
     Attributes:
         source: The source's name.
         asset: The asset's name, or empty for a source-wide step.
-        step: "survey", "draft", "joins" or "publish".
+        step: "survey", "draft", "joins", "history", "metrics" or
+            "publish".
         message: What went wrong, for people.
     """
 
@@ -93,6 +112,11 @@ class Report:
         problems: What validation found in the bundle.
         calls: How many times the writer was called.
         proposals: The diffs proposed for kept concepts.
+        metrics: How many draft metric concepts were written.
+        checked: The metric concept IDs whose SQL the history's
+            check resolved.
+        unchecked: The metric concept IDs whose history has no
+            check, so their SQL was not checked.
     """
 
     written: tuple[str, ...] = ()
@@ -102,6 +126,9 @@ class Report:
     problems: tuple[validation.Problem, ...] = ()
     calls: int = 0
     proposals: tuple[Proposal, ...] = ()
+    metrics: int = 0
+    checked: tuple[str, ...] = ()
+    unchecked: tuple[str, ...] = ()
 
     def clean(self) -> bool:
         """Reports whether the build succeeded.
@@ -127,6 +154,11 @@ class Tally:
         rejected: The join candidates refused.
         failures: The steps that failed.
         proposals: The diffs proposed for kept concepts.
+        computations: The normalized SQL of each metric concept, by
+            concept ID.
+        checked: The metric concept IDs whose SQL was checked.
+        unchecked: The metric concept IDs whose SQL was not checked.
+        asked: The normalized statements sent to the writer.
     """
 
     concepts: list[values.Concept] = dataclasses.field(default_factory=list)
@@ -134,6 +166,10 @@ class Tally:
     rejected: list[joins.Rejection] = dataclasses.field(default_factory=list)
     failures: list[Failure] = dataclasses.field(default_factory=list)
     proposals: list[Proposal] = dataclasses.field(default_factory=list)
+    computations: dict[str, str] = dataclasses.field(default_factory=dict)
+    checked: list[str] = dataclasses.field(default_factory=list)
+    unchecked: list[str] = dataclasses.field(default_factory=list)
+    asked: list[str] = dataclasses.field(default_factory=list)
 
 
 def unchanged(fresh: values.Concept, old: values.Concept) -> bool:
@@ -180,6 +216,22 @@ def merge(fresh: values.Concept, old: values.Concept | None) -> values.Concept:
     return merged
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class History:
+    """How to read, and optionally check, one source's query history.
+
+    Attributes:
+        read: Returns the raw statements; they are normalized before
+            anything else sees them.
+        check: Reports whether a normalized statement's names resolve
+            in the catalog, without running it; None when the source
+            cannot tell, so its metrics are reported as unchecked.
+    """
+
+    read: Callable[[], Sequence[str]]
+    check: Callable[[str], bool] | None = None
+
+
 class Builder:
     """Builds draft concepts for sources into a bundle.
 
@@ -189,6 +241,8 @@ class Builder:
         joiner: Makes the Joiner for a source.
         bundle: The bundle written to.
         validator: Checks the bundle folder after publishing.
+        history: The query history of each opted-in source, by
+            source name.
     """
 
     def __init__(
@@ -198,6 +252,7 @@ class Builder:
         joiner: Callable[[seams.Source], joins.Joiner],
         bundle: bundle.Bundle,  # pylint: disable=redefined-outer-name
         validator: Callable[..., Sequence[validation.Problem]],
+        history: Mapping[str, History] | None = None,
     ) -> None:
         """Creates the builder.
 
@@ -209,12 +264,16 @@ class Builder:
             bundle: The bundle written to.
             validator: Checks a bundle folder, such as
                 validation.validate.
+            history: How to read and check each source's query
+                history, by source name. Empty by default: history
+                is opt-in.
         """
         self.sources = {source.name: source for source in sources}
         self.drafter = drafter
         self.joiner = joiner
         self.bundle = bundle
         self.validator = validator
+        self.history = dict(history or {})
 
     def choose(self, name: str | None) -> list[seams.Source]:
         """Picks the sources a build covers.
@@ -270,7 +329,11 @@ class Builder:
         for source, assets in surveyed:
             for asset in assets:
                 self.compose(source, asset, assets, paths, tally)
+        for source in chosen:
+            if source.name in self.history:
+                self.mine(source, tally)
         written = self.settle(tally, existing)
+        self.compute(tally, written)
         moment = now or datetime.datetime.now(datetime.timezone.utc)
         self.bundle.catalog(self.bundle.load())
         names = ", ".join(source.name for source in chosen) or "no sources"
@@ -283,12 +346,18 @@ class Builder:
             rejected=tuple(tally.rejected),
             failures=tuple(tally.failures),
             problems=tuple(self.validator(self.bundle.root)),
-            calls=sum(
+            calls=len(tally.asked)
+            + sum(
                 len(drafts.batches(asset.columns))
                 for _, assets in surveyed
                 for asset in assets
             ),
             proposals=tuple(tally.proposals),
+            metrics=sum(path in tally.computations for path in written),
+            checked=tuple(path for path in tally.checked if path in written),
+            unchecked=tuple(
+                path for path in tally.unchecked if path in written
+            ),
         )
 
     def survey(
@@ -404,6 +473,130 @@ class Builder:
                 continue
             written.append(fresh.path)
         return written
+
+    def mine(self, source: seams.Source, tally: Tally) -> None:
+        """Drafts metric concepts from one source's query history.
+
+        The statements are normalized first; only the normalized
+        shapes, the most frequent first and at most twenty, reach the
+        writer, one call each.
+
+        Args:
+            source: An opted-in source.
+            tally: The running record; metric concepts, their SQL,
+                checked and unchecked IDs, writer calls and failures
+                are added.
+        """
+        history = self.history[source.name]
+        try:
+            statements = history.read()
+            found = queries.candidates(statements, enabled=True)[:LIMIT]
+        except Exception as failure:
+            tally.failures.append(
+                Failure(source.name, "", "history", describe(failure))
+            )
+            return
+        taken = {concept.path for concept in tally.concepts}
+        for candidate in found:
+            try:
+                resolved = history.check is None or history.check(
+                    candidate.statement
+                )
+                if resolved:
+                    tally.asked.append(candidate.statement)
+                    concept = self.measure(source, candidate)
+            except Exception as failure:
+                problem = describe(failure)
+            else:
+                problem = "names do not resolve"
+                if resolved:
+                    problem = (
+                        f"{concept.path} repeats"
+                        if concept.path in taken
+                        else ""
+                    )
+            if problem:
+                tally.failures.append(
+                    Failure(
+                        source.name, candidate.statement, "metrics", problem
+                    )
+                )
+                continue
+            taken.add(concept.path)
+            tally.concepts.append(concept)
+            tally.computations[concept.path] = candidate.statement
+            if history.check is None:
+                tally.unchecked.append(concept.path)
+            else:
+                tally.checked.append(concept.path)
+
+    def measure(
+        self, source: seams.Source, candidate: queries.Candidate
+    ) -> values.Concept:
+        """Drafts one metric concept from a normalized statement.
+
+        Args:
+            source: The source the statement ran on.
+            candidate: The normalized statement and its frequency.
+
+        Returns:
+            A DRAFT Attested Computation under metrics/, with runtime
+            and computation set and no attester.
+
+        Raises:
+            groundwork.core.errors.Invalid: The writer's reply is not
+                a JSON object or names no usable metric.
+        """
+        writer = self.drafter.writer
+        ((_, text),) = queries.draft([candidate], writer, enabled=True)
+        reply = drafts.parse(text, candidate.statement)
+        name = UNSAFE.sub("-", drafts.flat(reply.get("name")).lower())
+        name = name.strip("-")
+        if not name:
+            raise errors.Invalid("the writer named no metric")
+        description = drafts.flat(reply.get("description"))
+        body = (
+            f"# {name}\n\n{description}\n\n"
+            f"Computed by [{name}{SQL}]({name}{SQL}), a statement seen"
+            f" {candidate.count} times in query history with its"
+            " literals replaced by ? placeholders. It has no attester"
+            " until a person certifies it.\n"
+        )
+        return values.Concept(
+            path=f"{METRICS}/{name}",
+            kind=COMPUTATION,
+            title=name,
+            description=description,
+            body=body,
+            generated=values.Event(
+                by=f"{self.drafter.producer}/{writer.name}",
+                at=self.drafter.clock(),
+            ),
+            status=values.Status.DRAFT,
+            extensions={
+                "runtime": RUNTIME,
+                "computation": name + SQL,
+                "sources": [source.name],
+            },
+        )
+
+    def compute(self, tally: Tally, written: Sequence[str]) -> None:
+        """Writes the SQL file beside each metric concept written.
+
+        Args:
+            tally: The running record; failures are added to it.
+            written: The concept IDs written.
+        """
+        for path, statement in tally.computations.items():
+            if path not in written:
+                continue
+            try:
+                file = self.bundle.file(path).with_suffix(SQL)
+                file.write_text(statement + "\n", encoding="utf-8")
+            except (errors.Error, OSError) as failure:
+                tally.failures.append(
+                    Failure("", path, "publish", describe(failure))
+                )
 
     def propose(self, concept: values.Concept) -> Proposal:
         """Writes the diff a build proposes for a kept concept.
