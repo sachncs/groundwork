@@ -27,12 +27,18 @@ def test_declare() -> None:
             {"name": "basis"},
             {"name": "end", "type": "DATE", "required": False},
             {"name": "scale", "type": "integer", "default": 1},
+            {"name": "entities", "type": "array<string>"},
+            {"name": "sizes", "type": "ARRAY< int64 >", "required": False},
+            {"name": "ends", "type": "array<date>"},
         ]
     )
     assert declared == (
         parameters.Declaration("basis", "STRING", True, None),
         parameters.Declaration("end", "DATE", False, None),
         parameters.Declaration("scale", "INT64", False, 1),
+        parameters.Declaration("entities", "STRING", True, None, True),
+        parameters.Declaration("sizes", "INT64", False, None, True),
+        parameters.Declaration("ends", "DATE", True, None, True),
     )
     assert parameters.declare(None) == parameters.declare("") == ()
     for listed, message in (
@@ -41,6 +47,9 @@ def test_declare() -> None:
         ([{"name": "bad name"}], "bad or repeated"),
         ([{"name": "a"}, {"name": "a"}], "bad or repeated"),
         ([{"name": "a", "type": "blob"}], "unknown type"),
+        ([{"name": "a", "type": "array<blob>"}], "unknown type"),
+        ([{"name": "a", "type": "array<array<string>>"}], "unknown type"),
+        ([{"name": "a", "type": "array"}], "unknown type"),
     ):
         with pytest.raises(errors.Invalid, match=message):
             parameters.declare(listed)
@@ -83,28 +92,58 @@ def test_convert() -> None:
 
 
 def test_bind() -> None:
-    """Values bind by name; lists become arrays; defaults fill gaps."""
+    """Values bind by name; arrays take lists; defaults fill gaps."""
     declared = parameters.declare(
         [
-            {"name": "entities"},
+            {"name": "entities", "type": "array<string>"},
             {"name": "end", "type": "date", "required": False},
             {"name": "scale", "type": "int64", "default": "1"},
+            {"name": "sizes", "type": "array<int64>", "required": False},
         ]
     )
     bound = parameters.bind(declared, {"entities": ["a", "b"]})
     assert bound == (
-        parameters.Parameter("entities", "STRING", ("a", "b")),
+        parameters.Parameter("entities", "STRING", ("a", "b"), True),
         parameters.Parameter("end", "DATE", None),
         parameters.Parameter("scale", "INT64", 1),
+        parameters.Parameter("sizes", "INT64", (), True),
     )
     with pytest.raises(errors.Invalid, match="missing parameters: entities"):
         parameters.bind(declared, {"entities": None})
     with pytest.raises(errors.Invalid, match="unknown parameters: x"):
-        parameters.bind(declared, {"entities": "a", "x": 1})
+        parameters.bind(declared, {"entities": ["a"], "x": 1})
     statement = "SELECT @Scale, @entitiesx FROM t"
     assert [found.name for found in parameters.used(bound, statement)] == [
         "scale"
     ]
+
+
+def test_arrays() -> None:
+    """Arrays take lists of their kind; scalars refuse lists."""
+    declared = parameters.declare(
+        [
+            {"name": "entities", "type": "array<string>"},
+            {"name": "ends", "type": "array<date>"},
+            {"name": "basis", "type": "string"},
+        ]
+    )
+    bound = parameters.bind(
+        declared,
+        {"entities": ("a",), "ends": ["2026-03-31"], "basis": "standalone"},
+    )
+    assert bound[1] == parameters.Parameter(
+        "ends", "DATE", (datetime.date(2026, 3, 31),), True
+    )
+    cases: tuple[tuple[dict[str, object], str], ...] = (
+        ({"entities": "a", "ends": [], "basis": "x"}, "takes a list"),
+        ({"entities": ["a"], "ends": [], "basis": ["x"]}, "not a list"),
+        ({"entities": [None], "ends": [], "basis": "x"}, "is not a valid"),
+        ({"entities": ["a"], "ends": ["31/03"], "basis": "x"}, "not a valid"),
+        ({"entities": [1], "ends": [], "basis": "x"}, "is not a valid"),
+    )
+    for given, message in cases:
+        with pytest.raises(errors.Invalid, match=message):
+            parameters.bind(declared, given)
 
 
 class Rows:
@@ -237,7 +276,9 @@ def test_cloud() -> None:
     cloud = parameters.Cloud("acme", library.module())
     bound = (
         parameters.Parameter("basis", "STRING", "standalone"),
-        parameters.Parameter("entities", "STRING", ("a", "b")),
+        parameters.Parameter("entities", "STRING", ("a", "b"), True),
+        parameters.Parameter("none", "INT64", (), True),
+        parameters.Parameter("end", "DATE", None),
     )
     plan = cloud.submit("SELECT @basis", bound, "creds", LIMITS, True)
     assert plan == bigquery.Result(job="job-1", bytes=0)
@@ -249,6 +290,8 @@ def test_cloud() -> None:
     assert options["query_parameters"] == [
         ("scalar", "basis", "STRING", "standalone"),
         ("array", "entities", "STRING", ["a", "b"]),
+        ("array", "none", "INT64", []),
+        ("scalar", "end", "DATE", None),
     ]
     assert options["maximum_bytes_billed"] == 100
     assert options["api_method"] == "QUERY"

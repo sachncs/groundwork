@@ -3,9 +3,10 @@
 
 A metric declares its parameters in its frontmatter. bind() checks the
 caller's values against those declarations and converts each to its
-BigQuery type. The statement keeps its @name placeholders, and the
-values travel beside it as query parameters, so no value can change
-what the SQL means.
+BigQuery type. A type written array<kind>, such as array<string>,
+takes a list and binds as a BigQuery array of that kind. The
+statement keeps its @name placeholders, and the values travel beside
+it as query parameters, so no value can change what the SQL means.
 
 Executor wraps a Bigquery source and adds run(), which sends a
 statement with its parameters through an injected submit callable.
@@ -26,6 +27,11 @@ Typical use:
     >>> [found.name for found in parameters.used(
     ...     bound, "SELECT 1 WHERE basis = @basis")]
     ['basis']
+    >>> listed = parameters.declare(
+    ...     [{"name": "entities", "type": "array<string>"}])
+    >>> found = parameters.bind(listed, {"entities": ["acme", "globex"]})
+    >>> found[0].kind, found[0].value, found[0].array
+    ('STRING', ('acme', 'globex'), True)
 """
 
 import dataclasses
@@ -56,6 +62,7 @@ KINDS = (
     ("boolean", "BOOL"),
 )
 NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+ARRAY = re.compile(r"^array\s*<\s*(?P<kind>[a-z0-9]+)\s*>$")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -67,12 +74,14 @@ class Declaration:
         kind: The BigQuery type, such as "STRING" or "DATE".
         required: True when the caller must give a value.
         default: The value used when an optional one is not given.
+        array: True when the parameter takes a list of kind values.
     """
 
     name: str
     kind: str
     required: bool = True
     default: object = None
+    array: bool = False
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -83,11 +92,13 @@ class Parameter:
         name: The name the SQL refers to as @name.
         kind: The BigQuery type of the value or of each element.
         value: The converted value, a tuple for an array, or None.
+        array: True when the value is an array of kind values.
     """
 
     name: str
     kind: str
     value: object
+    array: bool = False
 
 
 Submit = Callable[
@@ -95,13 +106,31 @@ Submit = Callable[
 ]
 
 
+def resolve(written: object) -> tuple[str, bool] | None:
+    """Reads a declared type.
+
+    Args:
+        written: The type as the frontmatter writes it, such as
+            "date" or "array<string>"; None means "string".
+
+    Returns:
+        The BigQuery type of the value or of each element, and
+        whether it is an array; None when the type is unknown.
+    """
+    spelled = str(written or "string").strip().lower()
+    listed = ARRAY.match(spelled)
+    found = dict(KINDS).get(listed["kind"] if listed else spelled)
+    return None if found is None else (found, listed is not None)
+
+
 def declare(listed: object) -> tuple[Declaration, ...]:
     """Reads a metric's parameters key.
 
     Args:
         listed: The parsed frontmatter value: a list of mappings with
-            name, type, and optionally required and default. A
-            parameter is required unless it has a default or says
+            name, type, and optionally required and default. A type
+            is one of KINDS, or array<kind> for a list of one of them.
+            A parameter is required unless it has a default or says
             required: false.
 
     Returns:
@@ -115,20 +144,21 @@ def declare(listed: object) -> tuple[Declaration, ...]:
         return ()
     if not isinstance(listed, list):
         raise errors.Invalid("parameters must be a list")
-    kinds = dict(KINDS)
     found: dict[str, Declaration] = {}
     for entry in listed:
         if not isinstance(entry, dict):
             raise errors.Invalid("each parameter must be a mapping")
         name = str(entry.get("name") or "")
-        kind = kinds.get(str(entry.get("type") or "string").lower())
+        typed = resolve(entry.get("type"))
         if not NAME.match(name) or name in found:
             raise errors.Invalid(f"bad or repeated parameter {name!r}")
-        if kind is None:
+        if typed is None:
             raise errors.Invalid(f"parameter {name!r} has an unknown type")
         default = entry.get("default")
         required = entry.get("required", default is None)
-        found[name] = Declaration(name, kind, bool(required), default)
+        found[name] = Declaration(
+            name, typed[0], bool(required), default, typed[1]
+        )
     return tuple(found.values())
 
 
@@ -282,12 +312,58 @@ def convert(kind: str, value: object) -> object:
         raise errors.Invalid(f"{value!r} is not a valid {kind}") from error
 
 
+def elements(declaration: Declaration, value: object) -> tuple[object, ...]:
+    """Converts the list given for an array parameter.
+
+    Args:
+        declaration: The array parameter's declaration.
+        value: The caller's list, or None for an empty array, since
+            BigQuery has no NULL arrays.
+
+    Returns:
+        Each element converted to the declared kind, in order.
+
+    Raises:
+        groundwork.core.errors.Invalid: The value is not a list, or an
+            element is NULL or cannot be read as the kind.
+    """
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)):
+        raise errors.Invalid(f"parameter {declaration.name!r} takes a list")
+    return tuple(convert(declaration.kind, entry) for entry in value)
+
+
+def single(declaration: Declaration, value: object) -> object:
+    """Converts the value given for a scalar parameter.
+
+    Args:
+        declaration: The scalar parameter's declaration.
+        value: The caller's value, or None for NULL.
+
+    Returns:
+        The converted value, or None.
+
+    Raises:
+        groundwork.core.errors.Invalid: The value is a list, or cannot
+            be read as the declared type.
+    """
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple)):
+        raise errors.Invalid(
+            f"parameter {declaration.name!r} takes one value, not a list"
+        )
+    return convert(declaration.kind, value)
+
+
 def bind(
     declared: Sequence[Declaration], given: Mapping[str, object]
 ) -> tuple[Parameter, ...]:
     """Checks and converts a caller's values for a metric.
 
-    A list value binds as an array of the declared type.
+    An array parameter takes a list; any other parameter takes one
+    value.
 
     Args:
         declared: The metric's declarations.
@@ -299,7 +375,8 @@ def bind(
 
     Raises:
         groundwork.core.errors.Invalid: A required parameter is
-            missing, an unknown one is given, or a value cannot be
+            missing, an unknown one is given, a list is given for a
+            scalar or a scalar for an array, or a value cannot be
             read as its type.
     """
     names = {declaration.name for declaration in declared}
@@ -316,11 +393,15 @@ def bind(
     bound = []
     for declaration in declared:
         value = given.get(declaration.name, declaration.default)
-        if isinstance(value, (list, tuple)):
-            value = tuple(convert(declaration.kind, entry) for entry in value)
-        elif value is not None:
-            value = convert(declaration.kind, value)
-        bound.append(Parameter(declaration.name, declaration.kind, value))
+        read = elements if declaration.array else single
+        bound.append(
+            Parameter(
+                declaration.name,
+                declaration.kind,
+                read(declaration, value),
+                declaration.array,
+            )
+        )
     return tuple(bound)
 
 
@@ -338,6 +419,27 @@ def used(bound: Sequence[Parameter], statement: str) -> tuple[Parameter, ...]:
         parameter
         for parameter in bound
         if re.search(rf"@{re.escape(parameter.name)}\b", statement, re.I)
+    )
+
+
+def argument(library: Any, parameter: Parameter) -> Any:
+    """Builds the BigQuery query parameter for one bound value.
+
+    Args:
+        library: The google.cloud.bigquery module, or a stand-in.
+        parameter: The bound value.
+
+    Returns:
+        An ArrayQueryParameter for an array, empty when no list was
+        given, or else a ScalarQueryParameter.
+    """
+    if not parameter.array:
+        return library.ScalarQueryParameter(
+            parameter.name, parameter.kind, parameter.value
+        )
+    listed = parameter.value if isinstance(parameter.value, tuple) else ()
+    return library.ArrayQueryParameter(
+        parameter.name, parameter.kind, list(listed)
     )
 
 
@@ -387,16 +489,7 @@ class Cloud:
         client = library.Client(project=self.project, credentials=credentials)
         config = library.QueryJobConfig(
             query_parameters=[
-                (
-                    library.ArrayQueryParameter(
-                        parameter.name, parameter.kind, list(parameter.value)
-                    )
-                    if isinstance(parameter.value, tuple)
-                    else library.ScalarQueryParameter(
-                        parameter.name, parameter.kind, parameter.value
-                    )
-                )
-                for parameter in parameters
+                argument(library, parameter) for parameter in parameters
             ],
             maximum_bytes_billed=limits.bytes,
             dry_run=dry,
