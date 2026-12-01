@@ -2,6 +2,7 @@
 """Tests: a build publishes the packs' concepts and applies their rules."""
 
 import dataclasses
+import json
 import pathlib
 import shutil
 import tempfile
@@ -20,6 +21,7 @@ from groundwork.core import errors
 from groundwork.core import seams
 from groundwork.core import values
 from groundwork.packs import pack
+from groundwork.packs import redaction
 from tests.build import builder as cases
 from tests.build import fakes
 
@@ -100,7 +102,9 @@ def plant(root: pathlib.Path, name: str, text: str) -> pathlib.Path:
 def test_rules() -> None:
     """Every pack's column patterns are collected once, lower-cased."""
     other = dataclasses.replace(
-        FINANCE, name="retail", sensitivity={"columns": ["PAN", "*_card"]}
+        FINANCE,
+        name="retail",
+        sensitivity=pack.Sensitivity(columns=("PAN", "*_card")),
     )
     assert domain.rules([FINANCE, other]) == (
         "pan",
@@ -111,21 +115,43 @@ def test_rules() -> None:
         "*_card",
     )
     assert not domain.rules([])
-    assert not domain.rules([dataclasses.replace(FINANCE, sensitivity={})])
+    bare = dataclasses.replace(FINANCE, sensitivity=pack.Sensitivity())
+    assert not domain.rules([bare])
 
 
 @pytest.mark.parametrize("listed", ["pan", [""], [3]])
 def test_malformed(listed: object) -> None:
-    """A sensitivity list that is not text is refused.
+    """A sensitivity list that is not text is refused on load.
 
     Args:
         listed: The malformed "columns" value.
     """
-    broken = dataclasses.replace(FINANCE, sensitivity={"columns": listed})
-    with pytest.raises(errors.Invalid, match="sensitivity columns"):
-        domain.rules([broken])
-    with pytest.raises(errors.Invalid):
-        drafts.Drafter(fakes.Scribe(), "groundwork", packs=[broken])
+    with pytest.raises(errors.Invalid, match="columns|column"):
+        pack.sensitivity({"columns": listed})
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("acme.ledger.facts", True),
+        ("ACME.Ledger.Facts", True),
+        ("acme.ledger.entities", False),
+        ("acme.sales.facts", False),
+    ],
+)
+def test_globs(name: str, expected: bool) -> None:
+    """A pack's restricted glob marks matching assets restricted.
+
+    Args:
+        name: The asset's name.
+        expected: Whether it is restricted after marking.
+    """
+    assert domain.globs([FINANCE, FINANCE]) == ("*.ledger.facts",)
+    asset = values.Asset(source="warehouse", name=name, kind="table")
+    drafter = drafts.Drafter(fakes.Scribe(), "groundwork", packs=[FINANCE])
+    assert drafter.mark(asset).restricted is expected
+    held = dataclasses.replace(asset, restricted=True)
+    assert domain.restrict(held, ()) is held
 
 
 @pytest.mark.parametrize(
@@ -340,6 +366,41 @@ def test_drafts() -> None:
         )
         assert concept.binding is not None
         assert concept.binding.fingerprint == source.fingerprint(holders)
+
+
+PAN = "ABCDE1234F"
+
+
+def test_redacted() -> None:
+    """A PAN-like string reaches neither the writer nor the bundle.
+
+    The writer is wrapped as the command line wraps it, and the
+    drafter redacts what it writes, even text the writer returns.
+    """
+    holders = values.Asset(
+        source="warehouse",
+        name="acme.bank.holders",
+        kind="table",
+        description=f"Holders, such as {PAN}.",
+        columns=(values.Column("id", "INT64", description=f"Like {PAN}."),),
+    )
+    scribe = fakes.Scribe()
+    redactor = redaction.Redactor.gather([FINANCE])
+    echo = cases.Fixed(
+        json.dumps({"description": f"Owner {PAN}.", "tags": [PAN]})
+    )
+    for writer in (redaction.Writer(scribe, redactor), echo):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            source = fakes.Warehouse([holders])
+            make(root, [source], scribe=writer).build()
+            texts = [
+                file.read_text(encoding="utf-8") for file in root.rglob("*.md")
+            ]
+            assert not any(PAN in text for text in texts)
+            assert any("[redacted:pan]" in text for text in texts)
+    assert scribe.prompts and not any(PAN in text for text in scribe.prompts)
+    assert any("[redacted:pan]" in text for text in scribe.prompts)
 
 
 def test_metric() -> None:

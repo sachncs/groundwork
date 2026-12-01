@@ -11,7 +11,11 @@ column contributes its name and type but not its description, since
 a description may quote a value, and a restricted asset is described
 only by its structure. A column is sensitive when the source tags it
 or when its name matches a pattern in a loaded pack's sensitivity
-rules; the drafter holds the packs for the build.
+rules, and an asset is restricted when the source says so or when its
+name matches a pack's restricted glob; the drafter holds the packs
+for the build. The packs' redaction patterns are applied to the text
+of every concept the build writes, so a value a pack forbids never
+reaches the bundle.
 
 Typical use:
 
@@ -26,6 +30,7 @@ Typical use:
     [50, 50, 20]
 """
 
+import dataclasses
 import datetime
 import json
 import re
@@ -36,6 +41,7 @@ from groundwork.core import errors
 from groundwork.core import seams
 from groundwork.core import values
 from groundwork.packs import pack
+from groundwork.packs import redaction
 
 BATCH = 50
 COMMA = ", "
@@ -364,9 +370,11 @@ class Drafter:
         producer: The producer named in generated events.
         clock: Reads the current moment.
         packs: The loaded domain packs. Their sensitivity rules mark
-            columns here, and the builder publishes their glossary
-            and metrics.
+            columns and assets here, and the builder publishes their
+            glossary and metrics.
         rules: The column-name patterns the packs mark sensitive.
+        globs: The asset-name globs the packs mark restricted.
+        redactor: Redacts the text the packs' patterns forbid.
     """
 
     def __init__(
@@ -383,16 +391,14 @@ class Drafter:
             producer: The producer named in generated events.
             clock: Reads the current moment.
             packs: The loaded domain packs; none by default.
-
-        Raises:
-            groundwork.core.errors.Invalid: A pack's sensitivity
-                columns are not a list of text.
         """
         self.writer = writer
         self.producer = producer
         self.clock = clock
         self.packs = tuple(packs)
         self.rules = domain.rules(self.packs)
+        self.globs = domain.globs(self.packs)
+        self.redactor = redaction.Redactor.gather(self.packs)
 
     def mark(self, asset: values.Asset) -> values.Asset:
         """Applies the packs' sensitivity rules to an asset.
@@ -402,9 +408,31 @@ class Drafter:
 
         Returns:
             The asset with every column a pack pattern names marked
-            sensitive; the same asset when none matches.
+            sensitive, and marked restricted when a pack glob names
+            it; the same asset when nothing matches.
         """
-        return domain.mark(asset, self.rules)
+        marked = domain.mark(asset, self.rules)
+        return domain.restrict(marked, self.globs)
+
+    def redact(self, concept: values.Concept) -> values.Concept:
+        """Removes the text the packs forbid from a concept.
+
+        Args:
+            concept: A concept the build is about to write.
+
+        Returns:
+            The concept with its title, description, body and tags
+            redacted; the same concept when nothing matched.
+        """
+        clean = self.redactor.redact
+        redacted = dataclasses.replace(
+            concept,
+            title=clean(concept.title),
+            description=clean(concept.description),
+            body=clean(concept.body),
+            tags=tuple(clean(tag) for tag in concept.tags),
+        )
+        return concept if redacted == concept else redacted
 
     def draft(self, asset: values.Asset) -> values.Concept:
         """Drafts the concept that describes one asset.

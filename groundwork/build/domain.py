@@ -5,10 +5,12 @@ A pack carries two things a build needs. Its glossary and metric
 concepts are written by people, so a build publishes them into the
 bundle exactly as written, each metric with its .sql and .attest.sql
 files beside it: glossary/<term> and metrics/<metric>. And its
-sensitivity.yaml lists column-name patterns: a column whose name
-matches one is treated as sensitive in drafts and joins even when the
-source did not tag it, so its description never reaches a prompt and
-its values are never sampled.
+sensitivity.yaml lists column-name patterns and asset globs: a column
+whose name matches a pattern is treated as sensitive in drafts and
+joins even when the source did not tag it, so its description never
+reaches a prompt and its values are never sampled; an asset whose
+name matches a glob is treated as restricted, so it is described by
+its structure only and no value or row count of its is read.
 
 Typical use:
 
@@ -21,6 +23,8 @@ Typical use:
     >>> marked = domain.mark(asset, ("pan",))
     >>> [column.sensitive for column in marked.columns]
     [True, False]
+    >>> domain.restrict(asset, ("*.people",)).restricted
+    True
 """
 
 import dataclasses
@@ -28,11 +32,9 @@ import fnmatch
 import re
 from collections.abc import Mapping, Sequence
 
-from groundwork.core import errors
 from groundwork.core import values
 from groundwork.packs import pack
 
-COLUMNS = "columns"
 GLOSSARY = "glossary"
 METRICS = "metrics"
 SQL = ".sql"
@@ -67,23 +69,52 @@ def rules(packs: Sequence[pack.Pack]) -> tuple[str, ...]:
     Returns:
         Every pattern under each pack's sensitivity "columns", in
         lower case, once each, in pack order.
-
-    Raises:
-        groundwork.core.errors.Invalid: A pack's "columns" is not a
-            list of non-empty text.
     """
     found: dict[str, None] = {}
     for loaded in packs:
-        listed = loaded.sensitivity.get(COLUMNS, [])
-        if not isinstance(listed, list) or not all(
-            isinstance(rule, str) and rule.strip() for rule in listed
-        ):
-            raise errors.Invalid(
-                f"{loaded.name}: sensitivity columns must be a list of text"
-            )
-        for rule in listed:
+        for rule in loaded.sensitivity.columns:
             found.setdefault(rule.strip().lower())
     return tuple(found)
+
+
+def globs(packs: Sequence[pack.Pack]) -> tuple[str, ...]:
+    """Collects the asset globs the packs mark restricted.
+
+    Args:
+        packs: The loaded packs.
+
+    Returns:
+        Every glob under each pack's sensitivity "restricted", once
+        each, in pack order.
+    """
+    found = (
+        entry.asset
+        for loaded in packs
+        for entry in loaded.sensitivity.restricted
+    )
+    return tuple(dict.fromkeys(found))
+
+
+def restrict(asset: values.Asset, patterns: Sequence[str]) -> values.Asset:
+    """Marks an asset restricted when a glob matches its name.
+
+    Case is ignored. An asset the source already restricted stays
+    restricted; none is ever unrestricted.
+
+    Args:
+        asset: The asset.
+        patterns: Shell-style globs over asset names, from globs.
+
+    Returns:
+        The asset marked restricted, or the very same asset when it
+        already was or no glob matches.
+    """
+    if asset.restricted:
+        return asset
+    folded = asset.name.lower()
+    if any(fnmatch.fnmatchcase(folded, glob.lower()) for glob in patterns):
+        return dataclasses.replace(asset, restricted=True)
+    return asset
 
 
 def sensitive(name: str, patterns: Sequence[str]) -> bool:

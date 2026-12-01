@@ -25,9 +25,11 @@ metric concepts are published as people wrote them, under glossary/
 and metrics/, each metric with its .sql and .attest.sql files: their
 own generated and verified fields are kept, and a copy in the bundle
 that a person reviewed is never overwritten, only proposed a diff.
-Their sensitivity rules mark matching columns sensitive in drafts and
-joins, even where the source did not tag them; the binding's
-fingerprint is still the source's own, so watch sees no change.
+Their sensitivity rules mark matching columns sensitive and matching
+assets restricted in drafts and joins, even where the source did not
+mark them; the binding's fingerprint is still the source's own, so
+watch sees no change. Their redaction patterns are applied to every
+drafted concept's text before it is written.
 
 Typical use:
 
@@ -508,6 +510,9 @@ class Builder:
     ) -> list[str]:
         """Writes the drafted concepts, sparing human-reviewed ones.
 
+        Each concept's text is redacted by the packs' patterns first,
+        so the bundle and any proposed diff hold none of it.
+
         Args:
             tally: The running record; kept concepts, proposals and
                 failures are added to it.
@@ -517,7 +522,8 @@ class Builder:
             The concept IDs written.
         """
         written: list[str] = []
-        for fresh in tally.concepts:
+        for drafted in tally.concepts:
+            fresh = self.drafter.redact(drafted)
             old = existing.get(fresh.path)
             concept = merge(fresh, old)
             asset = fresh.binding.name if fresh.binding else ""
