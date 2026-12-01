@@ -1,0 +1,10 @@
+Groundwork
+Copyright 2026 The Groundwork Authors. All rights reserved.
+
+This repository includes a modified copy of a third-party file:
+
+  .pylintrc
+    Derived from the Pylint configuration published with the Google Python
+    style guide. Copyright 2018 Google LLC. Licensed under the Apache
+    License, Version 2.0. The original license header is retained in the
+    file; the modifications are described there.
