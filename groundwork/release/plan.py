@@ -20,9 +20,10 @@ Grants follow the same split. Behind IAP, the IAP service agent may
 invoke the service and each configured group may pass IAP; with
 run.invoker alone, each group may invoke the service. User mode
 grants people nothing, because the app validates its own tokens.
-The Scheduler's account may invoke the job in every mode. The exact
-flags of the add-iam-policy-binding commands are to be verified
-against the gcloud release in use.
+In every mode the Scheduler's account may run the job with its
+arguments overridden, which run.invoker does not allow: it holds
+run.jobsExecutorWithOverrides on the job. The Scheduler calls the
+Cloud Run Admin API with an OAuth token, as Google APIs require.
 
 The service and the job run as different accounts. The server's
 account answers questions as each caller's own credentials, so it
@@ -76,6 +77,8 @@ API = "https://run.googleapis.com/v2/projects/{}/locations/{}/jobs/{}:run"
 AGENT = "serviceAccount:service-{}@gcp-sa-iap.iam.gserviceaccount.com"
 INVOKER = "--role=roles/run.invoker"
 ACCESSOR = "--role=roles/iap.httpsResourceAccessor"
+EXECUTOR = "--role=roles/run.jobsExecutorWithOverrides"
+PLATFORM = "linux/amd64"
 NUMBER = re.compile(r"^[0-9]+$")
 
 
@@ -164,7 +167,8 @@ class Release:
         auth: How callers are authenticated: "oauth" in user mode,
             "iap" or "invoker" in group mode.
         scheduler: The service account Cloud Scheduler runs the job
-            as; it is granted run.invoker on the job.
+            as; it is granted run.jobsExecutorWithOverrides on the
+            job, since each trigger overrides the job's arguments.
         bundle: The bundle folder in the build context.
         instances: The most instances the service may scale to.
         schedule: The watch schedule, by source name, with "default"
@@ -254,7 +258,9 @@ class Release:
         """Lists the commands that build and push the image.
 
         The build bakes the bundle folder in through the BUNDLE build
-        argument and records the commit through COMMIT.
+        argument and records the commit through COMMIT. It targets
+        linux/amd64, the only platform Cloud Run runs, whatever the
+        machine that builds.
 
         Returns:
             The build and push steps.
@@ -265,6 +271,7 @@ class Release:
                 (
                     "docker",
                     "build",
+                    f"--platform={PLATFORM}",
                     f"--build-arg=BUNDLE={self.bundle}",
                     f"--build-arg=COMMIT={self.commit}",
                     f"--tag={self.tag}",
@@ -362,7 +369,8 @@ class Release:
         each group may pass IAP. With run.invoker alone, each group
         may invoke the service. User mode grants people nothing: the
         service admits everyone and the app validates its own tokens.
-        In every mode, the Scheduler's account may invoke the job.
+        In every mode, the Scheduler's account may run the job with
+        overridden arguments, which run.invoker alone does not allow.
 
         Returns:
             The grant steps, in that order.
@@ -409,17 +417,18 @@ class Release:
         job = ("gcloud", "run", "jobs", "add-iam-policy-binding", self.job)
         member = f"--member=serviceAccount:{self.scheduler}"
         steps.append(
-            self.grant("scheduler", (*job, *self.place(), member, INVOKER))
+            self.grant("scheduler", (*job, *self.place(), member, EXECUTOR))
         )
         return steps
 
     def trigger(self, source: str, schedule: str) -> Step:
         """Gives the command that schedules a source's watch.
 
-        The trigger calls the Cloud Run Admin API, as the Scheduler's
-        account, to run the job with its arguments overridden:
-        "watch" for the default schedule and "watch <source>" for a
-        named source.
+        The trigger POSTs to the Cloud Run Admin API's v2 jobs run
+        method with an OAuth token for the Scheduler's account, since
+        a googleapis.com target takes OAuth, not OIDC. The body
+        overrides the job's arguments: "watch" for the default
+        schedule and "watch <source>" for a named source.
 
         Args:
             source: The source name, or "default".

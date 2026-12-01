@@ -14,6 +14,7 @@ ACCOUNT = "server@acme.iam.gserviceaccount.com"
 LABELS = "--labels=commit=0123abc,config=c0ffee42"
 PLACE = ["--project=acme", "--region=us-central1"]
 INVOKER = "--role=roles/run.invoker"
+EXECUTOR = "--role=roles/run.jobsExecutorWithOverrides"
 SCHEDULED = [
     "gcloud",
     "run",
@@ -22,7 +23,7 @@ SCHEDULED = [
     "groundwork-job",
     *PLACE,
     f"--member=serviceAccount:{sample.SCHEDULER}",
-    INVOKER,
+    EXECUTOR,
     "--quiet",
 ]
 URI = (
@@ -44,6 +45,7 @@ def head(ingress: list[str]) -> list[list[str]]:
         [
             "docker",
             "build",
+            "--platform=linux/amd64",
             "--build-arg=BUNDLE=bundle",
             "--build-arg=COMMIT=0123abc",
             f"--tag={IMAGE}",
@@ -320,3 +322,22 @@ def test_traits() -> None:
     release = sample.release()
     assert release.tag == IMAGE
     assert release.labels == "commit=0123abc,config=c0ffee42"
+
+
+@pytest.mark.parametrize(
+    "access", [("user", "oauth"), ("group", "iap"), ("group", "invoker")]
+)
+def test_track(access: tuple[str, str]) -> None:
+    """Every gcloud command is on the GA track, and triggers use OAuth.
+
+    Args:
+        access: The access mode and auth of the release.
+    """
+    release = sample.release(*access)
+    commands = release.commands() + [
+        release.execute("watch"),
+        release.traffic("groundwork-00042-abc"),
+    ]
+    for command in commands:
+        assert command[1] not in ("alpha", "beta")
+        assert not any(arg.startswith("--oidc-") for arg in command)
