@@ -1,0 +1,16 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+.git
+.github
+.venv
+plan/
+tests/
+runs/
+htmlcov/
+.coverage
+**/__pycache__
+**/*.pyc
+.mypy_cache
+.pytest_cache
+.hypothesis
+.import_linter_cache
+.groundwork/cache
