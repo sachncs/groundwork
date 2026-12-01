@@ -58,6 +58,10 @@ AUTHORIZE = "/authorize"
 CALLBACK = "/callback"
 TOKEN = "/token"
 REGISTER = "/register"
+# How often a contended Firestore create is tried, and the base pause
+# between tries, in seconds.
+ATTEMPTS = 5
+PAUSE = 0.05
 RESOURCE = "/.well-known/oauth-protected-resource"
 METADATA = "/.well-known/oauth-authorization-server"
 SIGNIN = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -156,15 +160,25 @@ class Collection:
             key: The code's identifier.
             expiry: When the code expires, in seconds since the epoch.
 
+        Firestore aborts creates that contend for the same document. An
+        aborted create is retried a few times, and then refused: the
+        create succeeds for one caller only, so a retry either wins or
+        finds the document already made.
+
         Returns:
             True when this call created the document.
         """
         moment = datetime.datetime.fromtimestamp(expiry, datetime.timezone.utc)
-        try:
-            self.reference.document(key).create({"expiry": moment})
-        except exceptions.AlreadyExists:
-            return False
-        return True
+        for attempt in range(ATTEMPTS):
+            try:
+                self.reference.document(key).create({"expiry": moment})
+            except exceptions.AlreadyExists:
+                return False
+            except exceptions.Aborted:
+                time.sleep(PAUSE * (attempt + 1))
+                continue
+            return True
+        return False
 
 
 def collection(name: str, project: str | None = None) -> Collection:

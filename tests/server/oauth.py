@@ -668,3 +668,39 @@ def fault(kind: Callable[..., Any], message: str) -> Any:
         The exception.
     """
     return kind(message)
+
+
+def test_contention(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Aborted creates are retried, then refused, never raised.
+
+    Args:
+        monkeypatch: Removes the pause between tries.
+    """
+    monkeypatch.setattr(oauth, "PAUSE", 0.0)
+    outcomes: dict[str, list[Exception | None]] = {
+        "once": [fault(exceptions.Aborted, "once"), None],
+        "always": [fault(exceptions.Aborted, "always")] * oauth.ATTEMPTS,
+    }
+
+    def create(key: str) -> None:
+        """Replays the scripted outcome for a document.
+
+        Args:
+            key: The document name.
+
+        Raises:
+            exceptions.Aborted: The script says the create contended.
+        """
+        outcome = outcomes[key].pop(0)
+        if outcome is not None:
+            raise outcome
+
+    reference = types.SimpleNamespace(
+        document=lambda key: types.SimpleNamespace(
+            create=lambda fields: create(key)
+        )
+    )
+    store = oauth.Collection(reference)
+    assert store.claim("once", 1_800_000_300.0)
+    assert not store.claim("always", 1_800_000_300.0)
+    assert not outcomes["always"]
