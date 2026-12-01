@@ -49,7 +49,8 @@ sources:
 
 packs: []                      # domain packs, such as [finance]
 
-documents: {}                  # e.g. statements: {bucket: gs://x/}
+documents: {}                  # e.g. statements: {bucket: gs://x/,
+                               #   extractor: documentai, processor: ...}
 
 server:
   transport: streamable-http
@@ -61,6 +62,16 @@ server:
     window: 24h
     entries: 500
     size: 1048576
+  url: https://mcp.example.com # public base URL; the OAuth issuer
+  redirects: []                # client redirect URIs besides loopback
+  # Secrets are named, never written: an environment variable or a
+  # Secret Manager resource such as projects/p/secrets/name.
+  secret: GROUNDWORK_SECRET    # the token signing key
+  google: {client: GROUNDWORK_CLIENT, secret: GROUNDWORK_PASSWORD}
+  vault:                       # user mode: refresh tokens, sealed
+    collection: tokens
+    key: projects/example/locations/global/keyRings/gw/cryptoKeys/tokens
+  codes: codes                 # spends each authorization code once
 
 watch:
   schedule: {default: daily}
@@ -75,6 +86,8 @@ evaluation:
   runs: 3
   arms: [full, stripped, managed]
   limits: {bytes: 1073741824}
+  endpoints: {}                # by arm; full defaults to server.url
+  identities: {}               # e.g. restricted: {name: x@example.com}
 
 access:
   mode: user                   # user, group, or service (development)
@@ -88,7 +101,16 @@ deploy:
   project: example
   region: us-central1
   account: groundwork@example.iam.gserviceaccount.com
-  gate: {holdout: true, access: true}
+  scheduler: scheduler@example.iam.gserviceaccount.com
+  number: ""                   # the project number, for IAP
+  instances: 10
+  groups: []                   # group mode: the group emails granted
+  service: groundwork
+  job: groundwork-job
+  gate:
+    holdout: true
+    access: true
+    refusal: {accuracy: 0.9, wrong: 0.05}
 """
 
 

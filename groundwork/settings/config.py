@@ -33,6 +33,8 @@ from groundwork.core import errors
 from groundwork.core import values
 
 PATTERN = re.compile(r"^(\d+)([smhdw])$")
+VARIABLE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+SECRET = re.compile(r"^projects/[^/\s]+/secrets/[^/\s]+(/versions/[^/\s]+)?$")
 UNITS = {
     "s": datetime.timedelta(seconds=1),
     "m": datetime.timedelta(minutes=1),
@@ -66,7 +68,37 @@ def duration(text: object) -> datetime.timedelta:
     return int(match.group(1)) * UNITS[match.group(2)]
 
 
+def reference(text: str) -> str:
+    """Admits a reference to a secret, never the secret itself.
+
+    A reference is the name of an environment variable, such as
+    "GROUNDWORK_SECRET", or a Secret Manager resource, such as
+    "projects/acme/secrets/signing" with an optional "/versions/3".
+
+    Args:
+        text: The reference as written in the file.
+
+    Returns:
+        The reference, unchanged.
+
+    Raises:
+        ValueError: The text is neither form, so it may be a value.
+    """
+    if VARIABLE.match(text) or SECRET.match(text):
+        return text
+    raise ValueError(
+        "a secret is named by an environment variable or a Secret"
+        " Manager resource, never written into the file"
+    )
+
+
 Duration = Annotated[datetime.timedelta, pydantic.BeforeValidator(duration)]
+Reference = Annotated[str, pydantic.AfterValidator(reference)]
+Digits = Annotated[
+    str,
+    pydantic.BeforeValidator(str),
+    pydantic.StringConstraints(pattern=r"^[0-9]*$"),
+]
 Word = Annotated[str, pydantic.StringConstraints(pattern=r"^[a-z]+$")]
 
 
@@ -178,14 +210,24 @@ class Document(pydantic.BaseModel, extra="forbid", frozen=True):
     Attributes:
         bucket: Where the documents live, such as "gs://acme/".
         prefer: "xbrl" to prefer filings, "pdf" to read pages.
-        extractor: The extractor's name.
+        extractor: The extractor's name: "gemini", "documentai" or
+            "bigquery".
         dataset: The BigQuery dataset facts are loaded into.
+        processor: The Document AI Form Parser's resource name, for
+            the documentai extractor.
+        table: The object table over the bucket, for the bigquery
+            extractor.
+        connection: The BigQuery connection to the model, for the
+            bigquery extractor.
     """
 
     bucket: str
     prefer: Literal["xbrl", "pdf"] = "xbrl"
     extractor: str = ""
     dataset: str = ""
+    processor: str = ""
+    table: str = ""
+    connection: str = ""
 
 
 class Trust(pydantic.BaseModel, extra="forbid", frozen=True):
@@ -216,6 +258,30 @@ class Limits(pydantic.BaseModel, extra="forbid", frozen=True):
     size: int = pydantic.Field(default=1024 * 1024, gt=0)
 
 
+class Google(pydantic.BaseModel, extra="forbid", frozen=True):
+    """The server's own Google OAuth client, by reference only.
+
+    Attributes:
+        client: Names where the OAuth client ID is kept.
+        secret: Names where the OAuth client secret is kept.
+    """
+
+    client: Reference | None = None
+    secret: Reference | None = None
+
+
+class Vault(pydantic.BaseModel, extra="forbid", frozen=True):
+    """Where users' Google refresh tokens are kept, in user mode.
+
+    Attributes:
+        collection: The Firestore collection holding sealed tokens.
+        key: The Cloud KMS key that seals them, as a resource name.
+    """
+
+    collection: Word = "tokens"
+    key: str | None = None
+
+
 class Server(pydantic.BaseModel, extra="forbid", frozen=True):
     """The MCP server.
 
@@ -224,12 +290,25 @@ class Server(pydantic.BaseModel, extra="forbid", frozen=True):
         expose: False serves meaning only, with no data tools.
         trust: How unverified concepts are treated.
         limits: The caps every data call obeys.
+        url: The server's public base URL; the OAuth issuer.
+        redirects: Client redirect URIs allowed besides loopback.
+        secret: Names where the token signing key is kept.
+        google: The server's Google OAuth client, by reference.
+        vault: Where users' refresh tokens are kept.
+        codes: The Firestore collection that spends each
+            authorization code once.
     """
 
     transport: Literal["streamable-http", "stdio"] = "streamable-http"
     expose: bool = True
     trust: Trust = Trust()
     limits: Limits = Limits()
+    url: str | None = None
+    redirects: tuple[str, ...] = ()
+    secret: Reference | None = None
+    google: Google = Google()
+    vault: Vault = Vault()
+    codes: Word = "codes"
 
 
 class Watch(pydantic.BaseModel, extra="forbid", frozen=True):
@@ -273,6 +352,18 @@ class Budget(pydantic.BaseModel, extra="forbid", frozen=True):
     bytes: int = pydantic.Field(default=1024**3, gt=0)
 
 
+class Identity(pydantic.BaseModel, extra="forbid", frozen=True):
+    """A test identity that evaluation questions run as.
+
+    Attributes:
+        name: The account email the identity acts as.
+        groups: The groups it belongs to.
+    """
+
+    name: str
+    groups: tuple[str, ...] = ()
+
+
 class Evaluation(pydantic.BaseModel, extra="forbid", frozen=True):
     """How the harness evaluates the bundle.
 
@@ -284,6 +375,11 @@ class Evaluation(pydantic.BaseModel, extra="forbid", frozen=True):
         runs: Repetitions of each trial.
         arms: The arms compared.
         limits: The caps on data calls.
+        endpoints: The MCP endpoint each arm's agent calls, by arm;
+            the full arm defaults to the server's own.
+        managed: The managed arm's data agent resource name.
+        identities: The test identities, by the name questions use;
+            "default" serves questions that name none.
     """
 
     plan: str = "questions/plan.yaml"
@@ -293,6 +389,9 @@ class Evaluation(pydantic.BaseModel, extra="forbid", frozen=True):
     runs: int = pydantic.Field(default=3, gt=0)
     arms: tuple[Word, ...] = ("full", "stripped", "managed")
     limits: Budget = Budget()
+    endpoints: Mapping[Word, str] = pydantic.Field(default_factory=dict)
+    managed: str | None = None
+    identities: Mapping[Word, Identity] = pydantic.Field(default_factory=dict)
 
 
 class Access(pydantic.BaseModel, extra="forbid", frozen=True):
@@ -327,16 +426,31 @@ class Access(pydantic.BaseModel, extra="forbid", frozen=True):
         return self
 
 
+class Refusal(pydantic.BaseModel, extra="forbid", frozen=True):
+    """How well the product must decline, on holdout.
+
+    Attributes:
+        accuracy: The least share of unanswerable questions the
+            product must decline.
+        wrong: The most share of answerable questions it may decline.
+    """
+
+    accuracy: float = pydantic.Field(default=0.9, ge=0.0, le=1.0)
+    wrong: float = pydantic.Field(default=0.05, ge=0.0, le=1.0)
+
+
 class Gate(pydantic.BaseModel, extra="forbid", frozen=True):
     """What the deploy gate requires.
 
     Attributes:
         holdout: True to require the holdout evaluation to pass.
         access: True to require every authorization case to pass.
+        refusal: The abstention thresholds on holdout.
     """
 
     holdout: bool = True
     access: bool = True
+    refusal: Refusal = Refusal()
 
 
 class Deploy(pydantic.BaseModel, extra="forbid", frozen=True):
@@ -348,6 +462,17 @@ class Deploy(pydantic.BaseModel, extra="forbid", frozen=True):
         region: The region.
         account: The server's service account email.
         gate: What must pass before a deploy.
+        scheduler: The account Cloud Scheduler runs the job as.
+        number: The project number, which IAP's service agent needs.
+        instances: The most instances the service may scale to.
+        groups: The group emails granted access in group mode.
+        service: The Cloud Run service's name.
+        job: The Cloud Run job's name.
+        image: The untagged image repository; by default the
+            "groundwork" repository in the region's Artifact Registry.
+        auth: How callers are authenticated: "oauth" in user mode,
+            "iap" or "invoker" in group mode; by default oauth, or
+            iap when the project number is given.
     """
 
     target: Literal["cloudrun"] = "cloudrun"
@@ -355,6 +480,14 @@ class Deploy(pydantic.BaseModel, extra="forbid", frozen=True):
     region: str
     account: str
     gate: Gate = Gate()
+    scheduler: str | None = None
+    number: Digits = ""
+    instances: int = pydantic.Field(default=10, gt=0)
+    groups: tuple[str, ...] = ()
+    service: str = "groundwork"
+    job: str = "groundwork-job"
+    image: str | None = None
+    auth: Literal["oauth", "iap", "invoker"] | None = None
 
 
 class Config(pydantic.BaseModel, extra="forbid", frozen=True):

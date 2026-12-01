@@ -42,7 +42,21 @@ def test_roundtrip() -> None:
         template.write(path)
         loaded = config.load(path)
     assert loaded.access.mode == "user"
-    assert config.deployable(loaded).region == "us-central1"
+    deploy = config.deployable(loaded)
+    assert deploy.region == "us-central1"
+    assert deploy.scheduler and deploy.scheduler.endswith(".com")
+    assert (deploy.number, deploy.instances, deploy.groups) == ("", 10, ())
+    assert (deploy.service, deploy.job) == ("groundwork", "groundwork-job")
+    assert deploy.gate.refusal == config.Refusal(accuracy=0.9, wrong=0.05)
+    server = loaded.server
+    assert server.url == "https://mcp.example.com"
+    assert server.secret == "GROUNDWORK_SECRET"
+    assert server.google == config.Google(
+        client="GROUNDWORK_CLIENT", secret="GROUNDWORK_PASSWORD"
+    )
+    assert server.vault.key and server.vault.key.startswith("projects/")
+    assert server.codes == "codes" and server.redirects == ()
+    assert loaded.evaluation.endpoints == {}
 
 
 def test_keys() -> None:

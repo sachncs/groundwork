@@ -88,6 +88,8 @@ TRAILS = (
     ("server",),
     ("server", "trust"),
     ("server", "limits"),
+    ("server", "google"),
+    ("server", "vault"),
     ("watch",),
     ("evaluation",),
     ("evaluation", "split"),
@@ -95,6 +97,7 @@ TRAILS = (
     ("access",),
     ("deploy",),
     ("deploy", "gate"),
+    ("deploy", "gate", "refusal"),
 )
 
 
@@ -254,3 +257,65 @@ def test_unreadable() -> None:
             config.load(path)
     assert "mapping" in rejects(["version"])
     rejects({})
+
+
+def test_references() -> None:
+    """Secrets are named by a variable or a resource, never written."""
+    for name in ("SIGNING", "GROUNDWORK_SECRET", "projects/p/secrets/s"):
+        server = {"secret": name, "google": {"client": name, "secret": name}}
+        loaded = read(dict(MINIMAL, server=server))
+        assert loaded.server.secret == name
+        assert loaded.server.google.secret == name
+    versioned = "projects/p/secrets/s/versions/3"
+    assert read(dict(MINIMAL, server={"secret": versioned})).server.secret
+    for value in ("hunter2", "s3cr3t-value", "projects/p/keys/k", "lower"):
+        assert "never written" in rejects(
+            dict(MINIMAL, server={"secret": value})
+        )
+        rejects(dict(MINIMAL, server={"google": {"client": value}}))
+
+
+def test_additions() -> None:
+    """The server, gate and deploy additions default sensibly."""
+    loaded = read(MINIMAL)
+    assert loaded.server.url is None and loaded.server.redirects == ()
+    assert loaded.server.vault.collection == "tokens"
+    assert loaded.server.codes == "codes"
+    assert loaded.evaluation.endpoints == {}
+    assert loaded.evaluation.identities == {}
+    deploy = full()["deploy"]
+    for key in ("scheduler", "number", "groups", "service", "job"):
+        deploy.pop(key, None)
+    loaded = read(dict(MINIMAL, deploy=deploy))
+    assert loaded.deploy is not None
+    assert loaded.deploy.scheduler is None and loaded.deploy.number == ""
+    assert loaded.deploy.instances == 10 and loaded.deploy.auth is None
+    assert loaded.deploy.job == "groundwork-job"
+    assert loaded.deploy.gate.refusal == config.Refusal(
+        accuracy=0.9, wrong=0.05
+    )
+
+
+def test_deploy() -> None:
+    """The project number is digits; counts and shares are bounded."""
+    deploy = full()["deploy"]
+    assert read(dict(MINIMAL, deploy=dict(deploy, number=123))).deploy
+    rejects(dict(MINIMAL, deploy=dict(deploy, number="12a")))
+    rejects(dict(MINIMAL, deploy=dict(deploy, instances=0)))
+    rejects(dict(MINIMAL, deploy=dict(deploy, auth="password")))
+    refusal = {"refusal": {"accuracy": 1.5}}
+    rejects(dict(MINIMAL, deploy=dict(deploy, gate=refusal)))
+
+
+def test_identities() -> None:
+    """Test identities name an account and its groups."""
+    identities = {"restricted": {"name": "o@acme.com", "groups": ["x"]}}
+    loaded = read(dict(MINIMAL, evaluation={"identities": identities}))
+    assert loaded.evaluation.identities["restricted"].groups == ("x",)
+    rejects(dict(MINIMAL, evaluation={"identities": {"two_words": {}}}))
+    rejects(
+        dict(
+            MINIMAL,
+            evaluation={"identities": {"x": {"name": "a", "surprise": 1}}},
+        )
+    )
