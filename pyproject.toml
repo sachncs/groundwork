@@ -19,8 +19,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-agents = ["google-adk>=1.20"]
+agents = [
+    "anthropic[vertex]>=0.40",
+    "google-adk>=1.20",
+]
 documents = ["google-cloud-documentai>=2.30"]
+litellm = [
+    "litellm>=1.84",
+]
 
 [project.scripts]
 groundwork = "groundwork.cli.main:main"
