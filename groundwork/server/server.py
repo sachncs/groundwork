@@ -618,7 +618,7 @@ class Guard:
 
 def build(
     toolbox: tools.Tools | Toolbox,
-    authority: oauth.Authority,
+    authority: oauth.Authority | None,
     transport: str = TRANSPORT,
     authenticator: identity.Authenticator | None = None,
     journal: journals.Journal | None = None,
@@ -629,7 +629,8 @@ def build(
         toolbox: The tool logic, or a callable that gives it on every
             call, so a caller can replace the tools while the app
             serves, as the mutation self-test does.
-        authority: Issues and validates this server's tokens.
+        authority: Issues and validates this server's tokens; None
+            when another authenticator names every caller.
         transport: Must be "streamable-http": only HTTP carries the
             headers every call is authorized by.
         authenticator: Names each caller; by default a Bearer over
@@ -645,11 +646,18 @@ def build(
 
     Raises:
         groundwork.core.errors.Invalid: The transport is not
-            streamable HTTP.
+            streamable HTTP, or no authenticator and no authority
+            are given.
     """
     if transport != TRANSPORT:
         raise errors.Invalid(f"transport must be {TRANSPORT}")
-    gate = authenticator or identity.Bearer(authority)
+    gate: identity.Authenticator
+    if authenticator is not None:
+        gate = authenticator
+    elif authority is not None:
+        gate = identity.Bearer(authority)
+    else:
+        raise errors.Invalid("a bearer needs an authority")
     options: dict[str, Any] = {}
     if isinstance(gate, identity.Bearer):
         options = {
@@ -707,8 +715,9 @@ def mount(app: mcpserver.MCPServer, authority: oauth.Authority) -> None:
 
 def web(
     app: mcpserver.MCPServer,
-    authority: oauth.Authority,
+    authority: oauth.Authority | None,
     authenticator: identity.Authenticator | None = None,
+    url: str | None = None,
 ) -> applications.Starlette:
     """Serves the app as stateless streamable HTTP.
 
@@ -717,15 +726,25 @@ def web(
 
     Args:
         app: The app from build.
-        authority: Names the server's public URL.
+        authority: Names the server's public URL, unless url does;
+            None when another authenticator names every caller.
         authenticator: The one given to build. Any but a Bearer puts
             a guard in front that refuses, with 401, every request it
             cannot name a caller for.
+        url: The server's public URL; by default the authority's.
 
     Returns:
         The ASGI application, with the MCP endpoint at /mcp.
+
+    Raises:
+        groundwork.core.errors.Invalid: Neither a URL nor an
+            authority names the server's public URL.
     """
-    parts = urllib.parse.urlsplit(authority.config.url)
+    if url is None:
+        if authority is None:
+            raise errors.Invalid("the server needs its public URL")
+        url = authority.config.url
+    parts = urllib.parse.urlsplit(url)
     security = transport_security.TransportSecuritySettings(
         allowed_hosts=[parts.netloc],
         allowed_origins=[f"{parts.scheme}://{parts.netloc}"],
