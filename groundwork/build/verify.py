@@ -33,7 +33,7 @@ import datetime
 import re
 from collections.abc import Sequence
 
-from groundwork.bundle import bundle
+from groundwork.bundle import bundle as bundles
 from groundwork.core import errors
 from groundwork.core import values
 
@@ -68,8 +68,8 @@ def person(reviewer: str) -> bool:
     return not words & MACHINES and not local.endswith("bot")
 
 
-def verify(  # pylint: disable=redefined-outer-name
-    bundle: bundle.Bundle,
+def verify(
+    bundle: bundles.Bundle,
     paths: Sequence[str],
     reviewer: str,
     now: datetime.datetime,

@@ -45,7 +45,7 @@ from collections.abc import Callable, Mapping, Sequence
 from groundwork.build import drafts
 from groundwork.build import history as queries
 from groundwork.build import joins
-from groundwork.bundle import bundle
+from groundwork.bundle import bundle as bundles
 from groundwork.bundle import okf
 from groundwork.bundle import trust
 from groundwork.bundle import validation
@@ -250,7 +250,7 @@ class Builder:
         sources: Sequence[seams.Source],
         drafter: drafts.Drafter,
         joiner: Callable[[seams.Source], joins.Joiner],
-        bundle: bundle.Bundle,  # pylint: disable=redefined-outer-name
+        bundle: bundles.Bundle,
         validator: Callable[..., Sequence[validation.Problem]],
         history: Mapping[str, History] | None = None,
     ) -> None:
@@ -610,7 +610,7 @@ class Builder:
         file = self.bundle.file(concept.path)
         original = file.read_text(encoding="utf-8")
         drafted = okf.encode(concept, original)
-        name = concept.path + bundle.SUFFIX
+        name = concept.path + bundles.SUFFIX
         diff = difflib.unified_diff(
             original.splitlines(keepends=True),
             drafted.splitlines(keepends=True),
