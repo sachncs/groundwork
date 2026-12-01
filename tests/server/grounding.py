@@ -13,24 +13,6 @@ RECEIPT = values.Receipt(
 )
 
 
-def test_read() -> None:
-    """Numbers are read as a person would write them."""
-    found = grounding.read("₹1,23,456.50 and ($12) and -3, 4% in FY2025")
-    assert [statement.value for statement in found] == [
-        123456.5,
-        -12.0,
-        -3.0,
-        4.0,
-    ]
-    assert [statement.places for statement in found] == [2, 0, 0, 0]
-    assert [statement.percent for statement in found] == [
-        False,
-        False,
-        False,
-        True,
-    ]
-
-
 def test_check() -> None:
     """Exact, rounded and percentage restatements of receipts pass."""
     for text in (

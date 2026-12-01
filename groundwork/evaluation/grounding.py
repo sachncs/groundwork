@@ -16,23 +16,7 @@ For example:
     (12.5, -3.0)
 """
 
-import re
-
-PATTERN = re.compile(
-    r"""
-    (?<![\w.])
-    (?P<open>\(\s*)?
-    (?P<sign>[-−+])?\s*
-    [$€£¥₹]?\s*
-    (?P<inner>[-−])?
-    (?P<digits>\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)
-    (?P<exponent>[eE][-+]?\d+)?
-    (?!\d)
-    \s*%?
-    (?P<close>\s*\))?
-    """,
-    re.VERBOSE,
-)
+from groundwork.core import numbers as reader
 
 
 def numbers(text: str) -> tuple[float, ...]:
@@ -41,6 +25,8 @@ def numbers(text: str) -> tuple[float, ...]:
     Commas are dropped, a figure wrapped in parentheses is negative as
     in accounts, and percent and currency symbols are ignored. Digits
     glued to letters, such as the year in "FY2025", are not numbers.
+    The reading is groundwork.core.numbers.read, shared with the
+    server's grounding check.
 
     Args:
         text: The answer text.
@@ -48,16 +34,4 @@ def numbers(text: str) -> tuple[float, ...]:
     Returns:
         The numbers as floats, in the order they appear.
     """
-    found: list[float] = []
-    for match in PATTERN.finditer(text):
-        value = float(
-            match.group("digits").replace(",", "")
-            + (match.group("exponent") or "")
-        )
-        negative = match.group("sign") in ("-", "−") or bool(
-            match.group("inner")
-        )
-        if match.group("open") and match.group("close"):
-            negative = not negative
-        found.append(-value if negative else value)
-    return tuple(found)
+    return reader.read(text)

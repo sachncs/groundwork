@@ -11,7 +11,8 @@ A stated number matches a receipt value when it equals that value
 rounded to the decimals stated, so "1,234.6" matches 1234.5678. A
 number stated with a percent sign also matches a receipt fraction,
 so "12.5%" matches 0.125. Digits glued to letters, such as the year
-in "FY2025", are labels, not numbers.
+in "FY2025", are labels, not numbers. Numbers are read by
+groundwork.core.numbers, the reader evaluation shares.
 
 Typical use:
 
@@ -26,9 +27,9 @@ Typical use:
 """
 
 import dataclasses
-import re
 from collections.abc import Iterable
 
+from groundwork.core import numbers
 from groundwork.core import values
 
 RULE = """\
@@ -47,34 +48,6 @@ Grounding rule: every number in an answer must come from a receipt.
 """
 
 EPSILON = 1e-9
-PATTERN = re.compile(
-    r"""
-    (?<![\w.])
-    (?P<open>\(\s*)?
-    (?P<sign>[-−+])?\s*
-    [$€£¥₹]?\s*
-    (?P<digits>\d{1,3}(?:,\d{2,3})+(?:\.\d+)?|\d+(?:\.\d+)?)
-    (?![\w])
-    (?P<percent>\s*%)?
-    (?P<close>\s*\))?
-    """,
-    re.VERBOSE,
-)
-
-
-@dataclasses.dataclass(frozen=True, slots=True)
-class Statement:
-    """One number as an answer states it.
-
-    Attributes:
-        value: The number.
-        places: How many decimals were written.
-        percent: True when a percent sign followed it.
-    """
-
-    value: float
-    places: int
-    percent: bool = False
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -92,37 +65,7 @@ class Result:
     unmatched: tuple[float, ...]
 
 
-def read(text: str) -> tuple[Statement, ...]:
-    """Reads every number an answer states, as a person would.
-
-    Commas are dropped, a figure in parentheses is negative as in
-    accounts, and currency symbols are ignored.
-
-    Args:
-        text: The answer text.
-
-    Returns:
-        The stated numbers, in order.
-    """
-    found = []
-    for match in PATTERN.finditer(text):
-        digits = match.group("digits").replace(",", "")
-        value = float(digits)
-        negative = match.group("sign") in ("-", "−")
-        if match.group("open") and match.group("close"):
-            negative = not negative
-        places = len(digits.partition(".")[2])
-        found.append(
-            Statement(
-                value=-value if negative else value,
-                places=places,
-                percent=bool(match.group("percent")),
-            )
-        )
-    return tuple(found)
-
-
-def matches(statement: Statement, number: float) -> bool:
+def matches(statement: numbers.Mention, number: float) -> bool:
     """Reports whether a stated number restates a receipt value.
 
     Args:
@@ -154,12 +97,12 @@ def check(text: str, receipts: Iterable[values.Receipt]) -> Result:
         Whether every stated number came from a receipt, and which
         did not.
     """
-    numbers = [number for receipt in receipts for number in receipt.numbers()]
-    statements = read(text)
+    found = [number for receipt in receipts for number in receipt.numbers()]
+    statements = numbers.scan(text)
     unmatched = tuple(
         statement.value
         for statement in statements
-        if not any(matches(statement, number) for number in numbers)
+        if not any(matches(statement, number) for number in found)
     )
     return Result(
         passed=not unmatched,
