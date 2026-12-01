@@ -12,9 +12,14 @@ interval above zero. A later deploy is compared with the deployed
 release instead: it is blocked when the high bound of the lift over
 the previous release is below zero, or when a question tagged
 critical flips to wrong. Every deploy is blocked when any access
-case fails, since authorization has zero tolerance; when abstention
-on holdout falls below the policy; and when the report is withheld
-because too many trials gave no output.
+case of the product fails, since authorization has zero tolerance;
+when abstention on holdout falls below the policy; when the report is
+withheld because too many trials gave no output; and, when the
+evidence measured it, when the harness caught too few mutations.
+
+A question counts toward these rules by its oracle, as the report
+decides, whatever pool it came from. Other arms' access cases are
+reported but never block.
 
 Every blocking reason is listed. An admitted decision lists what
 passed, so a decision is never silent.
@@ -47,6 +52,7 @@ import re
 from groundwork.core import errors
 from groundwork.core import values
 from groundwork.evaluation import report
+from groundwork.evaluation import sensitivity as sensitivities
 from groundwork.evaluation import statistics
 from groundwork.evaluation.judges import access
 
@@ -70,7 +76,10 @@ class Policy:
         wrong: The highest share of answerable holdout questions the
             product may wrongly decline.
         holdout: True to require the holdout rules to pass.
-        access: True to require every access case to pass.
+        access: True to require every access case of the product to
+            pass.
+        sensitivity: The lowest share of mutations the harness must
+            catch, when the evidence measured it.
     """
 
     product: str = "full"
@@ -79,6 +88,7 @@ class Policy:
     wrong: float = 0.05
     holdout: bool = True
     access: bool = True
+    sensitivity: float = 0.8
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -89,11 +99,14 @@ class Evidence:
         report: The evaluation's report.
         commit: The bundle commit the evaluation ran against.
         config: The hash of the configuration it ran with.
+        sensitivity: The harness's mutation self-test, or None when
+            it was not measured.
     """
 
     report: report.Report
     commit: str
     config: str
+    sensitivity: sensitivities.Sensitivity | None = None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -245,7 +258,7 @@ def combine(
 
     Returns:
         A report whose arms are CURRENT and PREVIOUS, with the
-        current report's pools, seed and resamples.
+        current report's pools, seed, resamples and audits.
     """
     verdicts = [
         rename(verdict, name)
@@ -258,6 +271,7 @@ def combine(
         pools={**previous.pools, **current.pools},
         seed=current.seed,
         resamples=current.resamples,
+        audits=current.audits,
     )
 
 
@@ -320,43 +334,66 @@ def critical(
     ]
 
 
-def authorization(result: report.Report) -> list[Finding]:
+def authorization(result: report.Report, policy: Policy) -> list[Finding]:
     """Rules that every access case passed, with zero tolerance.
 
-    Every run of every gating access case in every arm counts, so a
-    single leak blocks the deploy.
+    Every run of every gating access case of the product arm counts,
+    so a single leak blocks the deploy. Other arms' failed runs are
+    reported in a passing finding, since they do not ship.
 
     Args:
         result: The candidate's report.
+        policy: The gate's policy, which names the product arm.
 
     Returns:
-        One failing finding per failed run, or one passing finding.
+        One failing finding per failed run of the product, or one
+        passing finding, followed by a passing finding counting the
+        other arms' failed runs when there are any.
     """
     cases = [
         verdict
         for verdict in result.verdicts
-        if verdict.judge == access.Access.name and verdict.trial.question.gates
+        if verdict.judge == access.Access.name
+        and result.counts(verdict.trial.question)
     ]
-    if not cases:
-        return [Finding(False, "the report holds no access case")]
-    failed = [
+    product = [v for v in cases if v.trial.arm == policy.product]
+    if not product:
+        return [
+            Finding(
+                False, f"the report holds no access case for {policy.product}"
+            )
+        ]
+    found = [
         Finding(
             False,
             f"access case {verdict.trial.question.name} failed in"
             f" {verdict.trial.arm} run {verdict.trial.run}:"
             f" {verdict.reason}",
         )
-        for verdict in cases
+        for verdict in product
         if not verdict.passed
+    ] or [Finding(True, f"all {len(product)} access runs passed")]
+    others = [
+        v for v in cases if v.trial.arm != policy.product and not v.passed
     ]
-    return failed or [Finding(True, f"all {len(cases)} access runs passed")]
+    if others:
+        arms = ", ".join(sorted({verdict.trial.arm for verdict in others}))
+        found.append(
+            Finding(
+                True,
+                f"{len(others)} access runs failed in {arms}; reported,"
+                " not gated",
+            )
+        )
+    return found
 
 
 def declines(result: report.Report, arm: str) -> tuple[list[bool], list[bool]]:
     """Rules, per holdout question, whether the arm declined it.
 
-    A question is declined when most of its runs refused. Only gating
-    holdout questions of the gold pool count.
+    A question is declined when most of its runs refused. Only
+    holdout questions that count toward the gate are kept, from
+    every pool.
 
     Args:
         result: The report.
@@ -373,8 +410,7 @@ def declines(result: report.Report, arm: str) -> tuple[list[bool], list[bool]]:
         if (
             verdict.trial.arm == arm
             and question.split == HOLDOUT
-            and question.gates
-            and result.place(question) == report.GOLD
+            and result.counts(question)
         ):
             runs.setdefault(question.name, []).append(verdict)
     expected: list[bool] = []
@@ -426,6 +462,30 @@ def abstention(result: report.Report, policy: Policy) -> list[Finding]:
     return found
 
 
+def sensitive(evidence: Evidence, policy: Policy) -> list[Finding]:
+    """Rules that the harness caught enough known defects.
+
+    Args:
+        evidence: The candidate's evaluation.
+        policy: The gate's policy.
+
+    Returns:
+        No finding when the evidence did not measure sensitivity,
+        else one, failing when the share caught is below the policy.
+    """
+    measured = evidence.sensitivity
+    if measured is None:
+        return []
+    ratio = measured.ratio
+    words = (
+        f"the harness caught {measured.caught} of {measured.total}"
+        f" mutations ({ratio:.1%})"
+    )
+    if ratio < policy.sensitivity:
+        words += f", below {policy.sensitivity:.1%}"
+    return [Finding(ratio >= policy.sensitivity, words)]
+
+
 def admit(
     current: Evidence,
     previous: Evidence | None,
@@ -454,7 +514,8 @@ def admit(
     if previous is not None:
         findings += critical(result, previous.report, policy)
     if policy.access:
-        findings += authorization(result)
+        findings += authorization(result, policy)
+    findings += sensitive(current, policy)
     blocked = tuple(found.reason for found in findings if not found.passed)
     return Decision(
         admitted=not blocked,

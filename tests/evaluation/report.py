@@ -1,6 +1,7 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 """Tests: report numbers and their renderings."""
 
+import dataclasses
 import json
 
 import pytest
@@ -92,6 +93,8 @@ def test_accuracy() -> None:
     assert result.accuracy("full", HOLDOUT) == 1.0
     assert result.accuracy("stripped", HOLDOUT) == 3 / 8
     assert result.accuracy("full", DEV) == 1.0
+    assert result.accuracy("stripped", DEV) == 0.5
+    assert result.accuracy("stripped", DEV, "gold") == 1.0
     assert result.accuracy("stripped", DEV, "synthetic") == 0.0
     with pytest.raises(errors.Invalid):
         result.accuracy("full", HOLDOUT, "synthetic")
@@ -103,7 +106,8 @@ def test_lift() -> None:
     interval = result.lift("full", "stripped", HOLDOUT)
     assert interval.estimate == 5 / 8
     assert 0 < interval.low <= interval.estimate <= interval.high
-    assert result.lift("full", "stripped", DEV).estimate == 0.0
+    assert result.lift("full", "stripped", DEV, "gold").estimate == 0.0
+    assert result.lift("full", "stripped", DEV).estimate == 0.5
     assert result.resolution("full", "stripped", HOLDOUT) == pytest.approx(
         1.645 * (5 / 8 / 8) ** 0.5
     )
@@ -176,9 +180,64 @@ def test_json() -> None:
     assert {entry["pool"] for entry in parsed["headline"]["accuracy"]} == {
         "gold",
         "synthetic",
+        report.ALL,
     }
     assert len(parsed["questions"]) == 11
     assert parsed["failures"][0]["reason"] == "expected 42, found [41.0]"
+
+
+def test_oracles() -> None:
+    """A question counts by its oracle and gates flag, not its pool."""
+    result = report.Report(
+        verdicts=(),
+        audits={
+            "sets": report.Audit(relations=True, passed=True),
+            "ranking": report.Audit(relations=True),
+        },
+    )
+    cases = [
+        ("construction", "test", True, True),
+        ("authority", "test", True, True),
+        ("construction", "test", False, False),
+        ("metamorphic", "test", True, False),
+        ("dual", "sets", True, True),
+        ("dual", "sets", False, False),
+        ("dual", "ranking", True, False),
+        ("dual", "retail", True, False),
+        ("dual", "needle", True, False),
+    ]
+    for oracle, family, gates, counted in cases:
+        question = values.Question(
+            name="q",
+            text="?",
+            family=family,
+            judge="number",
+            gold=values.Gold(kind="number", value=42, oracle=oracle),
+            gates=gates,
+        )
+        assert result.counts(question) == counted, (oracle, family, gates)
+
+
+def test_audited() -> None:
+    """Audited dual gold in the synthetic pool joins the headline."""
+    question = dataclasses.replace(
+        ask("s", HOLDOUT),
+        family="sets",
+        gold=values.Gold(kind="set", value=["a"], oracle="dual"),
+    )
+    found = verdicts(question, "full", True) + verdicts(
+        question, "stripped", False
+    )
+    pools = {"s": "synthetic"}
+    unaudited = report.Report(tuple(found), pools=pools, resamples=10)
+    assert unaudited.sections() == []
+    assert "| s | synthetic | holdout | no |" in unaudited.markdown()
+    audited = dataclasses.replace(
+        unaudited, audits={"sets": report.Audit(relations=True, passed=True)}
+    )
+    assert audited.sections() == [("synthetic", HOLDOUT)]
+    assert audited.accuracy("full", HOLDOUT) == 1.0
+    assert "| s | synthetic | holdout | yes |" in audited.markdown()
 
 
 def test_single() -> None:

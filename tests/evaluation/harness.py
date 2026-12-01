@@ -218,7 +218,8 @@ def test_run() -> None:
     assert len(result.verdicts) == 24
     assert result.pools["c"] == "adversarial"
     assert result.accuracy("full", values.Split.DEV) == 1.0
-    assert result.accuracy("stripped", values.Split.DEV) == 0.5
+    assert result.accuracy("stripped", values.Split.DEV) == 1 / 3
+    assert result.accuracy("stripped", values.Split.DEV, "gold") == 0.5
     assert result.accuracy("full", values.Split.DEV, "adversarial") == 1.0
     assert result.accuracy("stripped", values.Split.DEV, "adversarial") == 0.0
     assert result.flips("stripped", "full") == {

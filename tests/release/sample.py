@@ -13,6 +13,7 @@ CONFIG = "c0ffee42"
 GROUP = "analysts@acme.com"
 NUMBER = "123456789012"
 SCHEDULER = "scheduler@acme.iam.gserviceaccount.com"
+WORKER = "worker@acme.iam.gserviceaccount.com"
 HOLDOUT = values.Split.HOLDOUT
 Expectation = values.Expectation
 
@@ -130,6 +131,7 @@ def release(mode: str = "user", auth: str = "oauth") -> plan.Release:
         mode=mode,
         auth=auth,
         scheduler=SCHEDULER,
+        worker=WORKER,
         groups=(GROUP,) if mode == "group" else (),
         number=NUMBER if auth == "iap" else "",
     )

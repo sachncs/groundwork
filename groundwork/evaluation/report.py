@@ -4,9 +4,12 @@
 A report holds every verdict of a run and derives the numbers from
 them: accuracy per arm and split, the paired lift between two arms
 with its interval and resolution, the questions that flipped, and the
-run's health. Pools are never mixed, and questions marked as not
-gating are shown but left out of every gate number. When too many
-trials produced no output the headline is withheld.
+run's health. Accuracy and lift are shown per pool. A question
+counts toward the gate by its gold's oracle, wherever its pool is:
+construction and authority gold count, dual gold counts only once its
+family's metamorphic relations hold and its audit passed, and any
+question marked as not gating is shown but never counted. When too
+many trials produced no output the headline is withheld.
 
 For example:
 
@@ -36,8 +39,29 @@ from typing import Any
 from groundwork.core import errors
 from groundwork.core import values
 from groundwork.evaluation import statistics
+from groundwork.evaluation.families import metamorphic
 
 GOLD = "gold"
+ALL = "all"
+TRUSTED = frozenset({"construction", "authority"})
+DUAL = "dual"
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Audit:
+    """The checks one family's dual gold has passed.
+
+    Dual gold is two solvers agreeing, which alone never gates. It
+    gates only when both checks here passed.
+
+    Attributes:
+        relations: True when the family's metamorphic relations hold
+            on its gold.
+        passed: True when the sample people audited passed.
+    """
+
+    relations: bool = False
+    passed: bool = False
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -53,6 +77,8 @@ class Report:
             the trials of the verdicts.
         seed: The seed for bootstrap resampling.
         resamples: How many bootstrap resamples each lift draws.
+        audits: The checks each family's dual gold passed, by family
+            name. A family not listed has passed none.
     """
 
     verdicts: tuple[values.Verdict, ...]
@@ -60,6 +86,7 @@ class Report:
     trials: tuple[values.Trial, ...] = ()
     seed: int = 0
     resamples: int = 10000
+    audits: Mapping[str, Audit] = dataclasses.field(default_factory=dict)
 
     def arms(self) -> tuple[str, ...]:
         """Lists the arms in the order they first appear.
@@ -82,11 +109,35 @@ class Report:
         """
         return self.pools.get(question.name, GOLD)
 
+    def counts(self, question: values.Question) -> bool:
+        """Reports whether a question counts toward the gate.
+
+        The pool does not matter. A question marked as not gating
+        never counts. Construction and authority gold count. Dual
+        gold counts only when its family has metamorphic relations,
+        they hold, and its audit passed. Any other gold never counts.
+
+        Args:
+            question: A question of the run.
+
+        Returns:
+            True when the question gates.
+        """
+        if not question.gates:
+            return False
+        oracle = question.gold.oracle
+        if oracle in TRUSTED:
+            return True
+        if oracle != DUAL or not metamorphic.relations(question.family):
+            return False
+        audit = self.audits.get(question.family, Audit())
+        return audit.relations and audit.passed
+
     def outcomes(
         self,
         arm: str,
         split: values.Split | None = None,
-        pool: str | None = GOLD,
+        pool: str | None = None,
         gating: bool = True,
     ) -> dict[str, bool]:
         """Rules each question correct or not for one arm, by majority.
@@ -95,7 +146,8 @@ class Report:
             arm: The arm.
             split: The split to keep, or None for every split.
             pool: The pool to keep, or None for every pool.
-            gating: True to keep only questions that gate.
+            gating: True to keep only questions that count toward
+                the gate.
 
         Returns:
             Whether each question was correct, by question name, in
@@ -108,21 +160,21 @@ class Report:
                 verdict.trial.arm != arm
                 or (split is not None and question.split != split)
                 or (pool is not None and self.place(question) != pool)
-                or (gating and not question.gates)
+                or (gating and not self.counts(question))
             ):
                 continue
             runs.setdefault(question.name, []).append(verdict)
         return {name: statistics.majority(runs[name]) for name in sorted(runs)}
 
     def accuracy(
-        self, arm: str, split: values.Split, pool: str = GOLD
+        self, arm: str, split: values.Split, pool: str | None = None
     ) -> float:
         """Measures the share of gating questions an arm got right.
 
         Args:
             arm: The arm.
             split: The split.
-            pool: The pool.
+            pool: The pool, or None for every pool.
 
         Returns:
             The share of questions correct by majority of runs.
@@ -132,11 +184,16 @@ class Report:
         """
         found = self.outcomes(arm, split, pool)
         if not found:
-            raise errors.Invalid(f"no {pool} {split.value} questions")
+            where = pool or ALL
+            raise errors.Invalid(f"no {where} {split.value} questions")
         return sum(found.values()) / len(found)
 
     def pairs(
-        self, first: str, second: str, split: values.Split, pool: str
+        self,
+        first: str,
+        second: str,
+        split: values.Split,
+        pool: str | None = None,
     ) -> tuple[list[bool], list[bool]]:
         """Lines up two arms' outcomes on the gating questions both ran.
 
@@ -144,7 +201,7 @@ class Report:
             first: One arm.
             second: The other arm.
             split: The split.
-            pool: The pool.
+            pool: The pool, or None for every pool.
 
         Returns:
             Each arm's outcomes, question by question in name order.
@@ -155,7 +212,11 @@ class Report:
         return [one[name] for name in names], [two[name] for name in names]
 
     def lift(
-        self, first: str, second: str, split: values.Split, pool: str = GOLD
+        self,
+        first: str,
+        second: str,
+        split: values.Split,
+        pool: str | None = None,
     ) -> statistics.Interval:
         """Estimates how much more accurate one arm is than another.
 
@@ -163,7 +224,7 @@ class Report:
             first: The arm whose accuracy comes first.
             second: The arm it is compared with.
             split: The split.
-            pool: The pool.
+            pool: The pool, or None for every pool.
 
         Returns:
             The paired accuracy difference with its 90% interval.
@@ -176,7 +237,11 @@ class Report:
         return statistics.lift(one, two, self.seed, self.resamples)
 
     def resolution(
-        self, first: str, second: str, split: values.Split, pool: str = GOLD
+        self,
+        first: str,
+        second: str,
+        split: values.Split,
+        pool: str | None = None,
     ) -> float:
         """Gives the smallest lift these questions can resolve.
 
@@ -184,7 +249,7 @@ class Report:
             first: One arm.
             second: The other arm.
             split: The split.
-            pool: The pool.
+            pool: The pool, or None for every pool.
 
         Returns:
             The interval half-width implied by the discordant share.
@@ -259,23 +324,31 @@ class Report:
         """
         return self.health() > statistics.CEILING
 
-    def sections(self) -> list[tuple[str, values.Split]]:
+    def sections(self) -> list[tuple[str | None, values.Split]]:
         """Lists the pool and split pairs that hold gating questions.
 
+        When gating questions come from more than one pool, a section
+        of every pool together follows, since the gate weighs them
+        together.
+
         Returns:
-            The pairs, pools in first appearance and splits in order.
+            The pairs, pools in first appearance and splits in order;
+            None stands for every pool.
         """
         found = dict.fromkeys(
             (self.place(verdict.trial.question), verdict.trial.question.split)
             for verdict in self.verdicts
-            if verdict.trial.question.gates
+            if self.counts(verdict.trial.question)
         )
-        pools = dict.fromkeys(pool for pool, _ in found)
+        pools: list[str | None] = list(dict.fromkeys(p for p, _ in found))
+        if len(pools) > 1:
+            pools.append(None)
+        splits = {split for _, split in found}
         return [
             (pool, split)
             for pool in pools
             for split in values.Split
-            if (pool, split) in found
+            if (pool, split) in found or (pool is None and split in splits)
         ]
 
     def headline(self) -> dict[str, list[dict[str, Any]]]:
@@ -294,7 +367,7 @@ class Report:
                 if found:
                     accuracy.append(
                         {
-                            "pool": pool,
+                            "pool": pool or ALL,
                             "split": split.value,
                             "arm": arm,
                             "questions": len(found),
@@ -307,7 +380,7 @@ class Report:
                 interval = self.lift(arms[0], other, split, pool)
                 lifts.append(
                     {
-                        "pool": pool,
+                        "pool": pool or ALL,
                         "split": split.value,
                         "first": arms[0],
                         "second": other,
@@ -326,7 +399,8 @@ class Report:
 
         Returns:
             One entry per question in first appearance order, with its
-            pool, split, whether it gates, and runs passed per arm.
+            pool, split, whether it counts toward the gate, and runs
+            passed per arm.
         """
         found: dict[str, dict[str, Any]] = {}
         for verdict in self.verdicts:
@@ -337,7 +411,7 @@ class Report:
                     "name": question.name,
                     "pool": self.place(question),
                     "split": question.split.value,
-                    "gates": question.gates,
+                    "gates": self.counts(question),
                     "arms": {},
                 },
             )

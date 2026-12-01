@@ -7,10 +7,13 @@ import pytest
 
 from groundwork.core import errors
 from groundwork.core import values
+from groundwork.evaluation import report
+from groundwork.evaluation import sensitivity
 from groundwork.release import gate
 from tests.release import sample
 
 Expectation = values.Expectation
+NOACCESS = "the report holds no access case for full"
 
 
 def test_first() -> None:
@@ -110,7 +113,25 @@ def test_uncritical() -> None:
 
 
 def test_access() -> None:
-    """One failed access run blocks the deploy: zero tolerance."""
+    """One failed access run of the product blocks: zero tolerance."""
+    found = sample.healthy()
+    found.append(
+        sample.verdict(
+            "leak",
+            passed=False,
+            judge="access",
+            expect=Expectation.HIDDEN,
+        )
+    )
+    decision = gate.admit(sample.evidence(found), None)
+    assert not decision.admitted
+    assert decision.reasons == (
+        "access case leak failed in full run 0: wrong",
+    )
+
+
+def test_baseline() -> None:
+    """Another arm's failed access run is reported, never gated."""
     found = sample.healthy()
     found.append(
         sample.verdict(
@@ -122,8 +143,15 @@ def test_access() -> None:
         )
     )
     decision = gate.admit(sample.evidence(found), None)
-    assert not decision.admitted
-    assert decision.reasons == (
+    assert decision.admitted
+    assert "all 1 access runs passed" in decision.reasons
+    assert (
+        "1 access runs failed in stripped; reported, not gated"
+        in decision.reasons
+    )
+    product = gate.Policy(product="stripped", baseline="full", holdout=False)
+    blocked = gate.admit(sample.evidence(found), None, product)
+    assert blocked.reasons == (
         "access case leak failed in stripped run 0: wrong",
     )
 
@@ -132,7 +160,7 @@ def test_unaccessed() -> None:
     """A report with no access case cannot show access holds."""
     found = [v for v in sample.healthy() if v.judge != "access"]
     decision = gate.admit(sample.evidence(found), None)
-    assert decision.reasons == ("the report holds no access case",)
+    assert decision.reasons == (NOACCESS,)
     relaxed = gate.admit(
         sample.evidence(found), None, gate.Policy(access=False)
     )
@@ -150,7 +178,7 @@ def test_nongating() -> None:
         )
     )
     decision = gate.admit(sample.evidence(found), None)
-    assert decision.reasons == ("the report holds no access case",)
+    assert decision.reasons == (NOACCESS,)
 
 
 def test_refusals() -> None:
@@ -263,7 +291,7 @@ def test_silent() -> None:
 
 
 def test_pools() -> None:
-    """Abstention counts only the gold pool."""
+    """Gating questions count wherever their pool is."""
     found = sample.healthy()
     found.append(sample.verdict("w", passed=False, judge="refusal"))
     result = sample.evidence(found).report
@@ -271,5 +299,105 @@ def test_pools() -> None:
     decision = gate.admit(
         gate.Evidence(pooled, commit="0123abc", config="c0ffee42"), None
     )
-    assert decision.admitted
+    assert not decision.admitted
+    assert decision.reasons == (
+        "9.1% of answerable holdout questions were declined, above 5.0%",
+    )
+    moved = {f"q{index}": "synthetic" for index in range(10)}
+    lifted = dataclasses.replace(
+        sample.evidence(sample.healthy()).report, pools=moved
+    )
+    admitted = gate.admit(
+        gate.Evidence(lifted, commit="0123abc", config="c0ffee42"), None
+    )
+    assert admitted.admitted
+    assert any(
+        "lift of full over stripped is +100.0%" in r for r in admitted.reasons
+    )
     assert values.Split.HOLDOUT == gate.HOLDOUT
+
+
+def oracle(
+    verdicts: list[values.Verdict], name: str, family: str = "f"
+) -> list[values.Verdict]:
+    """Moves every verdict's question to another oracle and family.
+
+    Args:
+        verdicts: The verdicts.
+        name: The oracle's name.
+        family: The family's name.
+
+    Returns:
+        The verdicts, with each question's gold from that oracle.
+    """
+    moved = []
+    for verdict in verdicts:
+        question = verdict.trial.question
+        gold = dataclasses.replace(question.gold, oracle=name)
+        question = dataclasses.replace(question, gold=gold, family=family)
+        trial = dataclasses.replace(verdict.trial, question=question)
+        moved.append(dataclasses.replace(verdict, trial=trial))
+    return moved
+
+
+def test_oracles() -> None:
+    """Authority gold gates; metamorphic gold alone never does."""
+    authority = gate.admit(
+        sample.evidence(oracle(sample.healthy(), "authority")), None
+    )
+    assert authority.admitted
+    alone = gate.admit(
+        sample.evidence(oracle(sample.healthy(), "metamorphic")), None
+    )
+    assert not alone.admitted
+    assert "share no holdout question" in alone.reasons[0]
+
+
+def test_dual() -> None:
+    """Dual gold gates once its relations hold and it is audited."""
+    found = oracle(sample.healthy(), "dual", "sets")
+    unaudited = gate.admit(sample.evidence(found), None)
+    assert not unaudited.admitted
+    assert "share no holdout question" in unaudited.reasons[0]
+    for checks, admitted in (
+        (report.Audit(relations=True, passed=True), True),
+        (report.Audit(relations=True), False),
+        (report.Audit(passed=True), False),
+    ):
+        result = dataclasses.replace(
+            sample.evidence(found).report, audits={"sets": checks}
+        )
+        decision = gate.admit(
+            gate.Evidence(result, commit="0123abc", config="c0ffee42"), None
+        )
+        assert decision.admitted == admitted
+    lawless = oracle(sample.healthy(), "dual", "needle")
+    result = dataclasses.replace(
+        sample.evidence(lawless).report,
+        audits={"needle": report.Audit(relations=True, passed=True)},
+    )
+    decision = gate.admit(
+        gate.Evidence(result, commit="0123abc", config="c0ffee42"), None
+    )
+    assert not decision.admitted
+
+
+def test_sensitivity() -> None:
+    """A harness that catches too few mutations blocks the deploy."""
+    found = sample.evidence(sample.healthy())
+    for caught, total, admitted in (
+        (4, 5, True),
+        (3, 5, False),
+        (0, 0, False),
+    ):
+        measured = sensitivity.Sensitivity(caught, total)
+        evidence = dataclasses.replace(found, sensitivity=measured)
+        decision = gate.admit(evidence, None)
+        assert decision.admitted == admitted
+    low = dataclasses.replace(found, sensitivity=sensitivity.Sensitivity(3, 5))
+    assert gate.admit(low, None).reasons == (
+        "the harness caught 3 of 5 mutations (60.0%), below 80.0%",
+    )
+    lenient = gate.admit(low, None, gate.Policy(sensitivity=0.5))
+    assert lenient.admitted
+    assert not any("mutations" in r for r in gate.admit(found, None).reasons)
