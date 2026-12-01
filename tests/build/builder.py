@@ -1,0 +1,262 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+"""Tests: the build end to end, on a fake source and a temp bundle."""
+
+import datetime
+import pathlib
+import tempfile
+from collections.abc import Callable, Sequence
+
+import pytest
+
+from groundwork.build import builder
+from groundwork.build import drafts
+from groundwork.build import joins
+from groundwork.bundle import bundle
+from groundwork.bundle import validation
+from groundwork.core import errors
+from groundwork.core import seams
+from groundwork.core import values
+from tests.build import fakes
+
+ORDERS = "bigquery/acme/sales/orders"
+CUSTOMERS = "bigquery/acme/sales/customers"
+REVIEWED = """---
+type: BigQuery Table
+title: Orders
+description: Reviewed by a person.
+generated: {by: groundwork/gemini-x, at: 2026-11-01T00:00:00Z}
+verified:
+  - {by: human:ana, at: 2026-11-02T00:00:00Z}
+x-owner: ana
+---
+# Orders
+
+Written by hand.
+"""
+MACHINE = """---
+type: BigQuery Table
+title: Orders
+generated: {by: groundwork/gemini-x, at: 2026-11-01T00:00:00Z}
+x-owner: ana
+---
+# Orders
+"""
+
+
+def make(
+    root: pathlib.Path,
+    sources: Sequence[seams.Source],
+    scribe: fakes.Scribe | None = None,
+    clock: Callable[[], datetime.datetime] = fakes.clock,
+) -> builder.Builder:
+    """Builds a builder over a temp bundle.
+
+    Args:
+        root: The bundle folder.
+        sources: The sources.
+        scribe: The writer; a fresh Scribe when not given.
+        clock: The drafter's clock.
+
+    Returns:
+        The builder.
+    """
+    drafter = drafts.Drafter(scribe or fakes.Scribe(), "groundwork", clock)
+    return builder.Builder(
+        sources,
+        drafter,
+        joins.Joiner,
+        bundle.Bundle(root),
+        validation.validate,
+    )
+
+
+def plant(root: pathlib.Path, path: str, text: str) -> pathlib.Path:
+    """Writes a file into the bundle.
+
+    Args:
+        root: The bundle folder.
+        path: The concept ID.
+        text: The file text.
+
+    Returns:
+        The file.
+    """
+    file = root / (path + ".md")
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text, encoding="utf-8")
+    return file
+
+
+def test_build() -> None:
+    """A build writes valid drafts with bindings and joins."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        source = fakes.Warehouse(fakes.sales())
+        report = make(root, [source]).build("warehouse", fakes.NOW)
+        assert report.clean(), report
+        assert not report.problems
+        assert report.written == (CUSTOMERS, ORDERS)
+        assert report.calls == 2
+        shelf = bundle.Bundle(root)
+        orders = shelf.read(ORDERS)
+        assert orders.status is values.Status.DRAFT
+        assert orders.binding is not None
+        assert orders.binding.fingerprint == source.fingerprint(
+            source.assets[1]
+        )
+        assert orders.links == (CUSTOMERS,)
+        assert orders.extensions[joins.EXTENSION] == [
+            {
+                "column": "customer_id",
+                "target": "acme.sales.customers",
+                "field": "id",
+                "origin": "declared",
+            }
+        ]
+        assert "Built 2 concepts from warehouse." in (
+            (root / "log.md").read_text(encoding="utf-8")
+        )
+        assert (root / "bigquery" / "index.md").is_file()
+
+
+def test_human() -> None:
+    """A human-reviewed concept is kept as is, with a proposed diff."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        file = plant(root, ORDERS, REVIEWED)
+        source = fakes.Warehouse(fakes.sales())
+        report = make(root, [source]).build()
+        assert file.read_text(encoding="utf-8") == REVIEWED
+        assert report.kept == (ORDERS,)
+        assert report.written == (CUSTOMERS,)
+        (proposal,) = report.proposals
+        assert proposal.path == ORDERS
+        assert "-description: Reviewed by a person." in proposal.diff
+        assert "+description: Drafted text." in proposal.diff
+        assert report.clean()
+
+
+def test_preserved() -> None:
+    """Unknown keys survive a rebuild, and no-op rebuilds keep dates."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        plant(root, ORDERS, MACHINE)
+        source = fakes.Warehouse(fakes.sales())
+        make(root, [source]).build()
+        shelf = bundle.Bundle(root)
+        first = shelf.read(ORDERS)
+        assert first.extensions["x-owner"] == "ana"
+        assert first.generated == values.Event(
+            "groundwork/gemini-x", fakes.NOW
+        )
+        text = shelf.file(ORDERS).read_text(encoding="utf-8")
+        report = make(root, [source], clock=lambda: fakes.LATER).build()
+        assert report.written == (CUSTOMERS, ORDERS)
+        assert shelf.file(ORDERS).read_text(encoding="utf-8") == text
+        assert shelf.read(ORDERS).generated == first.generated
+
+
+def test_failures() -> None:
+    """Failures are listed per step and the rest is still built."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        broken = fakes.Warehouse([], "broken", errors.Denial("no access"))
+        source = fakes.Warehouse(fakes.sales())
+        scribe = fakes.Scribe(broken=["acme.sales.customers"])
+        report = make(root, [broken, source], scribe).build(builder.ALL)
+        steps = [(failure.source, failure.step) for failure in report.failures]
+        assert steps == [("broken", "survey"), ("warehouse", "draft")]
+        assert "Denial: no access" in report.failures[0].message
+        assert report.written == (ORDERS,)
+        assert not report.clean()
+
+
+class Faulty(joins.Joiner):
+    """A joiner whose every join fails."""
+
+    def join(
+        self, asset: values.Asset, assets: Sequence[values.Asset]
+    ) -> joins.Outcome:
+        """Fails.
+
+        Args:
+            asset: The child asset.
+            assets: Every asset of the source.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("profile unavailable")
+
+
+def test_joins() -> None:
+    """A failed join step is listed and the concept still written."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        source = fakes.Warehouse(fakes.sales())
+        build = make(root, [source])
+        build.joiner = Faulty
+        report = build.build()
+        assert [failure.step for failure in report.failures] == [
+            "joins",
+            "joins",
+        ]
+        assert report.written == (CUSTOMERS, ORDERS)
+
+
+def test_publish() -> None:
+    """Repeated paths and unwritable files are publish failures."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        twins = [
+            values.Asset("warehouse", "acme.sales.orders", "table"),
+            values.Asset("warehouse", "acme/sales/orders", "table"),
+        ]
+        report = make(root, [fakes.Warehouse(twins)]).build()
+        assert report.written == (ORDERS,)
+        assert [failure.step for failure in report.failures] == ["publish"]
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        (root / "bigquery").write_text("not a folder", encoding="utf-8")
+        report = make(root, [fakes.Warehouse(fakes.sales()[:1])]).build()
+        assert not report.written
+        assert [failure.step for failure in report.failures] == ["publish"]
+
+
+def test_choose() -> None:
+    """A build covers one named source or all; unknown names fail."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        first = fakes.Warehouse([], "first")
+        second = fakes.Warehouse([], "second")
+        build = make(root, [second, first])
+        assert build.choose(None) == [first, second]
+        assert build.choose("all") == [first, second]
+        assert build.choose("second") == [second]
+        with pytest.raises(errors.Invalid, match="no source"):
+            build.build("third")
+
+
+def test_clean() -> None:
+    """Validation errors make a report unclean; warnings do not."""
+    warning = validation.warning("a.md", "link", "broken")
+    error = validation.error("a.md", "syntax", "bad")
+    assert builder.Report(problems=(warning,)).clean()
+    assert not builder.Report(problems=(warning, error)).clean()
+
+
+def test_concept() -> None:
+    """Merging keeps a fresh draft as is when nothing was there."""
+    fresh = values.Concept(path=ORDERS, kind="BigQuery Table")
+    assert builder.merge(fresh, None) is fresh
+    assert builder.describe(ValueError("x")) == "ValueError: x"
+
+
+def test_unplaced() -> None:
+    """An asset with no usable concept ID is a listed draft failure."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        nameless = values.Asset("warehouse", "..", "table")
+        report = make(root, [fakes.Warehouse([nameless])]).build()
+        assert [failure.step for failure in report.failures] == ["draft"]
+        assert "no concept ID" in report.failures[0].message
