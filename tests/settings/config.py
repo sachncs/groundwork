@@ -1,0 +1,256 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+"""Tests: groundwork.yaml is parsed, validated and mapped."""
+
+import datetime
+import pathlib
+import tempfile
+from typing import Any
+
+import pydantic
+import pytest
+import yaml
+
+from groundwork.core import errors
+from groundwork.core import values
+from groundwork.settings import config
+from groundwork.settings import template
+
+MINIMAL: dict[str, Any] = {"version": "0.5"}
+
+
+def full() -> dict[str, Any]:
+    """Builds the starter configuration as a mapping.
+
+    Returns:
+        The template's parsed YAML.
+    """
+    document = yaml.safe_load(template.TEMPLATE)
+    assert isinstance(document, dict)
+    return document
+
+
+def read(document: object) -> config.Config:
+    """Writes a document to a file and loads it.
+
+    Args:
+        document: The YAML document to write.
+
+    Returns:
+        The loaded configuration.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        path = pathlib.Path(folder) / "groundwork.yaml"
+        path.write_text(yaml.safe_dump(document), encoding="utf-8")
+        return config.load(path)
+
+
+def rejects(document: object) -> str:
+    """Asserts a document is invalid and returns the message.
+
+    Args:
+        document: The YAML document to load.
+
+    Returns:
+        The message of the Invalid raised.
+    """
+    with pytest.raises(errors.Invalid) as caught:
+        read(document)
+    return str(caught.value)
+
+
+def test_minimal() -> None:
+    """Only the version is required; every block has defaults."""
+    loaded = read(MINIMAL)
+    assert loaded.access.mode == "user"
+    assert loaded.models.egress == "deny"
+    assert loaded.deploy is None
+    assert loaded.watch.schedule == {"default": "daily"}
+
+
+def test_full() -> None:
+    """The plan's full configuration block loads."""
+    loaded = read(full())
+    assert loaded.sources[0].history.days == 90
+    assert loaded.evaluation.split.holdout == 0.3
+    assert loaded.deploy is not None and loaded.deploy.gate.access
+
+
+# Each trail names a mapping inside the full configuration; an unknown
+# key placed there must be rejected.
+TRAILS = (
+    (),
+    ("bundle",),
+    ("models",),
+    ("models", "builder"),
+    ("models", "agent"),
+    ("sources", 0),
+    ("sources", 0, "history"),
+    ("server",),
+    ("server", "trust"),
+    ("server", "limits"),
+    ("watch",),
+    ("evaluation",),
+    ("evaluation", "split"),
+    ("evaluation", "limits"),
+    ("access",),
+    ("deploy",),
+    ("deploy", "gate"),
+)
+
+
+@pytest.mark.parametrize("trail", TRAILS)
+def test_unknown(trail: tuple[str | int, ...]) -> None:
+    """An unknown key is rejected at every level.
+
+    Args:
+        trail: The keys and indexes leading to one mapping.
+    """
+    document = full()
+    node: Any = document
+    for step in trail:
+        node = node[step]
+    node["surprise"] = 1
+    assert "surprise" in rejects(document)
+
+
+def test_documents() -> None:
+    """Document collections reject unknown keys and two-word names."""
+    document = dict(MINIMAL, documents={"statements": {"bucket": "gs://x/"}})
+    assert read(document).documents["statements"].prefer == "xbrl"
+    document["documents"]["statements"]["surprise"] = 1
+    rejects(document)
+    rejects(dict(MINIMAL, documents={"two_words": {"bucket": "gs://x/"}}))
+
+
+def test_words() -> None:
+    """Source, pack and arm names must be one lowercase word."""
+    rejects(dict(MINIMAL, sources=[{"name": "my_source", "kind": "logs"}]))
+    rejects(dict(MINIMAL, packs=["Finance"]))
+    rejects(dict(MINIMAL, evaluation={"arms": ["full-text"]}))
+
+
+def test_twice() -> None:
+    """Two sources cannot share a name."""
+    source = {"name": "warehouse", "kind": "bigquery"}
+    message = rejects(dict(MINIMAL, sources=[source, source]))
+    assert "twice" in message
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("300s", datetime.timedelta(seconds=300)),
+        ("15m", datetime.timedelta(minutes=15)),
+        ("24h", datetime.timedelta(hours=24)),
+        ("7d", datetime.timedelta(days=7)),
+        ("2w", datetime.timedelta(weeks=2)),
+        (datetime.timedelta(1), datetime.timedelta(1)),
+    ],
+)
+def test_duration(text: object, expected: datetime.timedelta) -> None:
+    """Durations are a count and one unit.
+
+    Args:
+        text: The duration as written.
+        expected: The parsed duration.
+    """
+    assert config.duration(text) == expected
+
+
+@pytest.mark.parametrize("text", ["24", "h", "1.5h", "7 d", "1y", 3600, None])
+def test_malformed(text: object) -> None:
+    """Anything else is not a duration.
+
+    Args:
+        text: A malformed duration.
+    """
+    with pytest.raises(ValueError):
+        config.duration(text)
+
+
+def test_durations() -> None:
+    """Durations in the file are parsed, and bad ones rejected."""
+    loaded = read(full())
+    assert loaded.watch.lease == datetime.timedelta(days=7)
+    assert loaded.watch.retention == datetime.timedelta(days=30)
+    assert loaded.access.cache == datetime.timedelta(seconds=300)
+    assert loaded.server.limits.window == datetime.timedelta(hours=24)
+    rejects(dict(MINIMAL, watch={"lease": "a week"}))
+    rejects(dict(MINIMAL, access={"cache": 300}))
+
+
+def test_mode() -> None:
+    """The mode is user, group or service; group needs accounts."""
+    for mode in ("user", "service"):
+        assert read(dict(MINIMAL, access={"mode": mode})).access.mode == mode
+    groups = {"analysts": "reader@example.com"}
+    loaded = read(dict(MINIMAL, access={"mode": "group", "groups": groups}))
+    assert loaded.access.groups == groups
+    rejects(dict(MINIMAL, access={"mode": "group"}))
+    rejects(dict(MINIMAL, access={"mode": "admin"}))
+
+
+def test_egress() -> None:
+    """Denied egress allows only gemini and claude providers."""
+    outside = {"provider": "openai", "model": "gpt"}
+    rejects(dict(MINIMAL, models={"egress": "open"}))
+    assert "Vertex" in rejects(dict(MINIMAL, models={"builder": outside}))
+    rejects(dict(MINIMAL, models={"agent": outside}))
+    claude = {"provider": "claude", "model": "claude-x"}
+    assert read(dict(MINIMAL, models={"agent": claude}))
+    allowed = {"egress": "allow", "builder": outside, "agent": outside}
+    assert read(dict(MINIMAL, models=allowed)).models.agent == (
+        config.Model(provider="openai", model="gpt")
+    )
+
+
+def test_deployable() -> None:
+    """Deploy refuses service mode and a missing deploy block."""
+    document = full()
+    deploy = config.deployable(read(document))
+    assert deploy.target == "cloudrun"
+    document["access"]["mode"] = "service"
+    with pytest.raises(errors.Invalid, match="service"):
+        config.deployable(read(document))
+    with pytest.raises(errors.Invalid, match="no deploy"):
+        config.deployable(read(MINIMAL))
+
+
+def test_limits() -> None:
+    """The server's limits map onto the core value."""
+    document = full()
+    document["server"]["limits"] = {
+        "rows": 5,
+        "bytes": 6,
+        "window": "1h",
+        "entries": 7,
+        "size": 8,
+    }
+    assert config.limits(read(document)) == values.Limits(
+        rows=5,
+        bytes=6,
+        window=datetime.timedelta(hours=1),
+        entries=7,
+        size=8,
+    )
+    assert config.limits(read(MINIMAL)) == values.Limits()
+
+
+def test_frozen() -> None:
+    """A loaded configuration cannot be changed."""
+    loaded = read(MINIMAL)
+    with pytest.raises(pydantic.ValidationError):
+        loaded.version = "9"  # type: ignore[misc]
+
+
+def test_unreadable() -> None:
+    """Missing files, bad YAML and non-mappings are invalid."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = pathlib.Path(folder) / "groundwork.yaml"
+        with pytest.raises(errors.Invalid):
+            config.load(path)
+        path.write_text("version: [", encoding="utf-8")
+        with pytest.raises(errors.Invalid):
+            config.load(path)
+    assert "mapping" in rejects(["version"])
+    rejects({})

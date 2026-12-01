@@ -1,0 +1,111 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+"""The starter groundwork.yaml that a new project begins from.
+
+write() puts a commented configuration in place. Every key is one
+word, every block is shown with its defaults, and config.load()
+accepts the file as written, so a project starts valid and is edited
+from there.
+
+Typical use:
+
+    >>> import pathlib, tempfile
+    >>> from groundwork.settings import config
+    >>> with tempfile.TemporaryDirectory() as folder:
+    ...     path = pathlib.Path(folder) / "groundwork.yaml"
+    ...     write(path)
+    ...     config.load(path).access.mode
+    'user'
+"""
+
+import os
+import pathlib
+
+from groundwork.core import errors
+
+TEMPLATE = """\
+# groundwork.yaml: every key is one word; nesting carries context.
+# Durations are a count and a unit: s, m, h, d or w. No secrets here.
+version: "0.5"
+
+bundle:
+  path: ./bundle               # the OKF folder, kept in Git
+  okf: "0.3"                   # written as okf_version in concepts
+  producer: groundwork
+
+models:
+  builder: {provider: gemini, model: gemini-x}
+  agent: {provider: gemini, model: gemini-x}    # evaluation only
+  temperature: 0
+  egress: deny                 # deny: only gemini or claude on Vertex
+
+sources:
+  - name: warehouse
+    kind: bigquery
+    projects: [example]
+    datasets: [sales]
+    history: {enabled: false, days: 90}   # opt in to query history
+  # - {name: requests, kind: logs, project: example, logs: [requests]}
+  # - {name: files, kind: storage, bucket: example, prefixes: [raw/]}
+
+packs: []                      # domain packs, such as [finance]
+
+documents: {}                  # e.g. statements: {bucket: gs://x/}
+
+server:
+  transport: streamable-http
+  expose: true                 # false serves meaning only, no data
+  trust: {strict: false}
+  limits:
+    rows: 100
+    bytes: 10737418240
+    window: 24h
+    entries: 500
+    size: 1048576
+
+watch:
+  schedule: {default: daily}
+  lease: 7d
+  merge: none                  # none or facts
+  retention: 30d
+
+evaluation:
+  plan: questions/plan.yaml
+  questions: questions/families.yaml
+  split: {holdout: 0.3, seed: 7}
+  runs: 3
+  arms: [full, stripped, managed]
+  limits: {bytes: 1073741824}
+
+access:
+  mode: user                   # user, group, or service (development)
+  visibility: iam
+  cache: 300s
+  sensitive: []
+  groups: {}                   # group mode: {group: service account}
+
+deploy:
+  target: cloudrun
+  project: example
+  region: us-central1
+  account: groundwork@example.iam.gserviceaccount.com
+  gate: {holdout: true, access: true}
+"""
+
+
+def write(path: str | os.PathLike[str]) -> None:
+    """Writes the starter configuration, refusing to overwrite.
+
+    Args:
+        path: Where to write groundwork.yaml.
+
+    Raises:
+        groundwork.core.errors.Invalid: A file already exists there,
+            or it cannot be written.
+    """
+    try:
+        with pathlib.Path(path).open("x", encoding="utf-8") as file:
+            file.write(TEMPLATE)
+    except FileExistsError as e:
+        raise errors.Invalid(f"{path} already exists") from e
+    except OSError as e:
+        raise errors.Invalid(f"{path}: {e}") from e
