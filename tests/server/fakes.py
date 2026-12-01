@@ -16,10 +16,13 @@ Typical use:
 
 import datetime
 import decimal
+import logging
 import pathlib
 import types
 from collections.abc import Mapping, Sequence
 from typing import Any
+
+from google.api_core import exceptions
 
 from groundwork.bundle import bundle
 from groundwork.core import errors
@@ -29,6 +32,7 @@ from groundwork.credentials import vault as vaults
 from groundwork.retrieval import search
 from groundwork.server import access
 from groundwork.server import directory as directories
+from groundwork.server import journal as journals
 from groundwork.server import parameters
 from groundwork.server import tools
 from groundwork.sources import bigquery
@@ -206,17 +210,24 @@ class Jobs:
         calls: Each submit's statement, parameters, credentials and
             dry flag.
         size: The bytes a dry run reports.
+        gone: BigQuery's not-found message every job fails with, if
+            set.
     """
 
-    def __init__(self, verdict: object = True, size: int = 10) -> None:
+    def __init__(
+        self, verdict: object = True, size: int = 10, gone: str = ""
+    ) -> None:
         """Creates the recorder.
 
         Args:
             verdict: What the attester returns.
             size: The bytes a dry run reports.
+            gone: When set, BigQuery's not-found message every job
+                fails with.
         """
         self.verdict = verdict
         self.size = size
+        self.gone = gone
         self.calls: list[
             tuple[str, tuple[parameters.Parameter, ...], object, bool]
         ] = []
@@ -240,9 +251,15 @@ class Jobs:
 
         Returns:
             An estimate, the attester's verdict, or one PAT row.
+
+        Raises:
+            google.api_core.exceptions.NotFound: A table is gone.
         """
         del limits  # Unused: the answers are fixed.
         self.calls.append((statement, tuple(bound), credentials, dry))
+        if self.gone:
+            missing: Any = exceptions.NotFound
+            raise missing(self.gone)
         if dry:
             return bigquery.Result(job="plan", bytes=self.size)
         if "attest" in statement:
@@ -339,6 +356,75 @@ class Logbook:
         return values.Receipt(
             source=self.name, statement=statement, rows=(("entry",),)
         )
+
+
+class Gone(Logbook):
+    """A source whose every query finds its table gone.
+
+    Attributes:
+        message: What the platform said.
+    """
+
+    def __init__(self, message: str, name: str = "warehouse") -> None:
+        """Creates the source.
+
+        Args:
+            message: What the platform says on every query.
+            name: The configured source name.
+        """
+        super().__init__(name)
+        self.message = message
+
+    def query(
+        self, statement: str, credentials: object, limits: values.Limits
+    ) -> values.Receipt:
+        """Records a statement and finds its table gone.
+
+        Args:
+            statement: The statement.
+            credentials: The caller's credentials.
+            limits: The caps; unused.
+
+        Raises:
+            groundwork.core.errors.Drift: Always.
+        """
+        del limits  # Unused: nothing runs.
+        self.calls.append((statement, credentials))
+        raise errors.Drift(self.message)
+
+
+class Lines(logging.Handler):
+    """Keeps every message logged to it.
+
+    Attributes:
+        lines: The messages, in order.
+    """
+
+    def __init__(self) -> None:
+        """Starts with no lines."""
+        super().__init__()
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Keeps one message.
+
+        Args:
+            record: The log record.
+        """
+        self.lines.append(record.getMessage())
+
+
+def journal() -> tuple[journals.Journal, Lines]:
+    """Builds a journal whose lines are kept, stamped at NOW.
+
+    Returns:
+        The journal and what it logged.
+    """
+    kept = Lines()
+    logger = logging.getLogger(f"tests.journal.{id(kept)}")
+    logger.addHandler(kept)
+    logger.propagate = False
+    return journals.Journal(logger, clock), kept
 
 
 class Memory:

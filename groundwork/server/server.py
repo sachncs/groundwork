@@ -16,6 +16,10 @@ front of the app that refuses any request the authenticator refuses.
 web() turns the app into a stateless streamable HTTP application, so
 any number of instances can serve behind a load balancer.
 
+A data call that finds a source drifted from the bundle answers with
+the tools' stale hint, and the journal logs one drift line for the
+watch job, without the caller's identity or statement.
+
 Tool results reach clients as JSON through plain(numbers=True).
 Numbers stay JSON numbers, so an agent and the evaluation's grounding
 read them as numbers; a table with decimal cells also carries their
@@ -62,6 +66,7 @@ from groundwork.core import errors
 from groundwork.core import values
 from groundwork.server import grounding
 from groundwork.server import identity
+from groundwork.server import journal as journals
 from groundwork.server import oauth
 from groundwork.server import tools
 
@@ -241,6 +246,7 @@ def answer(
     context: mcpserver.Context,
     gate: identity.Authenticator,
     work: Callable[[values.Principal], object],
+    journal: journals.Journal,
 ) -> dict[str, Any]:
     """Runs one tool as its caller and shapes the result.
 
@@ -248,6 +254,8 @@ def answer(
         context: The SDK's request context.
         gate: Names the caller.
         work: The tool's logic, given the caller.
+        journal: Logs a drift line when a data call finds a source
+            drifted from the bundle.
 
     Returns:
         The result as a JSON object.
@@ -255,10 +263,15 @@ def answer(
     Raises:
         mcp.server.mcpserver.exceptions.ToolError: The caller is not
             authenticated, or the tool refused; the message is the
-            reason, and hidden concepts read as not found.
+            reason, and hidden concepts read as not found. A drift's
+            message says which concept may be stale, and one drift
+            line is logged.
     """
     try:
         found = plain(work(caller(context, gate)), numbers=True)
+    except errors.Drift as error:
+        journal.drift(error)
+        raise exceptions.ToolError(str(error)) from error
     except errors.Error as error:
         raise exceptions.ToolError(str(error)) from error
     return found if isinstance(found, dict) else {"result": found}
@@ -303,6 +316,7 @@ def register(
     app: mcpserver.MCPServer,
     toolbox: Toolbox,
     gate: identity.Authenticator,
+    journal: journals.Journal,
 ) -> None:
     """Registers the six tools under one-word names.
 
@@ -311,6 +325,7 @@ def register(
         toolbox: Gives the tool logic; asked on every call, so the
             tools it gives may be replaced while the app serves.
         gate: Names each tool's caller.
+        journal: Logs the drift signal of a data call.
     """
 
     def search(
@@ -340,6 +355,7 @@ def register(
                     principal, query, kinds, source, limit
                 )
             },
+            journal,
         )
 
     def concept(context: mcpserver.Context, path: str) -> dict[str, Any]:
@@ -356,6 +372,7 @@ def register(
             context,
             gate,
             lambda principal: toolbox().concept(principal, path),
+            journal,
         )
 
     def related(
@@ -377,6 +394,7 @@ def register(
             lambda principal: {
                 "related": toolbox().related(principal, path, depth)
             },
+            journal,
         )
 
     def metric(
@@ -400,6 +418,7 @@ def register(
             lambda principal: toolbox().metric(
                 principal, path, parameters or {}
             ),
+            journal,
         )
 
     def query(
@@ -419,6 +438,7 @@ def register(
             context,
             gate,
             lambda principal: toolbox().query(principal, source, statement),
+            journal,
         )
 
     def about(context: mcpserver.Context) -> dict[str, Any]:
@@ -430,7 +450,7 @@ def register(
         Returns:
             The summary.
         """
-        return answer(context, gate, toolbox().about)
+        return answer(context, gate, toolbox().about, journal)
 
     functions: dict[str, Callable[..., dict[str, Any]]] = {
         "search": search,
@@ -601,6 +621,7 @@ def build(
     authority: oauth.Authority,
     transport: str = TRANSPORT,
     authenticator: identity.Authenticator | None = None,
+    journal: journals.Journal | None = None,
 ) -> mcpserver.MCPServer:
     """Builds the MCP app.
 
@@ -614,6 +635,9 @@ def build(
         authenticator: Names each caller; by default a Bearer over
             the authority. Only a Bearer authenticator gets the OAuth
             routes and the SDK's bearer check, from its authority.
+        journal: Logs the drift signal of a data call; by default
+            one JSON line on stdout, which Cloud Run ships to Cloud
+            Logging.
 
     Returns:
         The app, with the six tools, the grounding resource and, for
@@ -641,11 +665,12 @@ def build(
     app: mcpserver.MCPServer = mcpserver.MCPServer(
         NAME, instructions=grounding.RULE, **options
     )
+    signals = journal or journals.Journal()
     if isinstance(toolbox, tools.Tools):
         fixed = toolbox
-        register(app, lambda: fixed, gate)
+        register(app, lambda: fixed, gate, signals)
     else:
-        register(app, toolbox, gate)
+        register(app, toolbox, gate, signals)
 
     def rule() -> str:
         """Reads the grounding rule.

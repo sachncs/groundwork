@@ -21,6 +21,7 @@ from groundwork.core import values
 from groundwork.evaluation.arms import agent
 from groundwork.server import grounding
 from groundwork.server import identity
+from groundwork.server import journal
 from groundwork.server import oauth
 from groundwork.server import server
 from groundwork.server import tokens
@@ -317,7 +318,10 @@ def test_caller() -> None:
     context: Any = types.SimpleNamespace(request_context=request)
     with pytest.raises(exceptions.ToolError, match="bearer token"):
         server.answer(
-            context, identity.Bearer(trusted), lambda principal: principal
+            context,
+            identity.Bearer(trusted),
+            lambda principal: principal,
+            journal.Journal(),
         )
 
 
@@ -481,3 +485,37 @@ def test_development() -> None:
                     continue
                 summary = body(session.call("about"))
                 assert summary["counts"]["concepts"] == 4
+
+
+def test_drift() -> None:
+    """A drifted data call answers stale and logs one anonymous line."""
+    with tempfile.TemporaryDirectory() as folder:
+        kit, _, _ = fakes.toolbox(pathlib.Path(folder))
+        kit.sources["warehouse"] = fakes.Gone(
+            "Not found: Table acme:sales.orders"
+        )
+        signals, kept = fakes.journal()
+        trusted = authority()
+        mcp = server.build(kit, trusted, journal=signals)
+        with testclient.TestClient(
+            server.web(mcp, trusted), base_url=URL
+        ) as client:
+            session = Session(client, trusted.issue(ADA))
+            statement = "SELECT secret FROM acme.sales.orders"
+            stale = session.call(
+                "query", source="warehouse", statement=statement
+            )
+            missing = session.call("query", source="nowhere", statement="x")
+    assert stale["isError"] and missing["isError"]
+    text = stale["content"][0]["text"]
+    assert "may be stale" in text and "bigquery/acme/sales/orders" in text
+    assert len(kept.lines) == 1
+    line = kept.lines[0]
+    assert json.loads(line) == {
+        "event": "drift",
+        "source": "warehouse",
+        "asset": fakes.ORDERS,
+        "concept": "bigquery/acme/sales/orders",
+        "at": fakes.NOW.isoformat(),
+    }
+    assert ADA.name not in line and "secret" not in line

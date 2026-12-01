@@ -11,6 +11,12 @@ statement to the named source; metric runs an Attested Computation's
 SQL and then its attester, both with bound parameters, and reports
 whether the attestation passed.
 
+When a data call finds that a source no longer holds what the bundle
+describes, the source raises errors.Drift. The tools raise it again
+with a hint that the concept may be stale, naming the source, the
+asset and the concept they can tell it was about, so the server can
+log the signal the watch job reconciles from.
+
 This module knows nothing of MCP; server.py adapts it to a transport.
 
 Typical use:
@@ -37,7 +43,8 @@ Typical use:
 import dataclasses
 import hashlib
 import pathlib
-from collections.abc import Collection, Mapping
+import re
+from collections.abc import Collection, Mapping, Sequence
 
 from groundwork.bundle import bundle
 from groundwork.bundle import frontmatter
@@ -55,6 +62,7 @@ KIND = "Attested Computation"
 RUNTIME = "bigquery"
 LIMIT = 50
 SCRIPT = ".sql"
+COLON = re.compile(r":(?!//)")
 
 # Inside Tools the name search is a method, so annotations there name
 # the retrieval types through these aliases.
@@ -165,6 +173,33 @@ def passes(receipt: values.Receipt) -> bool:
     return bool(receipt.rows) and all(
         cell is True for row in receipt.rows for cell in row
     )
+
+
+def mentions(asset: str, text: str) -> int:
+    """Scores how plainly a text names an asset.
+
+    BigQuery writes a table as project:dataset.table in its errors,
+    so a colon not followed by "//" reads as a dot, and backticks are
+    ignored.
+
+    Args:
+        asset: The asset's fully qualified name.
+        text: A platform message, statement or SQL file.
+
+    Returns:
+        2 when the full name stands in the text, 1 when only a
+        BigQuery table's dataset.table does, else 0.
+    """
+    plain = COLON.sub(".", text).replace("`", "")
+    tail = "" if asset.endswith("/") else r"(?![\w])"
+    if re.search(rf"(?<![\w.]){re.escape(asset)}{tail}", plain):
+        return 2
+    parts = asset.split(".")
+    if len(parts) == 3 and all(parts):
+        short = re.escape(".".join(parts[1:]))
+        if re.search(rf"(?<![\w.]){short}(?![\w])", plain):
+            return 1
+    return 0
 
 
 def reference(value: object) -> str | None:
@@ -426,6 +461,8 @@ class Tools:
                 malformed, or its SQL or source cannot be found.
             groundwork.core.errors.Breach: A statement would write or
                 exceed a limit.
+            groundwork.core.errors.Drift: A table the SQL reads is
+                gone; the message says the metric may be stale.
         """
         concept = self.find(principal, path)
         if concept.kind != KIND:
@@ -443,23 +480,25 @@ class Tools:
         attester = self.script(concept, fields.get("attester"))
         executor = self.executor(concept)
         credentials = self.issue(principal)
-        receipt = executor.run(
-            computation,
-            parameters.used(bound, computation),
-            credentials,
-            self.limits,
-        )
-        receipts = [receipt]
-        attested = False
-        if attester is not None:
-            check = executor.run(
-                attester,
-                parameters.used(bound, attester),
-                credentials,
-                self.limits,
-            )
-            receipts.append(check)
-            attested = bool(runtime) and passes(check)
+        try:
+            receipts = [
+                executor.run(
+                    script,
+                    parameters.used(bound, script),
+                    credentials,
+                    self.limits,
+                )
+                for script in (computation, attester)
+                if script is not None
+            ]
+        except errors.Drift as error:
+            texts = (str(error), computation, attester or "")
+            raise self.drift(
+                principal, error, executor.name, texts, concept
+            ) from error
+        receipt = receipts[0]
+        attested = bool(runtime) and len(receipts) > 1
+        attested = attested and passes(receipts[-1])
         return Outcome(
             path=concept.path,
             columns=receipt.columns,
@@ -557,11 +596,113 @@ class Tools:
                 caller.
             groundwork.core.errors.Breach: The statement would write
                 or exceed a limit.
+            groundwork.core.errors.Drift: What the statement names is
+                gone; the message says which concept may be stale.
         """
         target = self.sources.get(source)
         if target is None:
             raise errors.Invalid(f"no source named {source!r}")
-        return target.query(statement, self.issue(principal), self.limits)
+        credentials = self.issue(principal)
+        try:
+            return target.query(statement, credentials, self.limits)
+        except errors.Drift as error:
+            texts = (str(error), statement)
+            raise self.drift(principal, error, source, texts) from error
+
+    def locate(
+        self, source: str, texts: Sequence[str]
+    ) -> values.Concept | None:
+        """Finds the concept bound to the asset a drift is about.
+
+        The texts are read in order, most precise first; the first
+        that plainly names exactly one asset of the source decides.
+
+        Args:
+            source: The source the drift was seen on.
+            texts: The platform's message, then the statement or SQL.
+
+        Returns:
+            The first concept, in OKF's conflict order, bound to that
+            asset, or None when no text names exactly one asset.
+        """
+        bound = [
+            concept
+            for concept in self.engine.concepts.values()
+            if concept.binding is not None and concept.binding.source == source
+        ]
+        now = self.engine.clock()
+        for text in texts:
+            scores = {
+                concept.path: mentions(concept.binding.name, text)
+                for concept in bound
+                if concept.binding is not None
+            }
+            best = max(scores.values(), default=0)
+            chosen = [
+                concept for concept in bound if scores[concept.path] == best
+            ]
+            names = {
+                concept.binding.name
+                for concept in chosen
+                if concept.binding is not None
+            }
+            if best and len(names) == 1:
+                hits = [
+                    self.engine.hit(each.path, 0.0, now) for each in chosen
+                ]
+                first = min(hits, key=search.rank)
+                return self.engine.concepts[first.path]
+        return None
+
+    def drift(
+        self,
+        principal: values.Principal,
+        error: errors.Drift,
+        source: str,
+        texts: Sequence[str],
+        subject: values.Concept | None = None,
+    ) -> errors.Drift:
+        """Words a drift as a stale hint and names where it was seen.
+
+        A metric's drift is about the metric itself, which the caller
+        has already found. A query's is about the concept bound to
+        the asset the platform's message or the statement names. It
+        is named to the caller only when they may see it; as its
+        asset is gone, that holds while their last grant on it is
+        remembered. Otherwise the hint names no concept, exactly as
+        for a concept that does not exist.
+
+        Args:
+            principal: The caller.
+            error: The source's drift.
+            source: The source it was seen on.
+            texts: The platform's message, then the statement or SQL,
+                read only to find the asset; never kept.
+            subject: The metric the call ran, if any.
+
+        Returns:
+            A drift whose message says the concept may be stale, and
+            which carries the source, asset and concept path.
+        """
+        found = self.locate(source, texts)
+        concept = subject or found
+        asset = None
+        for holder in (found, subject):
+            if asset is None and holder and holder.binding is not None:
+                asset = holder.binding.name
+        path = concept.path if concept is not None else None
+        named = subject is not None or (
+            found is not None and self.visibility.visible(principal, found)
+        )
+        stale = f"concept {path!r}" if named else "a concept"
+        return errors.Drift(
+            f"source {source!r} no longer matches the bundle, so"
+            f" {stale} may be stale until the watcher reconciles it:"
+            f" {error}",
+            source=source,
+            asset=asset,
+            concept=path,
+        )
 
     def about(self, principal: values.Principal) -> Summary:
         """Describes the bundle as the caller sees it.

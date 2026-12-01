@@ -264,3 +264,51 @@ def test_about() -> None:
         assert tools.digest(root) != kit.sha
         (root / "index.md").unlink()
         assert kit.version() == ""
+
+
+def test_stale() -> None:
+    """A gone table answers with a stale hint naming what it may."""
+    with tempfile.TemporaryDirectory() as folder:
+        kit, _, _ = fakes.toolbox(pathlib.Path(folder))
+        gone = fakes.Gone("Not found: Table acme:sales.orders was not found")
+        kit.sources["warehouse"] = gone
+        statement = "SELECT * FROM `acme.sales.orders`"
+        caught = pytest.raises(
+            errors.Drift, kit.query, ADA, "warehouse", statement
+        ).value
+        assert "may be stale" in str(caught)
+        assert "'bigquery/acme/sales/orders'" in str(caught)
+        assert (caught.source, caught.asset, caught.concept) == (
+            "warehouse",
+            fakes.ORDERS,
+            "bigquery/acme/sales/orders",
+        )
+        gone.message = "Not found: Dataset acme:hr"
+        statement = "SELECT * FROM acme.hr.salaries"
+        caught = pytest.raises(
+            errors.Drift, kit.query, ADA, "warehouse", statement
+        ).value
+        assert "a concept may be stale" in str(caught)
+        assert "salaries" not in str(caught)
+        assert caught.concept == "bigquery/acme/hr/salaries"
+        statement = "SELECT * FROM acme.hr.salaries, acme.sales.orders"
+        caught = pytest.raises(
+            errors.Drift, kit.query, ADA, "warehouse", statement
+        ).value
+        assert (caught.asset, caught.concept) == (None, None)
+
+
+def test_drifted() -> None:
+    """A metric whose table is gone says the metric may be stale."""
+    with tempfile.TemporaryDirectory() as folder:
+        jobs = fakes.Jobs(gone="Not found: Table acme:sales.orders")
+        kit, _, _ = fakes.toolbox(pathlib.Path(folder), jobs)
+        caught = pytest.raises(
+            errors.Drift, kit.metric, ADA, "metrics/pat", GIVEN
+        ).value
+        assert "concept 'metrics/pat' may be stale" in str(caught)
+        assert (caught.source, caught.asset, caught.concept) == (
+            "warehouse",
+            fakes.ORDERS,
+            "metrics/pat",
+        )
