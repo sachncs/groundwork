@@ -364,12 +364,16 @@ class Gold:
         value: The expected value: rows, a number, members or order.
         tolerance: Allowed absolute difference for numbers.
         oracle: "construction", "authority", "dual" or "metamorphic".
+        terms: The related gold quantities the family's metamorphic
+            relations are checked on, by the names they use; empty
+            when none were computed.
     """
 
     kind: str
     value: object
     tolerance: float = 0.0
     oracle: str = "construction"
+    terms: Mapping[str, float] = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
