@@ -9,9 +9,13 @@ own: an HS256 JWT whose audience is this server. Every MCP request
 is then checked by validate. A Google token, or any token this server
 did not sign, is refused, so a client's token is never passed on.
 
-The flow is stateless. The pending request travels to Google and back
-inside a signed state token, and the authorization code is a signed,
-short-lived token bound to the client's PKCE challenge.
+Clients register themselves (RFC 7591) and get a client ID that is a
+signed token listing their redirect URIs, so registration needs no
+storage; only loopback and configured redirect URIs may register. The
+pending request travels to Google and back inside a signed state
+token, and the authorization code is a signed, short-lived token bound
+to the client's PKCE challenge. Each code carries a random identifier
+that Spent claims when the code is redeemed, so a code works once.
 
 Endpoints take the request's parameters and return a Reply, so this
 module knows nothing of the HTTP framework.
@@ -32,13 +36,16 @@ Typical use:
 """
 
 import dataclasses
+import datetime
 import hashlib
+import secrets
 import time
 import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
+from google.api_core import exceptions
 
 from groundwork.core import errors
 from groundwork.core import values
@@ -50,6 +57,7 @@ ENDPOINT = "/mcp"
 AUTHORIZE = "/authorize"
 CALLBACK = "/callback"
 TOKEN = "/token"
+REGISTER = "/register"
 RESOURCE = "/.well-known/oauth-protected-resource"
 METADATA = "/.well-known/oauth-authorization-server"
 SIGNIN = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -60,8 +68,121 @@ LIFETIME = 3600
 PENDING = 600
 CODE = 300
 RENEWAL = 30 * 24 * 3600
+TENURE = 365 * 24 * 3600
+URIS = 10
 LENGTH = 32
 LOOPBACK = ("localhost", "127.0.0.1", "::1")
+
+
+# The Claims protocol states its contract in docstrings, so its stub
+# documents a return its body cannot show.
+# pylint: disable=redundant-returns-doc
+
+
+class Claims(Protocol):
+    """Where the identifiers of redeemed codes are recorded.
+
+    Contract:
+        claim is atomic: of any number of concurrent claims of one
+        key, exactly one returns True. A claim may be forgotten only
+        after its expiry, when the code it records is dead anyway.
+    """
+
+    def claim(self, key: str, expiry: float) -> bool:
+        """Records a key unless it is already recorded.
+
+        Args:
+            key: The code's identifier.
+            expiry: When the code expires, in seconds since the epoch.
+
+        Returns:
+            True when this call recorded the key first.
+        """
+        ...
+
+
+class Spent:
+    """Remembers which authorization codes were already redeemed.
+
+    Attributes:
+        store: Records claimed code identifiers atomically.
+    """
+
+    def __init__(self, store: Claims) -> None:
+        """Creates the record.
+
+        Args:
+            store: Records claimed code identifiers atomically.
+        """
+        self.store = store
+
+    def spend(self, key: str, expiry: float) -> bool:
+        """Spends a code, once.
+
+        Args:
+            key: The code's identifier.
+            expiry: When the code expires, in seconds since the epoch.
+
+        Returns:
+            True the first time the code is spent, False after.
+        """
+        return bool(key) and self.store.claim(key, expiry)
+
+
+class Collection:
+    """A claims store over one Firestore collection.
+
+    Each claim creates a document named by the key. Firestore's create
+    fails when the document exists, which makes a claim atomic. The
+    expiry field holds the code's expiry, for a Firestore TTL policy
+    to delete spent records once they no longer matter.
+
+    Attributes:
+        reference: The Firestore collection reference.
+    """
+
+    def __init__(self, reference: Any) -> None:
+        """Creates the store.
+
+        Args:
+            reference: A google.cloud.firestore CollectionReference.
+        """
+        self.reference = reference
+
+    def claim(self, key: str, expiry: float) -> bool:
+        """Creates the key's document unless it exists.
+
+        Args:
+            key: The code's identifier.
+            expiry: When the code expires, in seconds since the epoch.
+
+        Returns:
+            True when this call created the document.
+        """
+        moment = datetime.datetime.fromtimestamp(expiry, datetime.timezone.utc)
+        try:
+            self.reference.document(key).create({"expiry": moment})
+        except exceptions.AlreadyExists:
+            return False
+        return True
+
+
+def collection(name: str, project: str | None = None) -> Collection:
+    """Builds the claims store over a real Firestore collection.
+
+    Imports the Firestore client library on first use.
+
+    Args:
+        name: The collection's name.
+        project: The Google Cloud project, or None for the default.
+
+    Returns:
+        The store.
+    """
+    # pylint: disable-next=import-outside-toplevel
+    from google.cloud import firestore
+
+    return Collection(firestore.Client(project=project).collection(name))
 
 
 def nobody(name: str) -> tuple[str, ...]:
@@ -248,6 +369,7 @@ class Authority:
         exchange: Trades a Google code and callback URL for a Grant.
         clock: Reads the current time in seconds since the epoch.
         directory: Finds the groups of a user by email.
+        spent: Records redeemed codes, so each works once.
         key: The signing key as bytes.
         audience: The MCP endpoint URL, the audience of every token.
     """
@@ -259,6 +381,7 @@ class Authority:
         exchange: Callable[[str, str], Grant] | None,
         clock: Callable[[], float] = time.time,
         directory: Callable[[str], Sequence[str]] = nobody,
+        spent: Spent | None = None,
     ) -> None:
         """Creates the facade.
 
@@ -270,6 +393,8 @@ class Authority:
                 Google.exchange; None when the server only validates.
             clock: Reads the current time in seconds.
             directory: Finds a user's groups by email.
+            spent: Records redeemed codes; None refuses every code,
+                since single use could not be enforced.
 
         Raises:
             groundwork.core.errors.Invalid: The secret is shorter than
@@ -289,6 +414,7 @@ class Authority:
         self.exchange = exchange
         self.clock = clock
         self.directory = directory
+        self.spent = spent
         self.audience = config.url.rstrip("/") + ENDPOINT
 
     def resource(self) -> dict[str, object]:
@@ -314,6 +440,7 @@ class Authority:
             "issuer": issuer,
             "authorization_endpoint": issuer + AUTHORIZE,
             "token_endpoint": issuer + TOKEN,
+            "registration_endpoint": issuer + REGISTER,
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],
@@ -324,8 +451,8 @@ class Authority:
         """Signs a token of one use for this server.
 
         Args:
-            use: "access", "refresh", "state" or "code"; a token is
-                accepted only for its own use.
+            use: "access", "refresh", "state", "code" or "client";
+                a token is accepted only for its own use.
             life: Seconds until it expires.
             claims: The claims particular to the token.
 
@@ -439,6 +566,63 @@ class Authority:
         parts = urllib.parse.urlsplit(redirect)
         return parts.scheme == "http" and parts.hostname in LOOPBACK
 
+    def register(self, fields: Mapping[str, object]) -> Reply:
+        """Registers a public client (RFC 7591), without storage.
+
+        Args:
+            fields: The client metadata, as parsed JSON.
+
+        Returns:
+            A 201 reply whose client ID is a signed token listing the
+            redirect URIs, or an error reply.
+        """
+        listed = fields.get("redirect_uris")
+        if (
+            not isinstance(listed, list)
+            or not 0 < len(listed) <= URIS
+            or not all(isinstance(uri, str) for uri in listed)
+        ):
+            return refusal("invalid_client_metadata", "list redirect_uris")
+        redirects = [str(uri) for uri in listed]
+        if not all(self.allowed(uri) for uri in redirects):
+            return refusal(
+                "invalid_redirect_uri",
+                "only loopback or allowed redirect URIs may register",
+            )
+        return Reply(
+            201,
+            body={
+                "client_id": self.sign(
+                    "client", TENURE, {"redirects": redirects}
+                ),
+                "client_id_issued_at": int(self.clock()),
+                "redirect_uris": redirects,
+                "token_endpoint_auth_method": "none",
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+            },
+        )
+
+    def redirects(self, client: str) -> tuple[str, ...]:
+        """Reads the redirect URIs a client ID was registered with.
+
+        Args:
+            client: The client ID, a token register signed.
+
+        Returns:
+            The registered URIs, or none when the ID is not one this
+            server issued, has expired or was altered.
+        """
+        try:
+            listed = self.read(client, "client").get("redirects")
+        except errors.Denial:
+            return ()
+        return (
+            tuple(str(uri) for uri in listed or ())
+            if isinstance(listed, list)
+            else ()
+        )
+
     def authorize(self, fields: Mapping[str, str]) -> Reply:
         """Starts sign-in: sends the user to Google for consent.
 
@@ -451,7 +635,9 @@ class Authority:
         """
         client = fields.get("client_id", "")
         redirect = fields.get("redirect_uri", "")
-        if not client or not self.allowed(redirect):
+        if redirect not in self.redirects(client) or not self.allowed(
+            redirect
+        ):
             return refusal("invalid_request", "unknown client or redirect")
         state = fields.get("state", "")
         failure = None
@@ -532,6 +718,7 @@ class Authority:
                 "client": pending["client"],
                 "redirect": redirect,
                 "challenge": pending["challenge"],
+                "jti": secrets.token_urlsafe(16),
             },
         )
         answer = {"code": code, "state": state} if state else {"code": code}
@@ -581,10 +768,13 @@ class Authority:
         Returns:
             The principal the code was issued for.
 
+        Side effect: the code's identifier is claimed, so the code
+        cannot be redeemed again.
+
         Raises:
-            groundwork.core.errors.Denial: The code is invalid or
-                expired, or the client, redirect or verifier differs
-                from the authorization request.
+            groundwork.core.errors.Denial: The code is invalid,
+                expired or already used, or the client, redirect or
+                verifier differs from the authorization request.
         """
         claims = self.read(fields.get("code", ""), "code")
         verifier = fields.get("code_verifier", "")
@@ -595,6 +785,13 @@ class Authority:
             or challenge(verifier) != claims["challenge"]
         ):
             raise errors.Denial("the code does not match this request")
+        expiry = claims["exp"]
+        if (
+            self.spent is None
+            or not isinstance(expiry, (int, float))
+            or not self.spent.spend(str(claims.get("jti", "")), expiry)
+        ):
+            raise errors.Denial("the code was already used")
         return self.principal(claims)
 
     def renew(self, token: str) -> values.Principal:

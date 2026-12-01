@@ -4,9 +4,11 @@
 import dataclasses
 import types
 import urllib.parse
+from collections.abc import Callable
 from typing import Any
 
 import pytest
+from google.api_core import exceptions
 
 from groundwork.core import errors
 from groundwork.core import values
@@ -99,8 +101,28 @@ def setup(
         exchange.exchange,
         tick.read,
         lambda email: ("finance",) if email == ADA.name else (),
+        oauth.Spent(fakes.Ledger()),
     )
     return authority, tick, exchange, vault
+
+
+def enrolled(*redirects: str) -> str:
+    """Registers a client the way the test authorities accept it.
+
+    Args:
+        *redirects: The redirect URIs; CLIENT when none are given.
+
+    Returns:
+        The client ID.
+    """
+    registrar = oauth.Authority(
+        oauth.Config(url=URL, secret=SECRET, client="google-client"),
+        None,
+        None,
+        Tick().read,
+    )
+    reply = registrar.register({"redirect_uris": list(redirects or (CLIENT,))})
+    return str(reply.body["client_id"])
 
 
 def query(location: str | None) -> dict[str, str]:
@@ -127,7 +149,7 @@ def request(**changes: str) -> dict[str, str]:
     """
     fields = {
         "response_type": "code",
-        "client_id": "claude",
+        "client_id": enrolled(),
         "redirect_uri": CLIENT,
         "state": "xyz",
         "code_challenge": oauth.challenge(VERIFIER),
@@ -274,7 +296,9 @@ def test_refusals() -> None:
     authority, _, _, _ = setup()
     for fields in (
         request(redirect_uri="https://evil.example.com/cb"),
+        request(redirect_uri="http://127.0.0.1:1/unbound"),
         request(client_id=""),
+        request(client_id="claude"),
     ):
         reply = authority.authorize(fields)
         assert reply.status == 400 and reply.body["error"] == "invalid_request"
@@ -336,7 +360,7 @@ def test_callback() -> None:
             "grant_type": "authorization_code",
             "code": answer["code"],
             "redirect_uri": CLIENT,
-            "client_id": "claude",
+            "client_id": enrolled(),
             "code_verifier": VERIFIER,
         }
     )
@@ -380,7 +404,7 @@ def test_redeem() -> None:
     ):
         reply = authority.token({**good, **change})
         assert reply.status == 400 and reply.body["error"] == "invalid_grant"
-    assert authority.token(good).status == 200
+    assert authority.token({**good, "client_id": enrolled()}).status == 200
     wrong = authority.token({"grant_type": "password"})
     assert wrong.body["error"] == "unsupported_grant_type"
 
@@ -468,3 +492,179 @@ def test_google() -> None:
     )
     with pytest.raises(errors.Denial, match="refused"):
         refused.exchange("code", URL + "/callback")
+
+
+def test_register() -> None:
+    """Loopback and allowed redirects register; the ID binds them."""
+    authority, _, _, _ = setup()
+    assert authority.metadata()["registration_endpoint"] == URL + "/register"
+    reply = authority.register(
+        {
+            "redirect_uris": [CLIENT, "http://localhost:9/cb"],
+            "client_name": "x",
+        }
+    )
+    assert reply.status == 201
+    assert reply.body["redirect_uris"] == [CLIENT, "http://localhost:9/cb"]
+    assert reply.body["token_endpoint_auth_method"] == "none"
+    client = str(reply.body["client_id"])
+    assert authority.redirects(client) == (CLIENT, "http://localhost:9/cb")
+    started = authority.authorize(
+        request(client_id=client, redirect_uri="http://localhost:9/cb")
+    )
+    assert started.location is not None
+    assert started.location.startswith(oauth.SIGNIN)
+    allowed = dataclasses.replace(
+        authority.config, redirects=("https://claude.ai/api/callback",)
+    )
+    listed = oauth.Authority(allowed, None, None)
+    assert (
+        listed.register(
+            {"redirect_uris": ["https://claude.ai/api/callback"]}
+        ).status
+        == 201
+    )
+
+
+def test_outside() -> None:
+    """Foreign or malformed redirect URIs never register."""
+    authority, _, _, _ = setup()
+    for uris in (
+        ["https://evil.example.com/cb"],
+        [CLIENT, "https://localhost/cb"],
+    ):
+        reply = authority.register({"redirect_uris": uris})
+        assert reply.status == 400
+        assert reply.body["error"] == "invalid_redirect_uri"
+    for listed in (None, [], "http://127.0.0.1/cb", [1], [CLIENT] * 11):
+        reply = authority.register({"redirect_uris": listed})
+        assert reply.body["error"] == "invalid_client_metadata"
+
+
+def test_forged() -> None:
+    """A tampered or foreign client ID binds no redirect URI."""
+    authority, _, _, _ = setup()
+    client = enrolled()
+    head, body, signature = client.split(".")
+    claims = tokens.segment(body)
+    claims["redirects"] = [CLIENT, "https://evil.example.com/cb"]
+    forged = f"{head}.{tokens.serialize(claims)}.{signature}"
+    other = dataclasses.replace(authority.config, secret="t" * 32)
+    foreign = oauth.Authority(other, None, None, authority.clock).register(
+        {"redirect_uris": [CLIENT]}
+    )
+    odd = authority.sign("client", 60, {"redirects": "not a list"})
+    for bad in (
+        forged,
+        str(foreign.body["client_id"]),
+        odd,
+        authority.issue(ADA),
+    ):
+        assert authority.redirects(bad) == ()
+        reply = authority.authorize(request(client_id=bad))
+        assert reply.status == 400 and reply.body["error"] == "invalid_request"
+    evil = request(
+        client_id=forged, redirect_uri="https://evil.example.com/cb"
+    )
+    assert authority.authorize(evil).status == 400
+
+
+def test_replay() -> None:
+    """A code is redeemed once; a replay is refused."""
+    authority, _, _, _ = setup()
+    code = query(signin(authority).location)["code"]
+    redeem = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": CLIENT,
+        "code_verifier": VERIFIER,
+    }
+    assert authority.token(redeem).status == 200
+    replay = authority.token(redeem)
+    assert replay.status == 400 and replay.body["error"] == "invalid_grant"
+    assert "already used" in str(replay.body["error_description"])
+    fresh = query(signin(authority).location)["code"]
+    assert fresh != code
+    claims = tokens.segment(fresh.split(".")[1])
+    del claims["jti"]
+    unmarked = authority.sign(
+        "code",
+        60,
+        {
+            key: claims[key]
+            for key in ("sub", "client", "redirect", "challenge")
+        },
+    )
+    assert authority.token({**redeem, "code": unmarked}).status == 400
+    unset = oauth.Authority(authority.config, None, None, authority.clock)
+    assert unset.token({**redeem, "code": fresh}).status == 400
+
+
+def test_collection() -> None:
+    """Firestore claims create a document once, with its expiry."""
+    created: dict[str, dict[str, Any]] = {}
+
+    def create(key: str, fields: dict[str, Any]) -> None:
+        """Creates a document unless it exists.
+
+        Args:
+            key: The document name.
+            fields: Its fields.
+
+        Raises:
+            exceptions.AlreadyExists: The document exists.
+        """
+        if key in created:
+            raise fault(exceptions.AlreadyExists, key)
+        created[key] = fields
+
+    reference = types.SimpleNamespace(
+        document=lambda key: types.SimpleNamespace(
+            create=lambda fields: create(key, fields)
+        )
+    )
+    spent = oauth.Spent(oauth.Collection(reference))
+    assert spent.spend("k1", 1_800_000_300.0)
+    assert not spent.spend("k1", 1_800_000_300.0)
+    assert not spent.spend("", 1_800_000_300.0)
+    assert created["k1"]["expiry"].year == 2027
+
+
+def test_firestore(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real store is built over the named Firestore collection.
+
+    Args:
+        monkeypatch: Replaces the Firestore client.
+    """
+    from google.cloud import firestore  # pylint: disable=import-outside-toplevel
+
+    made: list[str | None] = []
+
+    def client(project: str | None = None) -> Any:
+        """Builds a stand-in Firestore client.
+
+        Args:
+            project: The project.
+
+        Returns:
+            A client whose collection names itself.
+        """
+        made.append(project)
+        return types.SimpleNamespace(collection=lambda name: name)
+
+    monkeypatch.setattr(firestore, "Client", client)
+    assert oauth.collection("codes", "acme").reference == "codes"
+    assert made == ["acme"]
+
+
+def fault(kind: Callable[..., Any], message: str) -> Any:
+    """Builds a google-api-core error, whose constructor is untyped.
+
+    Args:
+        kind: The exception class.
+        message: Its message.
+
+    Returns:
+        The exception.
+    """
+    return kind(message)

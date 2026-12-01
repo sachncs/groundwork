@@ -44,6 +44,7 @@ def authority(vault: Any = None) -> oauth.Authority:
         vault,
         lambda code, redirect: oauth.Grant(ADA.name, "refresh-9"),
         directory=lambda email: ADA.groups,
+        spent=oauth.Spent(fakes.Ledger()),
     )
 
 
@@ -245,11 +246,24 @@ def test_routes(app: Any) -> None:
     assert suffixed["authorization_servers"] == root["authorization_servers"]
     assert client.get(oauth.METADATA).json() == trusted.metadata()
     verifier = "v" * 50
+    registered = client.post(
+        oauth.REGISTER, json={"redirect_uris": ["http://127.0.0.1:9/cb"]}
+    )
+    assert registered.status_code == 201
+    assert registered.headers["cache-control"] == "no-store"
+    identity = registered.json()["client_id"]
+    foreign = client.post(
+        oauth.REGISTER, json={"redirect_uris": ["https://evil.example.com"]}
+    )
+    assert foreign.status_code == 400
+    for junk in (b"not json", b"[1]"):
+        malformed = client.post(oauth.REGISTER, content=junk)
+        assert malformed.json()["error"] == "invalid_client_metadata"
     started = client.get(
         oauth.AUTHORIZE,
         params={
             "response_type": "code",
-            "client_id": "claude",
+            "client_id": identity,
             "redirect_uri": "http://127.0.0.1:9/cb",
             "code_challenge": oauth.challenge(verifier),
             "code_challenge_method": "S256",

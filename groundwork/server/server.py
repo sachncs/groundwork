@@ -25,6 +25,7 @@ import dataclasses
 import datetime
 import decimal
 import enum
+import json
 import types
 import urllib.parse
 from collections.abc import Awaitable, Callable, Mapping
@@ -383,6 +384,42 @@ def endpoint(
     return handle
 
 
+def enrol(
+    act: Callable[[Mapping[str, object]], oauth.Reply],
+) -> Callable[[requests.Request], Awaitable[responses.Response]]:
+    """Adapts the registration endpoint, which takes JSON, to a route.
+
+    Args:
+        act: The authority's register method.
+
+    Returns:
+        The route's handler.
+    """
+
+    async def handle(request: requests.Request) -> responses.Response:
+        """Reads the client metadata, registers, and writes the reply.
+
+        Args:
+            request: The HTTP request.
+
+        Returns:
+            The JSON reply, never cached.
+        """
+        try:
+            fields = json.loads(await request.body())
+        except ValueError:
+            fields = None
+        if not isinstance(fields, dict):
+            reply = oauth.refusal("invalid_client_metadata", "send JSON")
+        else:
+            reply = await anyio.to_thread.run_sync(act, fields)
+        return responses.JSONResponse(
+            dict(reply.body), status_code=reply.status, headers=STORE
+        )
+
+    return handle
+
+
 def document(
     describe: Callable[[], Mapping[str, object]],
 ) -> Callable[[requests.Request], Awaitable[responses.Response]]:
@@ -462,6 +499,7 @@ def build(
         (oauth.AUTHORIZE, ["GET"], endpoint(authority.authorize)),
         (oauth.CALLBACK, ["GET"], endpoint(authority.callback)),
         (oauth.TOKEN, ["POST"], endpoint(authority.token)),
+        (oauth.REGISTER, ["POST"], enrol(authority.register)),
     )
     for path, methods, handle in routes:
         app.custom_route(path, methods=methods)(handle)

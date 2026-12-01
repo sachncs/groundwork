@@ -551,3 +551,30 @@ def toolbox(
         access.Access(sources, issuer),
     )
     return kit, platform, logbook
+
+
+class Ledger:
+    """An in-memory claims store for spent authorization codes.
+
+    Attributes:
+        claims: Each claimed key with its expiry.
+    """
+
+    def __init__(self) -> None:
+        """Creates an empty store."""
+        self.claims: dict[str, float] = {}
+
+    def claim(self, key: str, expiry: float) -> bool:
+        """Records a key unless it is already recorded.
+
+        Args:
+            key: The code's identifier.
+            expiry: When the code expires.
+
+        Returns:
+            True when this call recorded the key first.
+        """
+        if key in self.claims:
+            return False
+        self.claims[key] = expiry
+        return True
