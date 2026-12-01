@@ -43,12 +43,15 @@ def fingerprint(asset: values.Asset) -> values.Fingerprint:
             for reference in asset.references
         ],
     }
+    # Only columns that carry declared meaning count, so adding a bare
+    # column changes the structure hash and not the meaning hash.
     meaning = {
         "description": asset.description,
-        "columns": [
-            [column.name, column.description, column.sensitive]
+        "columns": {
+            column.name: [column.description, column.sensitive]
             for column in asset.columns
-        ],
+            if column.description or column.sensitive
+        },
         "restricted": asset.restricted,
     }
     return values.Fingerprint(

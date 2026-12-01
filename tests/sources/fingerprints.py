@@ -56,3 +56,26 @@ def test_meaning() -> None:
     second = fingerprints.fingerprint(described)
     assert first.meaning != second.meaning
     assert first.structure == second.structure
+
+
+def test_bare() -> None:
+    """A new column without a description changes structure only."""
+    before = values.Asset(
+        source="warehouse",
+        name="acme.sales.orders",
+        kind="table",
+        columns=(values.Column(name="id", kind="STRING", description="Key"),),
+    )
+    after = values.Asset(
+        source="warehouse",
+        name="acme.sales.orders",
+        kind="table",
+        columns=(
+            values.Column(name="id", kind="STRING", description="Key"),
+            values.Column(name="note", kind="STRING"),
+        ),
+    )
+    first = fingerprints.fingerprint(before)
+    second = fingerprints.fingerprint(after)
+    assert first.structure != second.structure
+    assert first.meaning == second.meaning
