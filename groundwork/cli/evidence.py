@@ -140,11 +140,13 @@ def gold(node: object) -> values.Gold:
         The gold.
     """
     fields = mapping(node, "gold")
+    terms = mapping(fields.get("terms", {}), "gold.terms")
     return values.Gold(
         kind=str(fields["kind"]),
         value=fields.get("value"),
         tolerance=float(fields.get("tolerance", 0.0)),
         oracle=str(fields.get("oracle", "construction")),
+        terms={str(name): float(term) for name, term in terms.items()},
     )
 
 

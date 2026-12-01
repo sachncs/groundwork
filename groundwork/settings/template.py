@@ -52,7 +52,8 @@ packs: []                      # domain packs, such as [finance]
 
 documents: {}                  # e.g. statements: {bucket: gs://x/,
                                #   extractor: documentai, processor: ...,
-                               #   currency: INR, xbrl: filings}
+                               #   currency: INR, xbrl: filings,
+                               #   readers: {auditors: ["group:a@x.com"]}}
 
 server:
   transport: streamable-http
@@ -88,6 +89,7 @@ evaluation:
   identities: {}               # e.g. restricted: {name: x@example.com}
   mutations: false             # true runs the mutation self-test
   # archive: gs://example-runs/groundwork   # keep each run's files
+  # audits: questions/audits.yaml   # people's audits of dual gold
 
 access:
   mode: user                   # user, group, or service (development)

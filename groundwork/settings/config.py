@@ -39,6 +39,8 @@ PATTERN = re.compile(r"^(\d+)([smhdw])$")
 VARIABLE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 SECRET = re.compile(r"^projects/[^/\s]+/secrets/[^/\s]+(/versions/[^/\s]+)?$")
 EMAIL = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+PART = r"[^\s@\"'\\]+"
+PRINCIPAL = re.compile(rf"^(group|user):{PART}@{PART}\.{PART}$")
 ARCHIVE = re.compile(r"^gs://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9](/.*)?$")
 UNITS = {
     "s": datetime.timedelta(seconds=1),
@@ -97,8 +99,27 @@ def reference(text: str) -> str:
     )
 
 
+def principal(text: str) -> str:
+    """Admits a BigQuery grantee: a group or a user, by email.
+
+    Args:
+        text: The grantee as written in the file, such as
+            "group:auditors@example.com".
+
+    Returns:
+        The grantee, unchanged.
+
+    Raises:
+        ValueError: The text is not "group:" or "user:" and an email.
+    """
+    if PRINCIPAL.match(text):
+        return text
+    raise ValueError(f"{text!r} is not group:<email> or user:<email>")
+
+
 Duration = Annotated[datetime.timedelta, pydantic.BeforeValidator(duration)]
 Reference = Annotated[str, pydantic.AfterValidator(reference)]
+Grantee = Annotated[str, pydantic.AfterValidator(principal)]
 Digits = Annotated[
     str,
     pydantic.BeforeValidator(str),
@@ -245,6 +266,9 @@ class Document(pydantic.BaseModel, extra="forbid", frozen=True):
             figures are compared with (check V7).
         basis: The basis the documents report on.
         currency: The ISO currency code the documents report in.
+        readers: The principals who hold each role a pack's row
+            access policies grant, by role; each is "group:" or
+            "user:" and an email.
     """
 
     bucket: str
@@ -257,6 +281,9 @@ class Document(pydantic.BaseModel, extra="forbid", frozen=True):
     xbrl: Word | None = None
     basis: Literal["standalone", "consolidated"] = "standalone"
     currency: str = ""
+    readers: Mapping[Word, tuple[Grantee, ...]] = pydantic.Field(
+        default_factory=dict
+    )
 
 
 class Limits(pydantic.BaseModel, extra="forbid", frozen=True):
@@ -402,6 +429,8 @@ class Evaluation(pydantic.BaseModel, extra="forbid", frozen=True):
             trials, so the evidence carries the harness's
             sensitivity.
         archive: The gs:// prefix each run folder is copied under.
+        audits: The YAML file of the audits people recorded for the
+            families whose gold is dual.
     """
 
     plan: str = "questions/plan.yaml"
@@ -413,6 +442,7 @@ class Evaluation(pydantic.BaseModel, extra="forbid", frozen=True):
     identities: Mapping[Word, Identity] = pydantic.Field(default_factory=dict)
     mutations: bool = False
     archive: Prefix | None = None
+    audits: str | None = None
 
 
 class Access(pydantic.BaseModel, extra="forbid", frozen=True):

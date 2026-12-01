@@ -106,6 +106,9 @@ documents:
     extractor: gemini
     basis: consolidated
     currency: INR
+    readers:
+      analysts: ["group:finance@acme.com"]
+      auditors: ["user:auditor@acme.com"]
 server: {{url: "http://localhost:8080", secret: SIGNING}}
 access:
   mode: group

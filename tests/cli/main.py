@@ -17,6 +17,9 @@ from groundwork.cli import wiring
 from groundwork.core import errors
 from groundwork.core import values
 from groundwork.documents import assertions
+from groundwork.documents import ledger
+from groundwork.evaluation import report
+from groundwork.evaluation.arms import agent
 from groundwork.release import archive
 from groundwork.settings import config
 from tests.build import fakes as building
@@ -241,6 +244,43 @@ def test_build(
     assert run(folder, "verify", path, "--reviewer", robot) == 2
 
 
+PAN = "ABCDE1234F"
+
+
+def test_redacted(folder: pathlib.Path) -> None:
+    """A PAN-like string reaches neither the writer nor the bundle.
+
+    The finance pack's pan pattern redacts every prompt the command's
+    writer is sent, and the text of every concept the build writes.
+
+    Args:
+        folder: The test's folder.
+    """
+    fakes.settings(folder, packs=["finance"])
+    holders = values.Asset(
+        source="warehouse",
+        name="acme.bank.holders",
+        kind="table",
+        description=f"Account holders, such as {PAN}.",
+        columns=(values.Column("id", "INT64", description=f"e.g. {PAN}"),),
+    )
+    scribe = building.Scribe()
+    parts = wiring.Overrides(
+        sources={"warehouse": building.Warehouse([holders])},
+        writer=scribe,
+        clock=building.clock,
+        packs=fakes.ROOT / "packs",
+    )
+    assert run(folder, "build", parts=parts) == 0
+    assert scribe.prompts
+    assert not any(PAN in prompt for prompt in scribe.prompts)
+    assert "[redacted:pan]" in scribe.prompts[0]
+    written = (folder / "bundle" / "bigquery/acme/bank/holders.md").read_text(
+        encoding="utf-8"
+    )
+    assert PAN not in written and "[redacted:pan]" in written
+
+
 def test_failed(
     folder: pathlib.Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -393,7 +433,9 @@ def collection(folder: pathlib.Path) -> None:
     fakes.settings(
         folder,
         packs=["finance"],
-        documents={"statements": {"bucket": "gs://filings/"}},
+        documents={
+            "statements": {"bucket": "gs://filings/", "readers": fakes.READERS}
+        },
     )
 
 
@@ -410,8 +452,18 @@ def test_extract(
         capsys: Captures the output.
     """
     collection(folder)
-    assert run(folder, "extract", parts=reading(statements.TEXTS)) == 1
+    parts = reading(statements.TEXTS)
+    assert run(folder, "extract", parts=parts) == 1
     assert "loaded, 2 loaded, 3 held" in capsys.readouterr().out
+    book = parts.book
+    assert isinstance(book, documents.Memory)
+    granted = [text for text in book.statements if "ROW ACCESS" in text]
+    assert len(granted) == 2
+    assert 'GRANT TO ("group:analysts@acme.com")' in granted[0]
+    assert "WHERE published" in granted[0]
+    assert book.statements.index(granted[0]) < book.statements.index(
+        ledger.SEEN
+    )
     notes = reading(["Notes only"])
     assert run(folder, "extract", "statements", parts=notes) == 0
     assert "unlocated, 0 loaded, 0 held" in capsys.readouterr().out
@@ -432,6 +484,8 @@ def test_unread(folder: pathlib.Path) -> None:
     library(folder)
     stray = fakes.Bucket({"filings/statements/q3.pdf": fakes.pdf()})
     assert run(folder, "extract", parts=drawing(stray)) == 2
+    library(folder, readers={"analysts": ["group:analysts@acme.com"]})
+    assert run(folder, "extract", parts=reading(statements.TEXTS)) == 2
 
 
 def library(folder: pathlib.Path, **entry: Any) -> None:
@@ -451,6 +505,7 @@ def library(folder: pathlib.Path, **entry: Any) -> None:
                 "basis": "consolidated",
                 "currency": "INR",
                 "ocr": "projects/p/locations/eu/processors/ocr",
+                "readers": fakes.READERS,
                 **entry,
             }
         },
@@ -669,6 +724,33 @@ def test_evaluate(
     assert "|" in capsys.readouterr().out
 
 
+AUDITED = """\
+families:
+  - {name: retail, auditor: ana@acme.com, date: 2026-11-30, sample: 9,
+     passed: true}
+"""
+
+
+def test_audits(folder: pathlib.Path) -> None:
+    """evaluation.audits is read, and the evidence keeps each audit.
+
+    The retail family's gold is dual with no quantities to check, so
+    its relations do not hold however its audit went.
+
+    Args:
+        folder: The test's folder.
+    """
+    fakes.settings(folder, evaluation={"audits": "audits.yaml"})
+    argv = ("evaluate", "--plan", str(plan(folder, "[full]")))
+    assert run(folder, *argv, parts=declining()) == 2
+    (folder / "audits.yaml").write_text(AUDITED, "utf-8")
+    assert run(folder, *argv, parts=declining()) == 0
+    kept = evidence.read(folder / "runs" / STAMP)
+    assert kept.report.audits == {
+        "retail": report.Audit(relations=False, passed=True)
+    }
+
+
 def test_split(folder: pathlib.Path) -> None:
     """--split keeps only the questions of one split.
 
@@ -716,9 +798,12 @@ def test_mutations(
         capsys: Captures the output.
     """
     fakes.settings(folder, evaluation={"mutations": True})
-    serving.catalog(folder / "bundle")
-    swapped: list[Sequence[values.Concept]] = []
-    parts = dataclasses.replace(declining(), swap=swapped.append)
+    shelf = serving.catalog(folder / "bundle")
+    before = {concept.path: concept for concept in shelf.load()}
+    speaker = fakes.Speaker("glossary/pat", "never")
+    parts = dataclasses.replace(
+        declining(), subject=agent.Agent(speaker.converse), sources={}
+    )
     bare = ("evaluate", "--plan", str(plan(folder, "[full]")))
     assert run(folder, *bare, parts=parts) == 2
     argv = ("evaluate", "--plan", str(plan(folder, "[full]", MUTATED)))
@@ -727,7 +812,9 @@ def test_mutations(
     kept = evidence.read(folder / "runs" / STAMP)
     assert kept.sensitivity is not None
     assert (kept.sensitivity.caught, kept.sensitivity.total) == (0, 1)
-    assert len(swapped) == 3 and swapped[0] == swapped[2] != swapped[1]
+    assert speaker.endpoints
+    assert all(found.startswith(fakes.LOCAL) for found in speaker.endpoints)
+    assert {concept.path: concept for concept in shelf.load()} == before
     wrong = (
         "evaluate",
         "--plan",

@@ -5,11 +5,13 @@ Every other chapter takes its collaborators through constructors.
 This module reads the configuration and builds them: sources from
 their entry points, credentials for the access mode, the bundle,
 search, access, tools, the OAuth authority and the authenticator in
-front of the server, the builder with its packs, the watcher and the
-publisher of its branch, the library a collection's documents are
-read from and the pipeline they go through, the evaluation harness
-with the packs' suites and the mutations it tests itself with, and the
-release that ships. Each factory takes the configuration plus the
+front of the server, every writer wrapped so the packs' patterns are
+redacted from its prompts, the builder with its packs, the watcher
+and the publisher of its branch, the library a collection's
+documents are read from and the pipeline they go through with the
+packs' row access policies, the evaluation harness with the packs'
+suites and the mutations it tests itself with, and the release that
+ships. Each factory takes the configuration plus the
 collaborators a test may want to replace, so every command can run
 against fakes and no test reaches a cloud.
 
@@ -111,6 +113,7 @@ from groundwork.evaluation.runners import cloud
 from groundwork.evaluation.runners import local
 from groundwork.evolve import classify
 from groundwork.packs import pack
+from groundwork.packs import redaction
 from groundwork.release import deploy
 from groundwork.release import gate
 from groundwork.release import plan as releases
@@ -212,8 +215,9 @@ class Overrides:
             documents with, instead of one as the running identity.
         ocr: Recognizes pages without a text layer, instead of the
             collection's Document AI processor.
-        swap: Serves concepts to the product arm during the
-            mutation self-test, instead of writing the bundle.
+        subject: The agent the full and stripped arms share, and
+            that the mutation self-test points at its local servers,
+            instead of ADK on models.agent.
         upload: Writes one run file to one gs:// URI, instead of
             Cloud Storage.
         git: Runs one Git command for watch and returns its output.
@@ -241,7 +245,7 @@ class Overrides:
     packs: pathlib.Path | None = None
     files: storage.Client | None = None
     ocr: Recognize | None = None
-    swap: Callable[[Sequence[values.Concept]], None] | None = None
+    subject: agent.Agent | None = None
     upload: Callable[[pathlib.Path, str], None] | None = None
     git: publish.Run | None = None
     directory: directories.Directory | None = None
@@ -693,6 +697,26 @@ def writer(
         settings.models.temperature,
         turn,
     )
+
+
+def redact(
+    author: seams.Writer, loaded: Iterable[pack.Pack]
+) -> redaction.Writer:
+    """Wraps a writer so the packs' patterns redact every prompt.
+
+    Every writer the commands build goes through here, so no text a
+    pack forbids reaches a model: not a drafting prompt, a query
+    history shape nor a document page.
+
+    Args:
+        author: The writer.
+        loaded: The loaded packs, whose patterns apply.
+
+    Returns:
+        The writer, redacting each prompt before delegating it.
+    """
+    chosen = redaction.Redactor.gather(tuple(loaded))
+    return redaction.Writer(author, chosen)
 
 
 def shelf(settings: config.Config) -> bundles.Bundle:
@@ -1251,6 +1275,7 @@ def extractor(
     rules: pack.Kind,
     author: seams.Writer | None = None,
     reader: Callable[[values.Document], Sequence[str]] | None = None,
+    loaded: Iterable[pack.Pack] = (),
 ) -> seams.Extractor:
     """Builds the extractor documents.<name>.extractor chooses.
 
@@ -1258,8 +1283,11 @@ def extractor(
         settings: The configuration.
         name: The document collection's name.
         rules: The collection's document kind.
-        author: The model the gemini extractor reads pages with.
+        author: The model the gemini extractor reads pages with; it
+            is wrapped so the packs' patterns redact every prompt.
         reader: Gives a document's page texts, for gemini.
+        loaded: The loaded packs, whose patterns redact the pages
+            the gemini extractor sends.
 
     Returns:
         The gemini, documentai or bigquery extractor.
@@ -1272,7 +1300,8 @@ def extractor(
     if entry.extractor == "gemini":
         if reader is None:
             raise errors.Invalid("the gemini extractor needs a page reader")
-        return gemini.Gemini(author or writer(settings), reader)
+        scribe = redact(author or writer(settings), loaded)
+        return gemini.Gemini(scribe, reader)
     if entry.extractor == "documentai":
         if not entry.processor:
             raise errors.Invalid(f"documents.{name}.processor is not set")
@@ -1306,7 +1335,9 @@ def pipeline(
     """Builds the pipeline that reads one collection into the ledger.
 
     The pack's checks.sql always runs against the loaded facts, and
-    the filed XBRL facts, when given, are checked against (V7).
+    the filed XBRL facts, when given, are checked against (V7). The
+    ledger carries the packs' row access policies, granted to the
+    principals documents.<name>.readers names for each role.
 
     Args:
         settings: The configuration.
@@ -1323,22 +1354,61 @@ def pipeline(
 
     Raises:
         groundwork.core.errors.Invalid: The collection, its kind or
-            its extractor cannot be built.
+            its extractor cannot be built, or a pack's policy grants a
+            role the collection names no reader for.
     """
     entry = collection(settings, name)
     rules = genre(name, loaded)
-    chosen = reader or extractor(settings, name, rules)
+    chosen = reader or extractor(settings, name, rules, loaded=loaded.values())
     client = book or ledger.connect(entry.project)
     return pipelines.Pipeline(
         locator=locator.Locator(rules.cues),
         extractor=chosen,
         normalizer=normalizer.Normalizer(rules.rules),
         checks=checks.Checks(rules.rules),
-        ledger=ledger.Ledger(client),
+        ledger=ledger.Ledger(
+            client, policies=grants(name, entry, loaded.values())
+        ),
         schema=rules.schema,
         xbrl=filed,
         audit=assertions.Assertions(client, rules.checks),
     )
+
+
+def grants(
+    name: str, entry: config.Document, loaded: Iterable[pack.Pack]
+) -> tuple[ledger.Policy, ...]:
+    """Grants the packs' row access policies to configured readers.
+
+    A pack names only the role a policy grants; who holds the role is
+    documents.<name>.readers, never the pack.
+
+    Args:
+        name: The collection's name, for messages.
+        entry: The collection's settings.
+        loaded: The loaded packs.
+
+    Returns:
+        Each pack's policies, in pack order, with their readers.
+
+    Raises:
+        groundwork.core.errors.Invalid: A policy's role has no reader,
+            so its rows would be granted to no one.
+    """
+    found: list[ledger.Policy] = []
+    for domain in loaded:
+        for rule in domain.sensitivity.policies:
+            granted = tuple(entry.readers.get(rule.readers, ()))
+            if not granted:
+                raise errors.Invalid(
+                    f"documents.{name}.readers.{rule.readers} is not set,"
+                    f" but the {domain.name} pack's policy {rule.name}"
+                    " grants it"
+                )
+            found.append(
+                ledger.Policy(rule.name, rule.table, rule.filter, granted)
+            )
+    return tuple(found)
 
 
 def judges(names: Collection[str] | None = None) -> dict[str, seams.Judge]:

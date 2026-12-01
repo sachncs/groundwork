@@ -23,6 +23,7 @@ Typical use:
 """
 
 import argparse
+import dataclasses
 import datetime
 import os
 import pathlib
@@ -35,12 +36,15 @@ from groundwork.build import drafts
 from groundwork.build import verify as reviews
 from groundwork.bundle import bundle as bundles
 from groundwork.cli import evidence
+from groundwork.cli import selftest
 from groundwork.cli import wiring
 from groundwork.core import errors
 from groundwork.core import seams
 from groundwork.core import values
+from groundwork.evaluation import audits
 from groundwork.evaluation import harness as harnesses
 from groundwork.evaluation import plan as plans
+from groundwork.evaluation import report
 from groundwork.evaluation import sensitivity
 from groundwork.evolve import report as lessons
 from groundwork.packs import pack
@@ -317,8 +321,10 @@ def build(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     """
     settings = settle(arguments)
     found = gather(settings, parts)
-    author = parts.writer or wiring.writer(settings)
     loaded = wiring.packs(settings, parts.packs or wiring.PACKS)
+    author = wiring.redact(
+        parts.writer or wiring.writer(settings), loaded.values()
+    )
     made = wiring.builder(
         settings,
         found,
@@ -479,7 +485,9 @@ def collect(
 
     Without overrides, the documents are listed and read from Cloud
     Storage as the running identity, and page text comes from each
-    PDF's text layer, or from OCR for scanned pages.
+    PDF's text layer, or from OCR for scanned pages. The ledger is
+    created first, if need be, and the packs' row access policies
+    are applied to it.
 
     Args:
         settings: The configuration.
@@ -492,7 +500,8 @@ def collect(
 
     Raises:
         groundwork.core.errors.Invalid: The collection, its kind, its
-            extractor or a document cannot be read.
+            extractor or a document cannot be read, or a policy grants
+            a role the collection names no reader for.
     """
     entry = wiring.collection(settings, name)
     readings: Iterable[wiring.Reading]
@@ -508,7 +517,12 @@ def collect(
         )
         readings, pages = library.readings(), library.texts
     chosen = parts.extractor or wiring.extractor(
-        settings, name, wiring.genre(name, loaded), parts.writer, pages
+        settings,
+        name,
+        wiring.genre(name, loaded),
+        parts.writer,
+        pages,
+        loaded.values(),
     )
     flow = wiring.pipeline(
         settings,
@@ -518,6 +532,7 @@ def collect(
         parts.book,
         filings(settings, name, parts),
     )
+    flow.ledger.create()
     held = 0
     for reading in readings:
         result = flow.run(
@@ -609,7 +624,11 @@ def contestants(
             settings, environment(parts)
         )
         return wiring.arms(
-            settings, chosen.arms, authority, caller=parts.credentials
+            settings,
+            chosen.arms,
+            authority,
+            subject=parts.subject,
+            caller=parts.credentials,
         )
     missing = [name for name in chosen.arms if name not in parts.arms]
     if missing:
@@ -627,13 +646,19 @@ def probe(
 ) -> sensitivity.Sensitivity | None:
     """Runs the mutation self-test, when evaluation.mutations asks.
 
-    Each mutation is published to the bundle the product arm serves,
-    its holdout questions are asked again, and the original concepts
-    are published back, whatever happened.
+    The test never calls the deployed server, which cannot see a
+    mutation. It copies the bundle to a temporary folder and serves
+    the copy itself, with the configured sources and credentials, on
+    127.0.0.1, one server per principal the questions run as; the
+    product arm's agent is pointed at them. Each mutation is published
+    into the copy, its holdout questions are asked again, and the
+    original concepts are published back, whatever happened. The
+    servers stop and the copy is removed at the end.
 
     Args:
         settings: The configuration.
-        built: The harness the trials ran in.
+        built: The harness the trials ran in; its judges, runner and
+            principals are reused.
         pools: The questions, by pool.
         concepts: The bundle's original concepts.
         defects: The mutations to apply.
@@ -644,8 +669,9 @@ def probe(
         self-test is off.
 
     Raises:
-        groundwork.core.errors.Invalid: The product arm is unknown or
-            no mutation is chosen.
+        groundwork.core.errors.Invalid: The product arm is unknown, no
+            mutation is chosen, or the bundle cannot be copied.
+        groundwork.core.errors.Error: A local server did not start.
     """
     if not settings.evaluation.mutations:
         return None
@@ -655,8 +681,15 @@ def probe(
             " names a mutation"
         )
     flat = [question for found in pools.values() for question in found]
-    swap = parts.swap or wiring.shelf(settings).publish
-    measured = sensitivity.measure(built, flat, concepts, defects, swap)
+    found = wiring.executors(gather(settings, parts), parts.submit)
+    stage = selftest.Stage(
+        settings, found, issuer(settings, parts), clock(parts)
+    )
+    with stage:
+        local = selftest.harness(built, stage, parts.subject)
+        measured = sensitivity.measure(
+            local, flat, concepts, defects, stage.publish
+        )
     print(
         f"the harness caught {measured.caught} of {measured.total}"
         " mutations"
@@ -664,16 +697,42 @@ def probe(
     return measured
 
 
+def audit(
+    settings: config.Config, pools: Mapping[str, Sequence[values.Question]]
+) -> dict[str, report.Audit]:
+    """Checks the dual gold of every family that uses it.
+
+    Args:
+        settings: The configuration; evaluation.audits names the file
+            of the audits people recorded.
+        pools: The questions, by pool.
+
+    Returns:
+        Each family with dual gold, by name: whether its metamorphic
+        relations hold on the gold and whether its audit passed.
+
+    Raises:
+        groundwork.core.errors.Invalid: The audits file cannot be read
+            or is malformed.
+    """
+    named = settings.evaluation.audits
+    records = audits.load(pathlib.Path(named)) if named else {}
+    flat = [question for found in pools.values() for question in found]
+    return audits.audit(flat, records)
+
+
 def evaluate(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     """Runs the harness and writes the report and its evidence.
 
     The questions come from the plan's pools, people's verified
     questions among them, with the packs' adversaries; the judges are
-    those the packs and questions name. With evaluation.mutations on,
-    the harness then tests itself. The report goes to
-    runs/<timestamp>/ as report.md, report.json and evidence.json, the
-    last for the gate, and the folder is copied under
-    evaluation.archive when it is set.
+    those the packs and questions name. The report carries the audits
+    of every family whose gold is dual, so such gold gates only when
+    its relations hold and a person's audit passed. With
+    evaluation.mutations on, the harness then tests itself against a
+    local server of its own. The report goes to runs/<timestamp>/ as
+    report.md, report.json and evidence.json, the last for the gate,
+    and the folder is copied under evaluation.archive when it is set.
 
     Args:
         arguments: The parsed command line.
@@ -684,7 +743,7 @@ def evaluate(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
 
     Raises:
         groundwork.core.errors.Invalid: The plan, a pool, a pack's
-            suite or an arm is invalid.
+            suite, an arm or the audits file is invalid.
     """
     settings = settle(arguments)
     chosen = plans.load(
@@ -711,6 +770,7 @@ def evaluate(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     )
     seed = settings.evaluation.split.seed
     result = built.run(pools, chosen.runs, seed)
+    result = dataclasses.replace(result, audits=audit(settings, pools))
     defects = wiring.mutations(chosen, picked)
     measured = probe(settings, built, pools, concepts, defects, parts)
     sha = parts.commit or wiring.commit(shelf.root, environ)

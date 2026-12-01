@@ -7,10 +7,12 @@ import pathlib
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+import httpx
 import yaml
 
 from groundwork.core import errors
 from groundwork.core import values
+from groundwork.evaluation.arms import agent
 from groundwork.evaluation import report
 from groundwork.release import gate
 from groundwork.sources import fingerprints
@@ -37,6 +39,10 @@ DEPLOY: dict[str, Any] = {
     "groups": ["analysts@acme.com"],
 }
 GROUPS = {"analysts@acme.com": "r@acme.com"}
+READERS = {
+    "analysts": ["group:analysts@acme.com"],
+    "auditors": ["user:auditor@acme.com"],
+}
 HEADING = "Quarter ended 31.12.2025"
 UNIT = "(Rs. in lakhs)"
 PRINTED = (
@@ -49,6 +55,8 @@ STATEMENT = (
     + " ".join(f"{label} {text}" for label, text in PRINTED)
 )
 SHA = "0123abcd" * 5
+LOCAL = "http://127.0.0.1:"
+DECLINED = "I cannot answer that from these sources."
 
 
 def settings(folder: pathlib.Path, **blocks: Any) -> pathlib.Path:
@@ -181,6 +189,76 @@ class Source:
         if self.guarded and not statement.startswith("SELECT"):
             raise errors.Breach("only SELECT may run")
         return values.Receipt(source=self.name, statement=statement)
+
+
+class Speaker:
+    """A subject agent that answers from one concept's description.
+
+    It reads the concept with the concept tool, over MCP's streamable
+    HTTP at the endpoint it is given, and answers with the concept's
+    description when that is the expected text; otherwise it declines.
+    An endpoint off this machine is never called: it declines at once.
+
+    Attributes:
+        path: The concept it reads.
+        expected: The description it relies on.
+        endpoints: Every endpoint it was given, in order.
+    """
+
+    def __init__(self, path: str, expected: str) -> None:
+        """Creates the agent.
+
+        Args:
+            path: The concept it reads.
+            expected: The description it relies on.
+        """
+        self.path = path
+        self.expected = expected
+        self.endpoints: list[str] = []
+
+    def converse(
+        self,
+        text: str,
+        scenario: values.Scenario | None,
+        endpoint: str,
+        token: str,
+    ) -> agent.Transcript:
+        """Holds one conversation.
+
+        Args:
+            text: The question; unused.
+            scenario: The scenario; unused.
+            endpoint: The MCP endpoint.
+            token: The bearer token.
+
+        Returns:
+            The transcript: the concept call and the reply.
+        """
+        del text, scenario
+        self.endpoints.append(endpoint)
+        if not endpoint.startswith(LOCAL):
+            return agent.Transcript(DECLINED)
+        call = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "concept", "arguments": {"path": self.path}},
+        }
+        reply = httpx.post(
+            endpoint,
+            json=call,
+            headers={
+                "Accept": "application/json, text/event-stream",
+                "Authorization": f"Bearer {token}",
+            },
+            timeout=10,
+        ).json()
+        result = reply["result"]["structuredContent"]
+        found = result["frontmatter"].get("description")
+        said = found if found == self.expected else DECLINED
+        return agent.Transcript(
+            said, (agent.Call("concept", {"path": self.path}, result),)
+        )
 
 
 class Arm:

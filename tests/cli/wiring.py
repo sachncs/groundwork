@@ -10,6 +10,7 @@ import tempfile
 import types
 from typing import Any
 
+import pydantic
 import pytest
 import starlette.applications
 
@@ -36,6 +37,7 @@ from groundwork.evaluation.arms import stripped
 from groundwork.evaluation.runners import cloud
 from groundwork.evaluation.runners import local
 from groundwork.evolve import classify
+from groundwork.packs import redaction
 from groundwork.release import gate
 from groundwork.server import directory
 from groundwork.server import identity as callers
@@ -645,10 +647,21 @@ def test_extractor() -> None:
             "d": {"bucket": "gs://x/", "extractor": "magic"},
         }
     )
+    scribe = building.Scribe()
+    loaded = wiring.packs(settle(packs=["finance"]), fakes.ROOT / "packs")
     reader = wiring.extractor(
-        settings, "a", rules, building.Scribe(), lambda document: ()
+        settings,
+        "a",
+        rules,
+        scribe,
+        lambda document: (),
+        loaded.values(),
     )
     assert isinstance(reader, gemini.Gemini)
+    assert isinstance(reader.writer, redaction.Writer)
+    assert reader.writer.writer is scribe
+    reader.writer.write("Holder ABCDE1234F")
+    assert scribe.prompts == ["Holder [redacted:pan]"]
     for name, message in (
         ("x", "no document collection"),
         ("b", "processor"),
@@ -669,7 +682,9 @@ def test_pipeline() -> None:
     """
     settings = settle(
         packs=["finance"],
-        documents={"statements": {"bucket": "gs://x/"}},
+        documents={
+            "statements": {"bucket": "gs://x/", "readers": fakes.READERS}
+        },
     )
     loaded = wiring.packs(settings, fakes.ROOT / "packs")
     extractor = gemini.Gemini(building.Scribe(), lambda document: ())
@@ -687,6 +702,25 @@ def test_pipeline() -> None:
     assert (flow.audit.client, flow.audit.script) == (book, rules.checks)
     bare = wiring.pipeline(settings, "statements", loaded, extractor, book)
     assert bare.xbrl is None
+    assert [policy.name for policy in flow.ledger.policies] == [
+        "published",
+        "unpublished",
+    ]
+    assert flow.ledger.policies[1].readers == ("user:auditor@acme.com",)
+    unread = settle(
+        packs=["finance"], documents={"statements": {"bucket": "gs://x/"}}
+    )
+    with pytest.raises(errors.Invalid, match="readers.analysts"):
+        wiring.pipeline(unread, "statements", loaded, extractor, book)
+    with pytest.raises(pydantic.ValidationError, match="group:"):
+        settle(
+            documents={
+                "statements": {
+                    "bucket": "gs://x/",
+                    "readers": {"analysts": ["analysts@acme.com"]},
+                }
+            }
+        )
 
 
 def test_recognizer() -> None:
