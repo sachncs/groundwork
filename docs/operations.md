@@ -114,7 +114,7 @@ Cloud Scheduler triggers the job's watch mode. Each key of `watch.schedule` beco
 | `weekly` | `0 0 * * 1` |
 | a five-field cron line | as written |
 
-The Scheduler runs as its own service account, which is granted `run.invoker` on the job and nothing else. The first release creates the triggers; later releases update them.
+The Scheduler runs as its own service account, which is granted `roles/run.jobsExecutorWithOverrides` on the job and nothing else. `run.invoker` is not enough: it may run the job but not override its arguments, which every trigger does. Each trigger sends an OAuth token for that account, since the Cloud Run Admin API is a Google API and takes OAuth, not OIDC. The first release creates the triggers; later releases update them.
 
 ## The gate before deploy
 
@@ -138,7 +138,7 @@ A release is a fixed list of commands. The plan lists them; the deployer runs th
 
 | Step | Command |
 |---|---|
-| `build` | `docker build` with the bundle and commit, tagged `<image>:<commit>` |
+| `build` | `docker build` for `linux/amd64` with the bundle and commit, tagged `<image>:<commit>` |
 | `push` | `docker push` |
 | `service` | `gcloud run deploy` with the image, the service account, `--max-instances` (10 by default), labels `commit=…,config=…`, and the ingress flags below |
 | `job` | `gcloud run jobs deploy` with the same image, `--service-account=<deploy.worker>`, default arguments `watch` |
@@ -153,7 +153,56 @@ Ingress follows the access mode:
 | `group` | `iap` | `--no-allow-unauthenticated --iap` | The IAP service agent may invoke; each group may pass IAP |
 | `group` | `invoker` | `--no-allow-unauthenticated` | Each group gets `run.invoker` |
 
-The exact flags of the `add-iam-policy-binding` commands have not been checked against a live gcloud release; check them against the version you use before the first deploy.
+## Verified commands
+
+Every command the release plan produces was checked, flag by flag, against the official gcloud reference on 2026-12-01. All are on the GA track; none needs `alpha` or `beta`. Placeholders are in angle brackets.
+
+```sh
+docker build --platform=linux/amd64 --build-arg=BUNDLE=<bundle> \
+  --build-arg=COMMIT=<commit> --tag=<image>:<commit> .
+docker push <image>:<commit>
+
+gcloud run deploy <service> --project=<project> --region=<region> \
+  --image=<image>:<commit> --service-account=<account> \
+  --max-instances=<n> --labels=commit=<commit>,config=<hash> \
+  --ingress=all --allow-unauthenticated --quiet
+# group mode: --no-allow-unauthenticated, plus --iap behind IAP
+
+gcloud run jobs deploy <job> --project=<project> --region=<region> \
+  --image=<image>:<commit> --service-account=<worker> \
+  --labels=commit=<commit>,config=<hash> --args=watch --quiet
+
+gcloud run services add-iam-policy-binding <service> \
+  --project=<project> --region=<region> \
+  --member=serviceAccount:service-<number>@gcp-sa-iap.iam.gserviceaccount.com \
+  --role=roles/run.invoker --quiet
+gcloud iap web add-iam-policy-binding --project=<project> \
+  --region=<region> --resource-type=cloud-run --service=<service> \
+  --member=group:<group> --role=roles/iap.httpsResourceAccessor --quiet
+gcloud run services add-iam-policy-binding <service> \
+  --project=<project> --region=<region> \
+  --member=group:<group> --role=roles/run.invoker --quiet
+gcloud run jobs add-iam-policy-binding <job> \
+  --project=<project> --region=<region> \
+  --member=serviceAccount:<scheduler> \
+  --role=roles/run.jobsExecutorWithOverrides --quiet
+
+gcloud scheduler jobs create http <job>-watch-<source> \
+  --project=<project> --location=<region> --schedule='<cron>' \
+  --time-zone=Etc/UTC \
+  --uri=https://run.googleapis.com/v2/projects/<project>/locations/<region>/jobs/<job>:run \
+  --http-method=POST --headers=Content-Type=application/json \
+  --message-body='{"overrides":{"containerOverrides":[{"args":["watch"]}]}}' \
+  --oauth-service-account-email=<scheduler> --quiet
+# later releases: jobs update http, with --update-headers
+
+gcloud run jobs execute <job> --project=<project> --region=<region> \
+  --args=<mode> --wait
+gcloud run services update-traffic <service> --project=<project> \
+  --region=<region> --to-revisions=<service>-<revision>=100 --quiet
+```
+
+Behind IAP, `--iap` on deploy does not grant the IAP service agent `run.invoker` when run from gcloud, so the plan grants it. Running `gcloud run jobs execute` with `--args` overrides the job's arguments, so whoever runs it needs `run.jobs.runWithOverrides` on the job, for example through `roles/run.developer`; `run.invoker` alone is refused.
 
 ## Rollback
 
