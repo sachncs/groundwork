@@ -41,6 +41,13 @@ SAMPLE = 10
 FORBIDDEN = ("`", "'", '"', "\\", "\n", "\r")
 KINDS = (("VIEW", "view"), ("MATERIALIZED VIEW", "view"))
 READS = ("SELECT", "WITH")
+PLACEHOLDER = re.compile(r"\?")
+FAULTS = (
+    exceptions.Forbidden,
+    exceptions.Unauthorized,
+    exceptions.NotFound,
+    exceptions.BadRequest,
+)
 COMMENTS = re.compile(r"--[^\n]*|#[^\n]*|/\*.*?\*/", re.DOTALL)
 KEYWORD = re.compile(r"[\s(]*([A-Za-z]+)")
 # Words in a platform error that mark a refused write or a byte cap,
@@ -117,6 +124,7 @@ JOBS = (
     " ORDER BY creation_time DESC LIMIT {cap}"
 )
 CAP = 5000
+LIMITS = values.Limits()
 AGE = (
     "SELECT TIMESTAMP_DIFF(CURRENT_TIMESTAMP(),"
     " TIMESTAMP(MAX({column})), SECOND) AS age FROM `{table}`"
@@ -372,6 +380,25 @@ def refused(error: Exception) -> bool:
     return any(word in message for word in REFUSALS)
 
 
+def fault(error: Exception) -> errors.Error:
+    """Maps a platform error onto the Groundwork exception family.
+
+    Args:
+        error: A google-api-core exception from a job.
+
+    Returns:
+        Breach for a refused write or byte cap, Drift for a missing
+        table, Denial for a refused caller, and Invalid otherwise.
+    """
+    if isinstance(error, exceptions.NotFound):
+        return errors.Drift(str(error))
+    if refused(error):
+        return errors.Breach(str(error))
+    if isinstance(error, (exceptions.Forbidden, exceptions.Unauthorized)):
+        return errors.Denial(str(error))
+    return errors.Invalid(str(error))
+
+
 def describe(option: object) -> str:
     """Reads a description from a TABLE_OPTIONS option value.
 
@@ -571,6 +598,36 @@ class Bigquery:
                     )
                 )
         return tables
+
+    def check(self, statement: str) -> bool:
+        """Reports whether a normalized statement's names all resolve.
+
+        Every ? placeholder left by literal normalization becomes
+        NULL, and the result is dry-run through jobs.query with the
+        constructor's read-only client. Nothing is ever executed.
+
+        Args:
+            statement: SQL whose literals are ? placeholders.
+
+        Returns:
+            True when the dry run succeeds; False when BigQuery calls
+            the query invalid or a table or column is not found.
+
+        Raises:
+            errors.Breach: BigQuery refused it as a write or over cap.
+            errors.Denial: BigQuery denied the build or server client.
+        """
+        try:
+            self.client.plan(PLACEHOLDER.sub("NULL", statement), LIMITS)
+        except (exceptions.BadRequest, exceptions.NotFound) as error:
+            if refused(error):
+                raise errors.Breach(str(error)) from error
+            return False
+        except (exceptions.Forbidden, exceptions.Unauthorized) as error:
+            if refused(error):
+                raise errors.Breach(str(error)) from error
+            raise errors.Denial(str(error)) from error
+        return True
 
     def history(self, days: int) -> tuple[str, ...]:
         """Reads the text of recent successful SELECT jobs.
@@ -789,16 +846,8 @@ class Bigquery:
             if plan.bytes > limits.bytes:
                 raise errors.Breach(f"{plan.bytes} bytes exceeds the cap")
             result = client.run(statement, limits)
-        except (exceptions.Forbidden, exceptions.Unauthorized) as error:
-            if refused(error):
-                raise errors.Breach(str(error)) from error
-            raise errors.Denial(str(error)) from error
-        except exceptions.NotFound as error:
-            raise errors.Drift(str(error)) from error
-        except exceptions.BadRequest as error:
-            if refused(error):
-                raise errors.Breach(str(error)) from error
-            raise errors.Invalid(str(error)) from error
+        except FAULTS as error:
+            raise fault(error) from error
         return values.Receipt(
             source=self.name,
             statement=statement,

@@ -754,3 +754,43 @@ def test_days() -> None:
     for days in (0, -1, True, 1.5):
         with pytest.raises(errors.Invalid):
             subject.history(days)  # type: ignore[arg-type]
+
+
+def test_check() -> None:
+    """Check dry-runs with placeholders as NULL and never executes."""
+    fake = Fake()
+    subject = source(fake)
+    statement = "SELECT id FROM acme.sales.orders WHERE amount > ? AND id = ?"
+    assert subject.check(statement)
+    assert fake.plans == [
+        (
+            "SELECT id FROM acme.sales.orders"
+            " WHERE amount > NULL AND id = NULL",
+            values.Limits(),
+        )
+    ]
+    assert not fake.runs
+
+
+def test_unresolved() -> None:
+    """Invalid or unknown names give False; other errors propagate."""
+    for failure in (
+        fakes.create(exceptions.BadRequest, "Unrecognized name: amont"),
+        fakes.create(exceptions.NotFound, "Not found: Table acme:x.y"),
+    ):
+        assert not source(Fake(failure=failure)).check("SELECT ?")
+    cases: list[tuple[Exception, type[errors.Error]]] = [
+        (fakes.create(exceptions.Forbidden, "Access Denied"), errors.Denial),
+        (fakes.create(exceptions.Unauthorized, "expired"), errors.Denial),
+        (
+            fakes.create(exceptions.Forbidden, "insufficient scopes"),
+            errors.Breach,
+        ),
+        (
+            fakes.create(exceptions.BadRequest, "not allowed: readonly"),
+            errors.Breach,
+        ),
+    ]
+    for failure, expected in cases:
+        with pytest.raises(expected):
+            source(Fake(failure=failure)).check("SELECT 1")
