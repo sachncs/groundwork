@@ -1204,3 +1204,39 @@ def test_hints(
     printed = capsys.readouterr().out
     assert "drift: lines not read: only SELECT may run" in printed
     assert "changes" in printed
+
+
+def test_development(folder: pathlib.Path) -> None:
+    """Service mode serves without a signing secret or a Google client.
+
+    Args:
+        folder: The test's folder.
+    """
+    server = {
+        "url": "http://localhost:8080",
+        "development": {"principal": "dev@example.com", "enabled": True},
+    }
+    fakes.settings(folder, server=server, access={"mode": "service"})
+    serving.catalog(folder / "bundle")
+    apps: list[Any] = []
+    parts = wiring.Overrides(
+        sources={}, credentials=serving.Issuer(), environ={}, serve=apps.append
+    )
+    assert run(folder, "serve", parts=parts) == 0
+    assert isinstance(apps[0], starlette.applications.Starlette)
+
+
+def test_unsigned(folder: pathlib.Path) -> None:
+    """User mode still refuses to serve without its signing secret.
+
+    Args:
+        folder: The test's folder.
+    """
+    fakes.settings(folder, access={"mode": "user"})
+    serving.catalog(folder / "bundle")
+    apps: list[Any] = []
+    parts = wiring.Overrides(
+        sources={}, credentials=serving.Issuer(), environ={}, serve=apps.append
+    )
+    assert run(folder, "serve", parts=parts) == 2
+    assert not apps

@@ -1233,9 +1233,40 @@ def audience(settings: config.Config) -> str:
     return AUDIENCE.format(target.number, target.region, target.service)
 
 
+def issuing(settings: config.Config) -> bool:
+    """Reports whether this server issues its own tokens.
+
+    User mode, and group mode behind run.invoker, sign callers in
+    with the server's own tokens. Service mode and group mode behind
+    IAP name callers another way, so they need no signing secret,
+    Google client or vault.
+
+    Args:
+        settings: The configuration.
+
+    Returns:
+        True when the OAuth authority must be built.
+    """
+    mode = settings.access.mode
+    return mode == "user" or (mode == "group" and auth(settings) != "iap")
+
+
+def anonymous(principal: values.Principal) -> str:
+    """Gives no token, for servers that name callers another way.
+
+    Args:
+        principal: The caller; unused, since no token is sent.
+
+    Returns:
+        An empty token.
+    """
+    del principal  # Unused: no token is issued.
+    return ""
+
+
 def authenticator(
     settings: config.Config,
-    issuer: oauth.Authority,
+    issuer: oauth.Authority | None,
     directory: directories.Directory | None = None,
 ) -> callers.Authenticator:
     """Chooses who names each request's caller, by access mode.
@@ -1247,7 +1278,8 @@ def authenticator(
 
     Args:
         settings: The configuration.
-        issuer: The OAuth authority, for bearer tokens.
+        issuer: The OAuth authority, for bearer tokens; None in the
+            modes that do not issue them.
         directory: Finds a caller's groups; by default Cloud Identity.
 
     Returns:
@@ -1255,7 +1287,8 @@ def authenticator(
 
     Raises:
         groundwork.core.errors.Invalid: Development callers are
-            enabled with no principal, or IAP has no audience.
+            enabled with no principal, IAP has no audience, or bearer
+            tokens are needed but no authority is given.
     """
     mode = settings.access.mode
     if mode == "service":
@@ -1267,13 +1300,15 @@ def authenticator(
     if mode == "group" and auth(settings) == "iap":
         found = directory or directories.Directory()
         return callers.Proxy(audience(settings), found)
+    if issuer is None:
+        raise errors.Invalid("bearer tokens need the OAuth authority")
     return callers.Bearer(issuer)
 
 
 def application(
     settings: config.Config,
     kit: tools.Tools,
-    issuer: oauth.Authority,
+    issuer: oauth.Authority | None,
     guard: callers.Authenticator | None = None,
 ) -> starlette.applications.Starlette:
     """Builds the MCP server as a stateless web application.
@@ -1281,7 +1316,8 @@ def application(
     Args:
         settings: The configuration.
         kit: The tools.
-        issuer: The OAuth authority.
+        issuer: The OAuth authority; None in the modes that do not
+            issue tokens.
         guard: Names each request's caller; by default a bearer over
             the authority. Only a bearer gets the OAuth routes.
 
@@ -1289,7 +1325,7 @@ def application(
         The ASGI application.
     """
     app = server.build(kit, issuer, settings.server.transport, guard)
-    return server.web(app, issuer, guard)
+    return server.web(app, issuer, guard, settings.server.url)
 
 
 def packs(
@@ -1866,7 +1902,7 @@ def analytics(
 def arms(
     settings: config.Config,
     names: Sequence[str],
-    issuer: oauth.Authority,
+    issuer: oauth.Authority | None,
     subject: agent.Agent | None = None,
     caller: seams.Credentials | None = None,
 ) -> dict[str, seams.Arm]:
@@ -1875,7 +1911,8 @@ def arms(
     Args:
         settings: The configuration.
         names: The arms' names, in plan order.
-        issuer: Issues each test identity's server token.
+        issuer: Issues each test identity's server token; None when
+            the server names callers another way.
         subject: The agent the full and stripped arms share; by
             default ADK on the configured agent model.
         caller: Issues Google credentials for the managed arm.
@@ -1887,16 +1924,15 @@ def arms(
         groundwork.core.errors.Invalid: An arm is unknown or its
             endpoint or agent is not configured.
     """
+    minting = issuer.issue if issuer is not None else anonymous
     chosen = subject or adk.default(settings.models.agent.model)
     built: dict[str, seams.Arm] = {}
     for name in names:
         if name == "full":
-            built[name] = full.Full(
-                chosen, endpoint(settings, name), issuer.issue
-            )
+            built[name] = full.Full(chosen, endpoint(settings, name), minting)
         elif name == "stripped":
             built[name] = stripped.Stripped(
-                chosen, endpoint(settings, name), issuer.issue
+                chosen, endpoint(settings, name), minting
             )
         elif name == "managed":
             mode = caller or credentials(settings)

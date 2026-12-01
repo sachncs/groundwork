@@ -662,7 +662,9 @@ def serve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
         issuer(settings, parts),
         clock(parts),
     )
-    authority = parts.authority or wiring.authority(settings, environ)
+    authority = parts.authority
+    if authority is None and wiring.issuing(settings):
+        authority = wiring.authority(settings, environ)
     guard = wiring.authenticator(settings, authority, parts.directory)
     app = wiring.application(settings, kit, authority, guard)
     if parts.serve is not None:
@@ -690,9 +692,9 @@ def contestants(
             cannot be built.
     """
     if parts.arms is None:
-        authority = parts.authority or wiring.authority(
-            settings, environment(parts)
-        )
+        authority = parts.authority
+        if authority is None and wiring.issuing(settings):
+            authority = wiring.authority(settings, environment(parts))
         return wiring.arms(
             settings,
             chosen.arms,
