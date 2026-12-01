@@ -114,6 +114,47 @@ class Memory:
         return []
 
 
+class Violations(Memory):
+    """A ledger whose checks.sql queries return chosen violations.
+
+    Attributes:
+        violations: The rows returned for a query holding each cue.
+        parameters: The parameters of every query, in order.
+    """
+
+    def __init__(
+        self, violations: Mapping[str, Sequence[Mapping[str, object]]]
+    ) -> None:
+        """Creates the ledger.
+
+        Args:
+            violations: The rows to return for a query holding each
+                cue, such as "line = 'owners'".
+        """
+        super().__init__()
+        self.violations = dict(violations)
+        self.parameters: list[Mapping[str, object]] = []
+
+    def query(
+        self, statement: str, parameters: Mapping[str, object]
+    ) -> list[dict[str, object]]:
+        """Returns the chosen violations, or the ledger's own rows.
+
+        Args:
+            statement: The SQL.
+            parameters: The parameters.
+
+        Returns:
+            The rows.
+        """
+        for cue, rows in self.violations.items():
+            if cue in statement:
+                self.statements.append(statement)
+                self.parameters.append(parameters)
+                return [dict(row) for row in rows]
+        return super().query(statement, parameters)
+
+
 class Scripted:
     """A writer that returns a fixed reply and keeps the prompts.
 
