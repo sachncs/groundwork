@@ -1,0 +1,11 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+# The financial statements pack: profit and loss lines across
+# entities and periods, from XBRL filings and statement documents.
+name: finance
+version: 0.1.0
+description: >-
+  Profit and loss line items (profit before tax, tax expense, profit
+  for the period and its split between owners and non-controlling
+  interests, exceptional items) across entities, periods and bases.
+sources: [bigquery, storage, xbrl]
+taxonomies: [indas, ifrs]

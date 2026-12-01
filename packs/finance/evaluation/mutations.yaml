@@ -1,0 +1,13 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Deliberate defects the harness must notice when it tests itself.
+mutations:
+  - name: rescale
+    change: State lakhs where the statement prints crores.
+  - name: basis
+    change: Swap standalone and consolidated in the metric concepts.
+  - name: owners
+    change: Define profit after tax as the owners' share.
+  - name: comprehensive
+    change: Include other comprehensive income in profit after tax.
+  - name: element
+    change: Map profit after tax to the profit before tax element.

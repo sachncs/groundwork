@@ -1,0 +1,108 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+# How printed statement figures become ledger facts.
+taxonomy: indas
+units:
+  units: 1
+  thousands: 1000
+  lakhs: 100000
+  millions: 1000000
+  crores: 10000000
+aliases:
+  lac: lakhs
+  lacs: lakhs
+  mn: millions
+  cr: crores
+signs:
+  parentheses: negative
+  dashes: zero
+periods:
+  dayfirst: true
+  spans:
+    - span: 9M
+      months: 9
+      cues: [nine months, 9 months]
+    - span: H
+      months: 6
+      cues: [half year, six months, 6 months]
+    - span: Q
+      months: 3
+      cues: [quarter, three months, 3 months]
+    - span: FY
+      months: 12
+      cues: [year, twelve months, 12 months]
+  derived:
+    span: Q
+    month: 3
+    cues: [balancing]
+lines:
+  ordinary:
+    labels:
+      - profit before exceptional items and tax
+      - profit loss before exceptional items and tax
+      - profit before share of profit of associates exceptional items and tax
+    elements: {indas: "", ifrs: ""}
+  exceptional:
+    labels: [exceptional items, exceptional items net]
+    elements: {indas: "ind-as:ExceptionalItemsBeforeTax", ifrs: ""}
+  associates:
+    labels:
+      - share of profit of associates and joint ventures
+      - share of net profit of associates and joint ventures
+      - share of profit loss of associates and joint ventures
+    elements:
+      indas: "ind-as:ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod"
+      ifrs: "ifrs-full:ShareOfProfitLossOfAssociatesAndJointVenturesAccountedForUsingEquityMethod"
+  pbt:
+    labels: [profit before tax, profit loss before tax, loss before tax]
+    elements: {indas: "ind-as:ProfitBeforeTax", ifrs: "ifrs-full:ProfitLossBeforeTax"}
+  tax:
+    labels: [tax expense, total tax expense, income tax expense, total tax]
+    elements: {indas: "ind-as:TaxExpense", ifrs: "ifrs-full:IncomeTaxExpenseContinuingOperations"}
+  pat:
+    labels:
+      - profit for the period
+      - profit for the year
+      - profit loss for the period
+      - profit loss for the year
+      - net profit for the period
+      - net profit loss for the period
+      - net profit after tax
+      - profit after tax
+    elements: {indas: "ind-as:ProfitLossForPeriod", ifrs: "ifrs-full:ProfitLoss"}
+  discontinued:
+    labels:
+      - profit from discontinued operations
+      - profit loss from discontinued operations
+      - profit from discontinued operations after tax
+    elements: {indas: "", ifrs: "ifrs-full:ProfitLossFromDiscontinuedOperations"}
+  owners:
+    labels:
+      - owners of the parent
+      - owners of the company
+      - equity holders of the parent
+      - profit attributable to owners of the parent
+      - attributable to owners of the parent
+    elements:
+      indas: "ind-as:ProfitOrLossAttributableToOwnersOfParent"
+      ifrs: "ifrs-full:ProfitLossAttributableToOwnersOfParent"
+  minority:
+    labels:
+      - non controlling interests
+      - non controlling interest
+      - minority interest
+      - attributable to non controlling interests
+    elements:
+      indas: "ind-as:ProfitOrLossAttributableToNonControllingInterests"
+      ifrs: "ifrs-full:ProfitLossAttributableToNoncontrollingInterests"
+identities:
+  - name: V2
+    total: pat
+    parts: {pbt: 1, tax: -1}
+    optional: {discontinued: 1}
+  - name: V3
+    total: pat
+    parts: {owners: 1, minority: 1}
+  - name: V4
+    total: pbt
+    parts: {ordinary: 1, exceptional: 1}
+    optional: {associates: 1}

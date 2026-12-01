@@ -1,0 +1,18 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Which deterministic judge scores questions with which tags.
+judges:
+  - name: numeric
+    tags: [pat, pbt, tax, owners, minority, exceptional]
+    tolerance: 0.5
+    scale: true
+  - name: attestation
+    tags: [metric]
+  - name: grounding
+    tags: [pat, pbt, owners]
+  - name: refusal
+    tags: [unavailable, ambiguous]
+  - name: extraction
+    tags: [statement]
+    fields: [label, text, page, heading, unit]
+  - name: schema
+    tags: [statement]

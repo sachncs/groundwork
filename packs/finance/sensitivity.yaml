@@ -1,0 +1,13 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+# What must never enter the bundle or a prompt. Columns are matched by
+# name; patterns are matched against any text before it is sent.
+columns: [pan, account, ifsc, aadhaar, salary]
+patterns:
+  - name: pan
+    regex: "[A-Z]{5}[0-9]{4}[A-Z]"
+  - name: aadhaar
+    regex: "[2-9][0-9]{3} ?[0-9]{4} ?[0-9]{4}"
+  - name: account
+    regex: "\\b[0-9]{9,18}\\b"
+restricted:
+  - ledger.facts rows of entities whose statements are unpublished
