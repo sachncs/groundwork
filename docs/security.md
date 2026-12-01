@@ -84,7 +84,7 @@ A Google token, or any token this server did not sign, fails validation. A token
 
 ### Single-use codes
 
-The authorization code is a signed token that lives five minutes. It is bound to the client, the redirect URI and the client's PKCE challenge (S256 only). Each code carries a random identifier. Redeeming the code claims that identifier in a Firestore collection; the claim is atomic, so of any number of concurrent attempts exactly one succeeds. A second redemption is refused.
+The authorization code is a signed token that lives five minutes. It is bound to the client, the redirect URI and the client's PKCE challenge (S256 only). Each code carries a random identifier. Redeeming the code claims that identifier in a Firestore collection; the claim is atomic, so of any number of concurrent attempts exactly one succeeds. A second redemption is refused. This was checked against Google's Firestore emulator: one claim, a replay, and twenty concurrent claims of one code, of which exactly one won. Contended creates that Firestore aborts are retried, then refused; they never surface as server errors.
 
 ### Client registration
 
