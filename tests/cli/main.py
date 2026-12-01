@@ -2,6 +2,7 @@
 """Tests: every command, its arguments and its exit codes."""
 
 import dataclasses
+import datetime
 import json
 import pathlib
 import tempfile
@@ -29,6 +30,7 @@ from tests.documents import fakes as documents
 from tests.documents import pipeline as statements
 from tests.evaluation import agents as selling
 from tests.server import fakes as serving
+from tests.watch import fakes as watching
 
 REFUSED = values.Answer(text="Not available from these sources.", refused=True)
 STAMP = "20261201T000000Z"
@@ -375,6 +377,72 @@ def test_quiet(
     assert run(folder, "watch", parts=parts) == 0
     assert [command[1] for command in git.commands] == ["clone"]
     assert "no branch was pushed" in capsys.readouterr().out
+
+
+def test_asset(
+    folder: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With --asset, watch reconciles only that asset.
+
+    Args:
+        folder: The test's folder.
+        capsys: Captures the output.
+    """
+    fakes.settings(folder)
+    parts = wiring.Overrides(
+        sources={"warehouse": fakes.Source()}, clock=building.clock
+    )
+    assert run(folder, "watch", "--asset", fakes.ASSET.name, parts=parts) == 0
+    assert "changes" in capsys.readouterr().out
+    log = (folder / "bundle" / "log.md").read_text(encoding="utf-8")
+    assert f"Reconciled asset {fakes.ASSET.name}" in log
+    state = json.loads(
+        (folder / "bundle" / ".groundwork" / "state.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert list(state["triggered"]) == [fakes.ASSET.name]
+    assert "sources" not in state
+    both = ("watch", "warehouse", "--asset", fakes.ASSET.name)
+    assert run(folder, *both, parts=parts) == 2
+
+
+def test_drift(
+    folder: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The job reconciles each drifted asset once, then every source.
+
+    Args:
+        folder: The test's folder.
+        capsys: Captures the output.
+    """
+    fakes.settings(folder, watch={"remote": "origin"}, deploy=fakes.DEPLOY)
+    hour = datetime.timedelta(hours=1)
+    logbook = watching.Logbook(
+        watching.line("acme.sales.refunds", building.NOW - hour),
+        watching.line(fakes.ASSET.name, building.NOW - hour),
+        watching.line(fakes.ASSET.name, building.NOW - 2 * hour),
+    )
+    git = fakes.Git()
+    parts = wiring.Overrides(
+        sources={"warehouse": fakes.Source()},
+        clock=building.clock,
+        git=git,
+        drift=logbook,
+        identity="worker",
+    )
+    assert run(folder, "watch", parts=parts) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[:2] == [
+        f"drift: reconciling {fakes.ASSET.name}",
+        "drift: reconciling acme.sales.refunds",
+    ]
+    assert "changes" in printed[2]
+    statement, credentials = logbook.statements[0]
+    assert '"groundwork"' in json.loads(statement)["filter"]
+    assert credentials == "worker"
+    assert run(folder, "watch", "--asset", "x", parts=parts) == 0
+    assert len(logbook.statements) == 1
 
 
 class Reader:
@@ -1112,3 +1180,27 @@ def test_undeployable(folder: pathlib.Path) -> None:
     fakes.settings(folder, deploy={**fakes.DEPLOY, "worker": server})
     path = admissible(folder, fakes.COMMIT)
     assert run(folder, "deploy", path) == 2
+
+
+def test_hints(
+    folder: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Drift lines that cannot be read never stop the full reconcile.
+
+    Args:
+        folder: The test's folder.
+        capsys: Captures the output.
+    """
+    fakes.settings(folder, watch={"remote": "origin"}, deploy=fakes.DEPLOY)
+    refused = fakes.Source(name="events")
+    parts = wiring.Overrides(
+        sources={"warehouse": fakes.Source()},
+        clock=building.clock,
+        git=fakes.Git(),
+        drift=refused,
+        identity="worker",
+    )
+    assert run(folder, "watch", parts=parts) == 0
+    printed = capsys.readouterr().out
+    assert "drift: lines not read: only SELECT may run" in printed
+    assert "changes" in printed

@@ -133,6 +133,7 @@ from groundwork.settings import config
 from groundwork.sources import bigquery
 from groundwork.sources import logs
 from groundwork.sources import storage
+from groundwork.watch import drift
 from groundwork.watch import publish
 from groundwork.watch import watcher
 
@@ -147,6 +148,7 @@ LISTING = 10000
 PDF = ".pdf"
 FILINGS = "https://data.sec.gov/api/xbrl/companyfacts/CIK{entity}.json"
 AUDIENCE = "/projects/{}/locations/{}/services/{}"
+EVENTS = "events"
 ADVERSARIES: Mapping[str, Callable[[], seams.Adversary]] = {
     "absence": absence.Absence,
     "injection": injection.Injection,
@@ -231,6 +233,9 @@ class Overrides:
         models: Builds the writer for one configured model of an
             agent role (paraphraser, synthesizer, solvers, triage),
             instead of ADK.
+        drift: The source watch reads the server's drift lines
+            through, instead of a Logs source over the service's
+            stdout log.
     """
 
     sources: Mapping[str, seams.Source] | None = None
@@ -258,6 +263,7 @@ class Overrides:
     git: publish.Run | None = None
     directory: directories.Directory | None = None
     models: Writers | None = None
+    drift: seams.Source | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1052,6 +1058,39 @@ def reconciler(
         The watcher.
     """
     return watcher.Watcher(list(found.values()), bundle, clock)
+
+
+def monitor(
+    settings: config.Config,
+    reader: seams.Source | None = None,
+    identity: object = None,
+) -> drift.Monitor | None:
+    """Builds what reads the server's drift lines for the watch job.
+
+    The lines are read from the stdout log of the Cloud Run service
+    deploy.service, in deploy.project, within server.limits.window.
+
+    Args:
+        settings: The configuration.
+        reader: The source to read through; by default a Logs source
+            over the service's stdout log, running as identity.
+        identity: The credentials the logs are read with; when the
+            Logs source is built here, by default the running
+            identity's read-only credentials.
+
+    Returns:
+        The monitor, or None when nothing is deployed.
+    """
+    target = settings.deploy
+    if target is None:
+        return None
+    if reader is None:
+        identity = identity if identity is not None else adc()
+        client = logs.reach(identity, target.project)
+        reader = logs.Logs(EVENTS, client, target.project, [drift.LOG])
+    return drift.Monitor(
+        reader, target.service, identity, config.limits(settings)
+    )
 
 
 def toolbox(

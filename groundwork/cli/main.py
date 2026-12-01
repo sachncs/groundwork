@@ -54,6 +54,7 @@ from groundwork.release import archive
 from groundwork.release import gate
 from groundwork.settings import config
 from groundwork.settings import template
+from groundwork.watch import drift
 from groundwork.watch import watcher
 
 CONFIG = "groundwork.yaml"
@@ -100,6 +101,7 @@ def parser() -> argparse.ArgumentParser:
         commands.choices[name].add_argument("--source", help="a source")
     command = commands.choices["watch"]
     command.add_argument("target", nargs="?", help="a source's name")
+    command.add_argument("--asset", help="reconcile only this asset")
     command = commands.choices["verify"]
     command.add_argument("concepts", nargs="+", help="concept IDs")
     command.add_argument("--reviewer", required=True, help="who reviewed")
@@ -398,14 +400,63 @@ def tally(result: watcher.Report) -> None:
         print(f"review: {proposal}")
 
 
+def sweep(
+    keeper: watcher.Watcher,
+    monitor: drift.Monitor | None,
+    name: str | None,
+    asset: str | None,
+) -> watcher.Report:
+    """Runs the reconciles one watch asks for.
+
+    With an asset, only that asset is reconciled. Otherwise each asset
+    a fresh drift line names is reconciled first, then the scheduled
+    reconcile of one source or all of them runs. Drift lines are only
+    hints: when they cannot be read, the reason is printed and the
+    scheduled reconcile runs all the same.
+
+    Args:
+        keeper: The watcher.
+        monitor: Reads the server's drift lines, or None to read
+            none.
+        name: The source to reconcile, or None for every source.
+        asset: The only asset to reconcile, or None.
+
+    Returns:
+        One report for every reconcile that ran.
+
+    Raises:
+        groundwork.core.errors.Invalid: No source has the name.
+    """
+    if asset is not None:
+        return keeper.trigger(asset)
+    targets: tuple[str, ...] = ()
+    if monitor is not None:
+        try:
+            targets = monitor.assets(
+                watcher.load(keeper.state), keeper.clock()
+            )
+        except (errors.Denial, errors.Breach) as error:
+            print(f"drift: lines not read: {error}")
+    reports = []
+    for target in targets:
+        print(f"drift: reconciling {target}")
+        reports.append(keeper.trigger(target))
+    reports.append(keeper.reconcile(name))
+    return watcher.combine(reports)
+
+
 def watch(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
-    """Reconciles the bundle with one source or all of them.
+    """Reconciles the bundle with one source, all of them, or an asset.
 
     With watch.remote set, as in the job, the bundle's repository is
     cloned into a working folder, the clone is reconciled, and its
     edits are pushed on a dated branch, never to main, for a person or
-    CI to open a pull request from. Without it, the local bundle is
-    reconciled and the edits stay there.
+    CI to open a pull request from. There, when a deploy block names
+    the service, the drift lines the server logged since the last
+    reconcile are read first, and each asset they name is reconciled
+    before the scheduled reconcile. Without watch.remote, the local
+    bundle is reconciled and the edits stay there. With --asset, only
+    that asset is reconciled, and no drift lines are read.
 
     Args:
         arguments: The parsed command line.
@@ -415,31 +466,36 @@ def watch(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
         Zero.
 
     Raises:
-        groundwork.core.errors.Invalid: Two different sources are
-            named.
+        groundwork.core.errors.Invalid: Two different sources, or a
+            source and an asset, are named.
         groundwork.core.errors.Error: A Git command failed.
     """
     name = arguments.target or arguments.source
     if arguments.target and arguments.source not in (None, arguments.target):
         raise errors.Invalid("name one source, not two")
+    if name and arguments.asset:
+        raise errors.Invalid("name a source or an asset, not both")
     settings = settle(arguments)
     found = gather(settings, parts)
     if not settings.watch.remote:
-        shelf = wiring.shelf(settings)
-        tally(wiring.reconciler(found, shelf, clock(parts)).reconcile(name))
+        keeper = wiring.reconciler(found, wiring.shelf(settings), clock(parts))
+        tally(sweep(keeper, None, name, arguments.asset))
         print(
-            f"the edits stay in {shelf.root}; set watch.remote to push"
+            f"the edits stay in {keeper.shelf.root}; set watch.remote to push"
             " them on a branch"
         )
         return 0
     publisher = wiring.publisher(settings, parts.git)
+    monitor = None
+    if arguments.asset is None:
+        monitor = wiring.monitor(settings, parts.drift, parts.identity)
     with tempfile.TemporaryDirectory() as folder:
         root = pathlib.Path(folder) / "bundle"
         publisher.run(
             ["git", "clone", "--quiet", "--", publisher.remote, str(root)]
         )
-        shelf = bundles.Bundle(root)
-        result = wiring.reconciler(found, shelf, clock(parts)).reconcile(name)
+        keeper = wiring.reconciler(found, bundles.Bundle(root), clock(parts))
+        result = sweep(keeper, monitor, name, arguments.asset)
         tally(result)
         pushed = publisher.publish(root, result, clock(parts)().date())
     if pushed is None:
