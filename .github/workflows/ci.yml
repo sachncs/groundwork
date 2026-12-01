@@ -31,3 +31,15 @@ jobs:
         run: uv run python -m tools.lint.names
       - name: Tests
         run: uv run coverage run -m pytest && uv run coverage report
+
+  # Every call into a library, checked against the real library with
+  # every extra installed; the tests above run against fakes.
+  boundaries:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install
+        run: uv sync --frozen --all-extras
+      - name: Boundaries
+        run: uv run python -m tools.boundaries
