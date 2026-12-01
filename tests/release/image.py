@@ -9,6 +9,7 @@ from groundwork.release import plan
 from tests.release import sample
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+OWNER = "groundwork:groundwork"
 
 
 def parse(text: str) -> list[tuple[str, str]]:
@@ -95,10 +96,40 @@ def test_bundle() -> None:
     found = instructions()
     arguments = [rest.split("=")[0] for word, rest in found if word == "ARG"]
     assert "BUNDLE" in arguments and "COMMIT" in arguments
-    assert ("COPY", "${BUNDLE} /app/bundle") in found
+    assert ("COPY", f"--chown={OWNER} ${{BUNDLE}} /app/bundle") in found
     build = sample.release().commands()[0]
     assert "--build-arg=BUNDLE=bundle" in build
     assert plan.Release.__dataclass_fields__["bundle"].default == "bundle"
+
+
+def test_writable() -> None:
+    """The runtime user owns the bundle and the working directory.
+
+    The user exists before the bundle is copied in with its ownership,
+    any bundle the context copy brought is removed first, and the
+    working directory and runs/ belong to the user, so watch can edit
+    the bundle and evaluate can write its runs.
+    """
+    found = instructions()
+    (user,) = [rest for word, rest in found if word == "USER"]
+    (workdir,) = [rest for word, rest in found if word == "WORKDIR"]
+    made = next(
+        index
+        for index, (word, rest) in enumerate(found)
+        if word == "RUN" and "useradd" in rest and user in rest
+    )
+    step = found[made][1]
+    assert "rm -rf /app/bundle" in step
+    assert f"chown {OWNER} {workdir} {workdir}/runs" in step
+    copied = found.index(("COPY", f"--chown={OWNER} ${{BUNDLE}} /app/bundle"))
+    assert made < copied < found.index(("USER", user))
+    assert OWNER == f"{user}:{user}" and workdir == "/app"
+
+
+def test_git() -> None:
+    """Git is installed, so a watch job can push its edits."""
+    runs = [rest for word, rest in instructions() if word == "RUN"]
+    assert any("apt-get install" in run and " git " in run for run in runs)
 
 
 def test_ignore() -> None:

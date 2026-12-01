@@ -71,7 +71,7 @@ def head(ingress: list[str]) -> list[list[str]]:
             "groundwork-job",
             *PLACE,
             f"--image={IMAGE}",
-            f"--service-account={ACCOUNT}",
+            f"--service-account={sample.WORKER}",
             LABELS,
             "--args=watch",
             "--quiet",
@@ -255,6 +255,8 @@ def test_execute() -> None:
         {"image": ""},
         {"account": "server"},
         {"scheduler": ""},
+        {"worker": "worker"},
+        {"worker": ACCOUNT},
         {"groups": ("analysts@acme.com",)},
         {"mode": "group", "auth": "invoker"},
         {"mode": "group", "auth": "invoker", "groups": ("analysts",)},
@@ -277,6 +279,20 @@ def test_invalid(change: dict[str, object]) -> None:
     fields.update(change)
     with pytest.raises(errors.Invalid):
         plan.Release(**fields)
+
+
+def test_worker() -> None:
+    """The job runs as the worker, the service as the server's account.
+
+    A release whose configuration names no worker yet runs the job as
+    the server's account.
+    """
+    service, job = sample.release().commands()[2:4]
+    assert f"--service-account={ACCOUNT}" in service
+    assert f"--service-account={sample.WORKER}" in job
+    assert f"--service-account={ACCOUNT}" not in job
+    unnamed = dataclasses.replace(sample.release(), worker="")
+    assert f"--service-account={ACCOUNT}" in unnamed.commands()[3]
 
 
 def test_traffic() -> None:

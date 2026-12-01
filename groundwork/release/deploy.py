@@ -18,7 +18,8 @@ For example:
     ...     account="server@acme.iam.gserviceaccount.com",
     ...     commit="0123abc", config="c0ffee42", mode="group",
     ...     auth="invoker", groups=("analysts@acme.com",),
-    ...     scheduler="scheduler@acme.iam.gserviceaccount.com")
+    ...     scheduler="scheduler@acme.iam.gserviceaccount.com",
+    ...     worker="worker@acme.iam.gserviceaccount.com")
     >>> decision = gate.Decision(True, ("all rules passed",),
     ...                          commit="0123abc", config="c0ffee42")
     >>> seen = []

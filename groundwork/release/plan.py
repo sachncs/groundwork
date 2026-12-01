@@ -24,6 +24,13 @@ The Scheduler's account may invoke the job in every mode. The exact
 flags of the add-iam-policy-binding commands are to be verified
 against the gcloud release in use.
 
+The service and the job run as different accounts. The server's
+account answers questions as each caller's own credentials, so it
+keeps no data roles of its own. The job's account, the worker, reads
+the sources, pushes the bundle's watch branch and writes evaluation
+output to Cloud Storage, so the data roles are granted to it alone,
+outside this plan.
+
 For example:
 
     >>> from groundwork.release import plan
@@ -33,13 +40,16 @@ For example:
     ...     image="us-docker.pkg.dev/acme/images/groundwork",
     ...     account="server@acme.iam.gserviceaccount.com",
     ...     commit="0123abc", config="c0ffee42", mode="user", auth="oauth",
-    ...     scheduler="scheduler@acme.iam.gserviceaccount.com")
+    ...     scheduler="scheduler@acme.iam.gserviceaccount.com",
+    ...     worker="worker@acme.iam.gserviceaccount.com")
     >>> release.tag
     'us-docker.pkg.dev/acme/images/groundwork:0123abc'
     >>> [step.name for step in release.steps()][3:]
     ['job', 'grant scheduler', 'trigger default']
     >>> "--allow-unauthenticated" in release.commands()[2]
     True
+    >>> release.commands()[3][8]
+    '--service-account=worker@acme.iam.gserviceaccount.com'
 """
 
 import dataclasses
@@ -146,7 +156,8 @@ class Release:
         service: The Cloud Run service's name.
         job: The Cloud Run job's name.
         image: The image repository, untagged; the commit tags it.
-        account: The service account the service and job run as.
+        account: The service account the service runs as. It holds
+            no data roles: the server reads data only as each caller.
         commit: The bundle commit baked into the image.
         config: The hash of the configuration the release runs with.
         mode: The access mode, "user" or "group".
@@ -161,6 +172,10 @@ class Release:
         first: True when the triggers do not exist yet.
         number: The project number, for IAP's service agent.
         groups: The group emails granted access in group mode.
+        worker: The service account the job runs as, distinct from
+            account; the data roles the job needs are granted to it.
+            Empty only while the configuration names none, and then
+            the job runs as account.
     """
 
     project: str
@@ -182,6 +197,7 @@ class Release:
     first: bool = True
     number: str = ""
     groups: tuple[str, ...] = ()
+    worker: str = ""
 
     def __post_init__(self) -> None:
         """Validates the release before any command is listed.
@@ -190,7 +206,8 @@ class Release:
             groundwork.core.errors.Invalid: The mode is "service" or
                 unknown, the auth, groups or number do not fit the
                 mode, or a name, the commit, the hash, the image, an
-                account, the instances or a schedule is malformed.
+                account, the instances or a schedule is malformed, or
+                the worker is the server's account.
         """
         require(self.mode, self.auth, self.groups, self.number)
         for name in (self.service, self.job):
@@ -204,9 +221,12 @@ class Release:
             raise errors.Invalid("a release needs a project, region, bundle")
         if not self.image or ":" in self.image.rsplit("/", 1)[-1]:
             raise errors.Invalid(f"{self.image!r} must be an untagged image")
-        for account in (self.account, self.scheduler):
+        named = (self.account, self.scheduler)
+        for account in named + ((self.worker,) if self.worker else ()):
             if "@" not in account:
                 raise errors.Invalid(f"{account!r} is not an account")
+        if self.worker == self.account:
+            raise errors.Invalid("the job's worker must not be the server")
         if self.instances < 1:
             raise errors.Invalid("a release needs at least one instance")
         for source, schedule in self.schedule.items():
@@ -302,6 +322,7 @@ class Release:
 
         The job runs the same image in watch mode by default; each
         execution may override the arguments to select another mode.
+        It runs as the worker, not as the server's account.
 
         Returns:
             The job step.
@@ -316,7 +337,7 @@ class Release:
                 self.job,
                 *self.place(),
                 f"--image={self.tag}",
-                f"--service-account={self.account}",
+                f"--service-account={self.worker or self.account}",
                 f"--labels={self.labels}",
                 "--args=watch",
                 "--quiet",
