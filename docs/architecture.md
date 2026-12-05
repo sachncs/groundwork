@@ -38,7 +38,7 @@ Each package under `groundwork/` is a chapter.
 | `settings` | `groundwork.yaml`, parsed and validated, and the starter template `init` writes. |
 | `sources` | One module per source: `bigquery`, `logs` (Cloud Logging), `storage` (Cloud Storage), `xbrl` (filed financial facts) and `sqlite` (a local database file, read-only). Fingerprints and freshness rules shared by all. |
 | `credentials` | The three credential modes (`service`, `group`, `user`), the read-only scopes, and the vault that keeps users' refresh tokens. |
-| `bundle` | Reading and writing OKF concept files, frontmatter, links, `log.md`, trust tiers and OKF validation. |
+| `bundle` | Reading and writing OKF concept files, frontmatter, links, `log.md`, trust tiers and OKF validation, and definitions: business terms computed by SQL over many tables, whose tables and columns are derived from that SQL. |
 | `documents` | Statement documents turned into checked ledger facts: the reader of page text and OCR, locator, extractors, normalizer, checks, `checks.sql` assertions, ledger and pipeline. |
 | `packs` | Loading and validating a domain pack, with typed sensitivity rules, and the redaction that keeps a pack's patterns out of every prompt (`redaction`). It holds no domain rules itself. |
 | `retrieval` | An in-memory BM25 index and the search that ranks hits by status, trust and freshness. No vector store. |
@@ -85,6 +85,46 @@ A seam is a structural Protocol in `groundwork/core/seams.py`. Implementations d
 `Writer` has one implementation today. The seam exists because build, evolve and the agents all need a model, and the ADK adapter is the only one written.
 
 A few smaller protocols live inside chapters, not in `core`: the platform `Client` in each source (so tests pass a fake), and the vault's `Store` and `Cipher`. They are adapters, not seams, and have no conformance suite.
+
+## Definitions
+
+A concept bound to one asset names it in `x-groundwork-binding`. A business term usually reads more than one table, so it is a definition instead: an `Attested Computation` whose computation SQL is the source of truth. The tables and columns it reads, and the part each column plays, are derived from that SQL by its lineage (`bundle.definition.derive`) and recorded under `x-groundwork-lineage`, so the file stays valid OKF and a reader without the source's schema still knows what the term reads. Nothing in the record is written by hand: when the SQL changes, the record is derived again.
+
+```yaml
+---
+type: Attested Computation
+title: Spend by segment
+description: Completed order value, by customer segment.
+runtime: sqlite                 # the SQL dialect: bigquery or sqlite
+computation: spend.sql          # a file beside the concept, or inline SQL
+status: draft
+x-groundwork-lineage:
+  source: shop                  # the source the SQL was traced against
+  tables:
+  - customers
+  - orders
+  columns:                      # every column read, in any part
+  - customers.id
+  - customers.segment
+  - orders.amount
+  - orders.customer
+  - orders.status
+  projected:                    # then one list per part a column plays:
+  - customers.segment           # projected, filtered, joined, grouped,
+  - orders.amount               # aggregated and ordered; a part no
+  filtered:                     # column plays is left out
+  - orders.status
+  joined:
+  - customers.id
+  - orders.customer
+  grouped:
+  - customers.segment
+  aggregated:
+  - orders.amount
+---
+```
+
+Every list is sorted, and a column is `<table>.<column>` as the source spells both. The build records the lineage of every definition it drafts from query history. The watcher reads a definition's SQL in the dialect its `runtime` names; when that SQL cannot be traced or read, the recorded lineage stands in, so dropping or retyping a column finds every definition that reads it. Reading a concept file and writing it back unchanged returns the same text, byte for byte.
 
 ## Where state lives
 

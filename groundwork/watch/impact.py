@@ -2,19 +2,23 @@
 """Impact: everything that depends on a changed asset.
 
 Before a change is applied or proposed, the watcher lists who relies
-on it: concepts that link to the changed concept, metrics whose
+on it: concepts that link to the changed concept, definitions whose
 computation or attester SQL reads what changed, concepts whose joins
 target the changed concept, and evaluation questions whose gold SQL
 reads what changed. A change that touches no question needs no
 targeted evaluation.
 
 SQL is read by its lineage, traced against the columns the bundle
-records for the change's source. A change to some columns, such as a
-dropped or retyped column or a broken claim, reaches only statements
-that read one of them; any other change reaches every statement that
-reads the asset. SQL whose lineage cannot be traced, because it does
-not parse or names a table or column the bundle does not record, is
-matched by name instead, so it is never silently passed over.
+records for the change's source, in the dialect a definition's
+runtime names. A change to some columns, such as a dropped or retyped
+column or a broken claim, reaches only statements that read one of
+them; any other change reaches every statement that reads the asset.
+When a definition's computation cannot be traced, because it does not
+parse, names a table the bundle does not describe, or its file cannot
+be read, the lineage its file records stands in, so a column change
+still finds every definition over many tables that reads the column.
+Other SQL that cannot be traced is matched by name instead, so it is
+never silently passed over.
 
 Typical use:
 
@@ -34,10 +38,10 @@ Typical use:
 
 import dataclasses
 import pathlib
-import posixpath
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
+from groundwork.bundle import definition
 from groundwork.core import errors
 from groundwork.core import lineage
 from groundwork.core import values
@@ -72,6 +76,7 @@ class Reach:
     """What one change reaches, and whether a statement reads it.
 
     Attributes:
+        source: The configured name of the changed asset's source.
         names: The changed asset's names, lowercase; both for a
             rename.
         columns: The qualified columns the change alters, sorted, or
@@ -95,6 +100,7 @@ class Reach:
             dialect: The SQL dialect statements are written in.
         """
         names = [change.asset] + ([change.target] if change.target else [])
+        self.source = change.source
         self.names = frozenset(name.lower() for name in names)
         self.dialect = dialect
         self.catalog: dict[str, tuple[str, ...]] = {}
@@ -112,26 +118,77 @@ class Reach:
             f"{change.asset}.{column}" for column in altered(change, changed)
         )
 
-    def touches(self, sql: str) -> bool:
+    def touches(
+        self,
+        sql: str,
+        dialect: str | None = None,
+        known: lineage.Lineage | None = None,
+    ) -> bool:
         """Reports whether a statement reads what the change alters.
 
         Args:
             sql: The statement.
+            dialect: Its SQL dialect; by default the reach's own.
+            known: The lineage to fall back on when the statement's
+                cannot be traced, if any.
 
         Returns:
-            True when its lineage reads an altered column, or reads
-            the asset when the whole asset is reached. When the
-            lineage cannot be traced, True when the SQL names the
-            asset at all.
+            Whether its lineage, or the known one when it cannot be
+            traced, reaches the change. With neither, True when the
+            SQL names the asset at all.
         """
         try:
-            found = lineage.trace(sql, self.catalog, self.dialect)
+            found = lineage.trace(sql, self.catalog, dialect or self.dialect)
         except errors.Invalid:
-            return any(mentions(sql, name) for name in self.names)
+            if known is None:
+                return any(mentions(sql, name) for name in self.names)
+            found = known
+        return self.within(found)
+
+    def within(self, found: lineage.Lineage) -> bool:
+        """Reports whether a lineage reaches what the change alters.
+
+        Args:
+            found: The lineage of a statement.
+
+        Returns:
+            True when it reads an altered column, or reads the asset
+            when the whole asset is reached.
+        """
         if self.columns:
             wanted = {column.lower() for column in self.columns}
             return any(column.lower() in wanted for column in found.columns)
         return any(table.lower() in self.names for table in found.tables)
+
+    def reads(
+        self, concept: values.Concept, root: pathlib.Path | None
+    ) -> bool:
+        """Reports whether a definition's SQL reads what changed.
+
+        Its computation and attester are traced in the dialect its
+        runtime names. The lineage its file records stands in for a
+        computation that cannot be traced or read, when it was traced
+        against the changed asset's source or names none.
+
+        Args:
+            concept: Any concept; those with no SQL read nothing.
+            root: The bundle root, for reading SQL files.
+
+        Returns:
+            True when either statement reaches the change.
+        """
+        dialect = definition.dialect(concept, self.dialect)
+        recorded = None
+        if definition.origin(concept) in ("", self.source):
+            recorded = definition.recorded(concept)
+        for key in STATEMENTS:
+            sql = definition.statement(concept, key, root)
+            known = recorded if key == definition.COMPUTATION else None
+            if sql is not None and self.touches(sql, dialect, known):
+                return True
+            if sql is None and known is not None and self.within(known):
+                return True
+        return False
 
 
 def altered(
@@ -199,41 +256,6 @@ def mentions(sql: str, name: str) -> bool:
     return False
 
 
-def statements(
-    concept: values.Concept, root: pathlib.Path | None
-) -> Iterator[str]:
-    """Yields the SQL of a metric's computation and attester.
-
-    Each of the "computation" and "attester" keys holds inline SQL, a
-    file name ending in ".sql", or a mapping whose "resource" names
-    one. Files are read relative to the concept's folder, and only
-    when they lie inside the bundle.
-
-    Args:
-        concept: Any concept; those that are not metrics yield none.
-        root: The bundle root, or None to skip reading files.
-
-    Yields:
-        The SQL texts that could be found.
-    """
-    for key in STATEMENTS:
-        value = concept.extensions.get(key)
-        if isinstance(value, Mapping):
-            value = value.get("resource")
-        if not isinstance(value, str) or not value.strip():
-            continue
-        if not value.endswith(".sql"):
-            yield value
-            continue
-        if root is None:
-            continue
-        home = root.resolve()
-        folder = posixpath.dirname(concept.path)
-        file = (home / folder / value).resolve()
-        if file.is_relative_to(home) and file.is_file():
-            yield file.read_text(encoding="utf-8")
-
-
 def joined(concept: values.Concept, target: str) -> bool:
     """Reports whether a concept's joins use a target concept.
 
@@ -266,13 +288,15 @@ def dependents(
         change: The change.
         concepts: Every concept in the bundle.
         questions: Each evaluation question's name and gold SQL.
-        root: The bundle root, for reading metric SQL files.
-        dialect: The SQL dialect of the metric and gold SQL.
+        root: The bundle root, for reading definitions' SQL files.
+        dialect: The SQL dialect of the gold SQL, and of any
+            definition whose runtime names none.
 
     Returns:
         The concepts that link to or join the changed concept or
-        whose metric SQL reads what changed, and the questions whose
-        gold SQL reads it. For a rename both names count.
+        whose definition SQL, or its recorded lineage, reads what
+        changed, and the questions whose gold SQL reads it. For a
+        rename both names count.
     """
     reach = Reach(change, concepts, dialect)
     found: set[str] = set()
@@ -284,7 +308,7 @@ def dependents(
         ):
             found.add(concept.path)
             continue
-        if any(reach.touches(sql) for sql in statements(concept, root)):
+        if reach.reads(concept, root):
             found.add(concept.path)
     asked = tuple(
         question for question, sql in questions if reach.touches(sql)

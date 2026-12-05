@@ -5,6 +5,7 @@ import dataclasses
 import pathlib
 import tempfile
 
+from groundwork.bundle import definition
 from groundwork.core import values
 from groundwork.watch import changes
 from groundwork.watch import impact
@@ -345,3 +346,89 @@ def test_star() -> None:
     )
     found = impact.dependents(change, [ORDERS], starred)
     assert found.questions == ("all", "some")
+
+
+SPEND = definition.derive(
+    values.Concept(
+        path="metrics/spend",
+        kind="Attested Computation",
+        extensions={"computation": "spend.sql"},
+    ),
+    "SELECT c.name, SUM(o.total) FROM acme.sales.orders o"
+    " JOIN acme.sales.customers c ON o.customer = c.id GROUP BY c.name",
+    {
+        "acme.sales.orders": [column.name for column in COLUMNS],
+        "acme.sales.customers": ["id", "name"],
+    },
+    "warehouse",
+)
+
+
+def test_recorded() -> None:
+    """A definition's recorded lineage finds it by column."""
+    dropped = altered(*(c for c in COLUMNS if c.name != "customer"))
+    kept = altered(*(c for c in COLUMNS if c.name != "status"))
+    concepts = [ORDERS, SPEND]
+    assert impact.dependents(dropped, concepts).concepts == ("metrics/spend",)
+    assert not impact.dependents(kept, concepts).concepts
+    whole = impact.dependents(CHANGE, concepts)
+    assert whole.concepts == ("metrics/spend",)
+
+
+def test_untraceable() -> None:
+    """SQL naming a table no concept describes uses the record."""
+    inline = dataclasses.replace(
+        SPEND,
+        extensions={
+            **SPEND.extensions,
+            "computation": "SELECT o.customer, r.amount FROM"
+            " acme.sales.orders o JOIN acme.sales.refunds r"
+            " ON r.id = o.id",
+        },
+    )
+    dropped = altered(*(c for c in COLUMNS if c.name != "customer"))
+    kept = altered(*(c for c in COLUMNS if c.name != "status"))
+    assert impact.dependents(dropped, [ORDERS, inline]).concepts == (
+        "metrics/spend",
+    )
+    assert not impact.dependents(kept, [ORDERS, inline]).concepts
+
+
+def test_origin() -> None:
+    """A lineage traced against another source does not apply."""
+    traced = definition.recorded(SPEND)
+    assert traced is not None
+    elsewhere = dataclasses.replace(
+        SPEND,
+        extensions={
+            **SPEND.extensions,
+            definition.KEY: definition.render(traced, "lake"),
+        },
+    )
+    unnamed = dataclasses.replace(
+        SPEND,
+        path="metrics/unnamed",
+        extensions={
+            **SPEND.extensions,
+            definition.KEY: definition.render(traced, ""),
+        },
+    )
+    dropped = altered(*(c for c in COLUMNS if c.name != "customer"))
+    found = impact.dependents(dropped, [ORDERS, elsewhere, unnamed])
+    assert found.concepts == ("metrics/unnamed",)
+
+
+def test_dialect() -> None:
+    """A definition's runtime names the dialect its SQL is read in."""
+    quoted = 'SELECT "status" FROM acme.sales.orders'
+    local = values.Concept(
+        path="metrics/local",
+        kind="Attested Computation",
+        extensions={"runtime": "sqlite", "computation": quoted},
+    )
+    plain = dataclasses.replace(
+        local, path="metrics/plain", extensions={"computation": quoted}
+    )
+    dropped = altered(*(c for c in COLUMNS if c.name != "status"))
+    found = impact.dependents(dropped, [ORDERS, local, plain])
+    assert found.concepts == ("metrics/local",)
