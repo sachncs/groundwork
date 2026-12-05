@@ -126,6 +126,29 @@ x-groundwork-lineage:
 
 Every list is sorted, and a column is `<table>.<column>` as the source spells both. The build records the lineage of every definition it drafts from query history. The watcher reads a definition's SQL in the dialect its `runtime` names; when that SQL cannot be traced or read, the recorded lineage stands in, so dropping or retyping a column finds every definition that reads it. Reading a concept file and writing it back unchanged returns the same text, byte for byte.
 
+### Discovered definitions
+
+Two build steps find definitions with no model, and each source switches them on by itself with `discover` (see [configuration](configuration.md)).
+
+- **Mining** (`build.mining`) reads past questions with their SQL and evidence. `build.units` lifts the reusable units out of each statement's lineage: the subset a filter selects, the path the joins walk, the ratio, bucket or arithmetic an output derives, and the aggregate it takes at a grain. Each unit is rewritten as one canonical query, so the same unit in two statements is the same unit. Identical units are grouped, and each group is named by the phrases of the questions and evidence that used it. Evidence that defines a term in words that name the unit's columns or literals ("active customers refers to status = 1") weighs most, and the phrase it defines becomes a term of the unit.
+- **The dictionary step** (`build.dictionary`) needs no history. Coded values in a column's description ("1 = active, 0 = inactive") become one subset each, checked against a profile of the column; a column named like a flag becomes the subset where it is set, when a profile shows it holds exactly its two values; and the keys the joins step declared or proved become paths of one and two steps.
+
+`build.discovery` writes each distinct unit once, as a draft definition under `definitions/<source>/`: the best phrase is the title, the next ones the tags, the body cites how many past queries used it, and the computation is the unit's SQL with its lineage recorded as above. A phrase or term that names two different units is never settled by picking one: both are written, each lists the other under `x-groundwork-alternatives` and links to it, so retrieval's link walk reaches both.
+
+```yaml
+x-groundwork-discovery:
+  kind: subset                  # subset, path, ratio, bucket, arithmetic or aggregate
+  origin: history               # or dictionary
+  uses: 3                       # past queries that used it; 0 from the dictionary
+  phrase: active customers      # the title phrase
+  terms:                        # what evidence or the dictionary defines it as
+  - active customers
+x-groundwork-alternatives:      # only when its words also name another unit
+- definitions/shop/active-customers-2
+```
+
+Units that read a sensitive column or a restricted asset are never written, and the packs' redaction patterns are applied to questions, evidence and descriptions before any phrase is taken from them.
+
 ## Where state lives
 
 Services hold no state of their own, so any number of server instances can run behind a load balancer. Durable state lives in three places.

@@ -4,6 +4,7 @@
 import dataclasses
 import datetime
 import importlib
+import json
 import pathlib
 import sqlite3
 import subprocess
@@ -568,7 +569,9 @@ def test_builder() -> None:
             loaded=tuple(loaded.values()),
         )
         assert isinstance(made, builder.Builder)
-        assert set(made.history) == {"warehouse"}
+        assert set(made.steps) == {"warehouse"}
+        assert made.steps["warehouse"].history is not None
+        assert made.steps["warehouse"].past is None
         assert made.drafter.packs == (loaded["finance"],)
         assert "pan" in str(made.drafter.rules)
         reconciler = wiring.reconciler(found, shelf)
@@ -618,6 +621,56 @@ def test_history() -> None:
     chosen = wiring.history(settings, {"warehouse": source})
     assert chosen["warehouse"].read() == ("SELECT 1",)
     assert source.asked == [5]
+
+
+def test_steps() -> None:
+    """Mining and the dictionary step are switched per source."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        history = root / "history.jsonl"
+        history.write_text(
+            json.dumps({"database": "shop", "sql": "SELECT 1"})
+            + "\n"
+            + json.dumps({"database": "bank", "sql": "SELECT 2"})
+            + "\n",
+            encoding="utf-8",
+        )
+        settings = settle(
+            sources=[
+                {
+                    "name": "shop",
+                    "kind": "sqlite",
+                    "path": str(root / "shop.sqlite"),
+                    "discover": ["history"],
+                    "history": {"path": str(history)},
+                },
+                {
+                    "name": "bank",
+                    "kind": "sqlite",
+                    "path": str(root / "bank.sqlite"),
+                    "discover": ["dictionary"],
+                },
+                {
+                    "name": "named",
+                    "kind": "logs",
+                    "project": "acme",
+                    "discover": ["history"],
+                    "history": {"path": str(history), "database": "bank"},
+                },
+                {"name": "quiet", "kind": "sqlite", "path": "quiet.sqlite"},
+            ]
+        )
+        chosen = wiring.steps(settings, {})
+        assert set(chosen) == {"shop", "bank", "named"}
+        shop, bank, named = chosen["shop"], chosen["bank"], chosen["named"]
+        assert shop.past is not None and not shop.dictionary
+        assert [entry.sql for entry in shop.past()] == ["SELECT 1"]
+        assert bank.past is None and bank.dictionary
+        assert bank.history is None
+        assert named.past is not None
+        assert [entry.sql for entry in named.past()] == ["SELECT 2"]
+        assert wiring.database(settings.sources[3]) == "quiet"
+        assert wiring.database(config.Source(name="logs", kind="logs")) is None
 
 
 def test_toolbox() -> None:

@@ -61,7 +61,7 @@ def test_concept() -> None:
         questions=("How many active customers?", "Name them."),
     )
     (concept,) = draft(finding).values()
-    assert concept.path == "definitions/active-customers"
+    assert concept.path == "definitions/shop/active-customers"
     assert concept.kind == "Attested Computation"
     assert concept.title == "Active customers"
     assert concept.tags == ("active", "status")
@@ -103,8 +103,8 @@ def test_alternatives() -> None:
             uses=1,
         ),
     )
-    first = concepts["definitions/active"]
-    second = concepts["definitions/active-customers"]
+    first = concepts["definitions/shop/active"]
+    second = concepts["definitions/shop/active-customers"]
     assert first.extensions[discovery.ALTERNATIVES] == [second.path]
     assert second.extensions[discovery.ALTERNATIVES] == [first.path]
     assert first.links == (second.path,)
@@ -121,10 +121,13 @@ def test_numbered() -> None:
         discovery.Finding(ACTIVE, ("big",), uses=2),
         discovery.Finding(NORTH, ("big",), uses=1),
     )
-    assert sorted(concepts) == ["definitions/big", "definitions/big-2"]
-    assert concepts["definitions/big-2"].extensions[
+    assert sorted(concepts) == [
+        "definitions/shop/big",
+        "definitions/shop/big-2",
+    ]
+    assert concepts["definitions/shop/big-2"].extensions[
         discovery.ALTERNATIVES
-    ] == ["definitions/big"]
+    ] == ["definitions/shop/big"]
 
 
 def test_repeats() -> None:
@@ -136,7 +139,7 @@ def test_repeats() -> None:
         ),
         discovery.Finding(ACTIVE, ("common",), uses=4),
     )
-    assert list(concepts) == ["definitions/common"]
+    assert list(concepts) == ["definitions/shop/common"]
 
 
 def test_dictionary() -> None:
@@ -163,10 +166,10 @@ def test_labels() -> None:
         discovery.Finding(PATH, uses=1),
         discovery.Finding(ACTIVE, uses=1),
     )
-    assert concepts["definitions/customers-and-orders"].title == (
+    assert concepts["definitions/shop/customers-and-orders"].title == (
         "Customers and orders"
     )
-    assert concepts["definitions/status-subset"].description.startswith(
+    assert concepts["definitions/shop/status-subset"].description.startswith(
         "The customers rows"
     )
 

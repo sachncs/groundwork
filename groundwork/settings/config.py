@@ -227,15 +227,25 @@ class Models(pydantic.BaseModel, extra="forbid", frozen=True):
 
 
 class History(pydantic.BaseModel, extra="forbid", frozen=True):
-    """Whether a BigQuery source reads query history.
+    """Where a source's query history comes from.
 
     Attributes:
-        enabled: True to read literal-stripped query history.
-        days: How many days of history to read.
+        enabled: True to read a BigQuery source's literal-stripped
+            query history, whose recurring shapes a model drafts as
+            metrics.
+        days: How many days of that history to read.
+        path: A file of past questions with their SQL, one JSON
+            object per line, mined for definitions with no model
+            when discover lists history.
+        database: The database whose lines of that file are read;
+            by default, for a sqlite source, its file's name without
+            the suffix. Lines that name no database are always read.
     """
 
     enabled: bool = False
     days: int = pydantic.Field(default=90, gt=0)
+    path: str | None = None
+    database: str | None = None
 
 
 class Source(pydantic.BaseModel, extra="forbid", frozen=True):
@@ -247,7 +257,11 @@ class Source(pydantic.BaseModel, extra="forbid", frozen=True):
             "sqlite".
         projects: BigQuery projects to survey.
         datasets: BigQuery datasets to survey.
-        history: Query history settings for BigQuery.
+        history: Where query history comes from.
+        discover: The steps that discover definitions with no model:
+            "history" mines past questions from history.path, and
+            "dictionary" proposes them from the data dictionary,
+            value profiles and keys. Each is switched alone.
         project: The project of a logs source.
         logs: Log names to survey.
         prefixes: Storage prefixes to survey.
@@ -268,6 +282,7 @@ class Source(pydantic.BaseModel, extra="forbid", frozen=True):
     projects: tuple[str, ...] = ()
     datasets: tuple[str, ...] = ()
     history: History = History()
+    discover: tuple[Literal["history", "dictionary"], ...] = ()
     project: str | None = None
     logs: tuple[str, ...] = ()
     prefixes: tuple[str, ...] = ()
@@ -277,6 +292,23 @@ class Source(pydantic.BaseModel, extra="forbid", frozen=True):
     url: str | None = None
     agent: Reference | None = None
     path: str | None = None
+
+    @pydantic.model_validator(mode="after")
+    def mined(self) -> Self:
+        """Requires a history file for mining past questions.
+
+        Returns:
+            The source, unchanged.
+
+        Raises:
+            ValueError: discover lists history but history.path is
+                not set.
+        """
+        if "history" in self.discover and not self.history.path:
+            raise ValueError(
+                f"source {self.name}: discover history needs history.path"
+            )
+        return self
 
 
 class Document(pydantic.BaseModel, extra="forbid", frozen=True):

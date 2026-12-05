@@ -77,7 +77,8 @@ Each entry is one source. Each kind uses only its own keys; the others keep thei
 | `kind` | *word* | none | all | Required. `bigquery`, `logs`, `storage`, `xbrl` or `sqlite`. |
 | `projects` | list of text | `[]` | bigquery | Exactly one project, or the CLI refuses the source. |
 | `datasets` | list of text | `[]` | bigquery | Datasets to survey. |
-| `history` | block | see below | bigquery | Query history, off by default. |
+| `history` | block | see below | all | Query history, off by default. |
+| `discover` | list of `history`, `dictionary` | `[]` | all | The steps that discover definitions with no model. `history` mines the past questions in `history.path`; `dictionary` proposes definitions from the data dictionary, value profiles and keys. Each is switched on by itself. |
 | `project` | text | none | logs | Required for logs. The project whose logs are read. |
 | `logs` | list of text | `[]` | logs | Log names to bind. Empty binds every log. |
 | `bucket` | text | none | storage | The bucket that relative prefixes sit in. |
@@ -96,8 +97,12 @@ A `sqlite` source opens its file read-only and runs each statement under an auth
 
 | Key | Type | Default | Rule |
 |---|---|---|---|
-| `enabled` | true/false | `false` | Opt in to reading literal-stripped query history. |
+| `enabled` | true/false | `false` | BigQuery only. Opt in to reading literal-stripped query history, whose recurring shapes a model drafts as metrics. |
 | `days` | whole number | `90` | Greater than 0. |
+| `path` | text | none | A file of past questions with their SQL, mined when `discover` lists `history`, which then requires it. One JSON object per line with `sql` and, optionally, `question`, `evidence`, `database` and `split`. A line whose `split` is anything but `history` is held out and never read. |
+| `database` | text | the sqlite file's name without its suffix | Only lines whose `database` is this, or that name none, are read. |
+
+Discovered definitions are written as draft `Attested Computation` concepts under `definitions/<source>/`; see [Definitions](architecture.md#definitions).
 
 ## `documents.<name>`
 

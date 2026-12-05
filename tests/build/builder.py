@@ -3,20 +3,26 @@
 
 import datetime
 import pathlib
+import sqlite3
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 
 import pytest
 
 from groundwork.build import builder
+from groundwork.build import discovery
 from groundwork.build import drafts
 from groundwork.build import joins
+from groundwork.build import mining
 from groundwork.bundle import bundle
 from groundwork.bundle import definition
 from groundwork.bundle import validation
 from groundwork.core import errors
 from groundwork.core import seams
 from groundwork.core import values
+from groundwork.packs import pack
+from groundwork.retrieval import search
+from groundwork.sources import sqlite
 from tests.build import fakes
 
 ORDERS = "bigquery/acme/sales/orders"
@@ -304,7 +310,7 @@ def metered(
         joins.Joiner,
         bundle.Bundle(root),
         validation.validate,
-        history={source.name: builder.History(reader, check)},
+        steps={source.name: builder.Steps(builder.History(reader, check))},
     )
 
 
@@ -482,3 +488,266 @@ def test_broken() -> None:
         report = metered(root, source, fakes.Scribe()).build()
         assert [failure.step for failure in report.failures] == ["publish"]
         assert report.metrics == 2
+
+
+SHOP = """
+CREATE TABLE regions (id INTEGER PRIMARY KEY, label TEXT);
+CREATE TABLE customers (
+    id INTEGER PRIMARY KEY, name TEXT, status INTEGER, pan TEXT,
+    is_member INTEGER, region INTEGER REFERENCES regions (id)
+);
+CREATE TABLE orders (
+    id INTEGER PRIMARY KEY, customer INTEGER REFERENCES customers (id),
+    amount REAL, tax REAL, state TEXT
+);
+INSERT INTO regions VALUES (1, 'North'), (2, 'South');
+INSERT INTO customers VALUES
+    (1, 'Ana', 1, 'ABCDE1234F', 1, 1), (2, 'Ben', 0, 'x', 0, 2);
+INSERT INTO orders VALUES (1, 1, 10, 1, 'D'), (2, 2, 20, 2, 'O');
+"""
+STATUS = 'column,description,values\nstatus,Status.,"1 = active, 0 = gone"\n'
+PAST = (
+    mining.Entry(
+        "How many active customers are there?",
+        "SELECT COUNT(*) FROM customers WHERE status = 1",
+        "active customers refers to status = 1",
+    ),
+    mining.Entry(
+        "Which active customers live in the north?",
+        "SELECT c.name FROM customers c JOIN regions r ON c.region = r.id"
+        " WHERE c.region = 1 AND r.label = 'North'",
+        "active customers refers to region = 1",
+    ),
+    mining.Entry(
+        "What is the gross value of each order?",
+        "SELECT amount + tax FROM orders",
+        "gross value = amount + tax",
+    ),
+    mining.Entry(
+        "Orders of the customer with card ABCDE1234F",
+        "SELECT o.id FROM orders o JOIN customers c ON o.customer = c.id"
+        " WHERE c.name = 'ABCDE1234F'",
+    ),
+    mining.Entry(
+        "Customers by tax number",
+        "SELECT name FROM customers WHERE pan = 'x'",
+        "pan refers to the tax number",
+    ),
+    mining.Entry("Unreadable", "SELECT nothing FROM nowhere"),
+)
+
+
+def shop(folder: pathlib.Path) -> sqlite.Sqlite:
+    """Builds a small shop database with a data dictionary.
+
+    Args:
+        folder: Where the database goes.
+
+    Returns:
+        The source bound to it.
+    """
+    connection = sqlite3.connect(folder / "shop.sqlite")
+    connection.executescript(SHOP)
+    connection.commit()
+    connection.close()
+    (folder / "descriptions").mkdir()
+    (folder / "descriptions" / "customers.csv").write_text(
+        STATUS, encoding="utf-8"
+    )
+    return sqlite.Sqlite("shop", str(folder / "shop.sqlite"))
+
+
+def discovering(
+    root: pathlib.Path, source: seams.Source, steps: builder.Steps
+) -> builder.Builder:
+    """Builds a builder whose source runs the given optional steps.
+
+    The finance pack comes in, so its rules mark the pan column
+    sensitive and its patterns redact what looks like a PAN.
+
+    Args:
+        root: The bundle folder.
+        source: The source.
+        steps: Its optional steps.
+
+    Returns:
+        The builder.
+    """
+    rules = pack.Pack.load(
+        pathlib.Path(__file__).resolve().parents[2] / "packs" / "finance"
+    )
+    return builder.Builder(
+        [source],
+        drafts.Drafter(fakes.Scribe(), "groundwork", fakes.clock, (rules,)),
+        joins.Joiner,
+        bundle.Bundle(root),
+        validation.validate,
+        steps={source.name: steps},
+    )
+
+
+def past() -> Sequence[mining.Entry]:
+    """Returns the shop's past questions.
+
+    Returns:
+        The entries.
+    """
+    return PAST
+
+
+def test_discovered() -> None:
+    """Both steps write definitions that retrieval finds."""
+    with tempfile.TemporaryDirectory() as folder:
+        home = pathlib.Path(folder)
+        root = home / "bundle"
+        source = shop(home)
+        steps = builder.Steps(past=past, dictionary=True)
+        report = discovering(root, source, steps).build()
+        assert report.clean(), report
+        assert report.calls == 3
+        found = set(report.discovered)
+        assert {
+            "definitions/shop/active-customers",
+            "definitions/shop/active-customers-2",
+            "definitions/shop/gross-value",
+            "definitions/shop/gone-customers",
+            "definitions/shop/member-customers",
+            "definitions/shop/customers-and-regions",
+        } <= found
+        assert set(report.written) >= found
+        shelf = bundle.Bundle(root)
+        concepts = {concept.path: concept for concept in shelf.load()}
+        first = concepts["definitions/shop/active-customers"]
+        second = concepts["definitions/shop/active-customers-2"]
+        assert first.extensions[discovery.ALTERNATIVES] == [second.path]
+        assert second.extensions[discovery.ALTERNATIVES] == [first.path]
+        assert first.extensions["runtime"] == "sqlite"
+        assert definition.origin(first) == "shop"
+        assert first.status is values.Status.DRAFT
+        assert first.generated is not None
+        assert first.generated.by == "groundwork/discovery"
+        engine = search.Search(list(concepts.values()))
+        hits = {hit.path for hit in engine.find("active customers")}
+        assert {first.path, second.path} <= hits
+        texts = [
+            file.read_text(encoding="utf-8")
+            for file in root.rglob("*")
+            if file.is_file()
+        ]
+        assert not any("ABCDE1234F" in text for text in texts)
+        assert not any(
+            "pan" in str(concepts[path].extensions["computation"])
+            for path in found
+        )
+        before = {
+            file: file.read_bytes()
+            for file in root.rglob("definitions/**/*.md")
+        }
+        again = discovering(root, source, steps).build()
+        assert again.clean(), again
+        assert set(again.discovered) == found
+        assert {
+            file: file.read_bytes()
+            for file in root.rglob("definitions/**/*.md")
+        } == before
+
+
+def test_switched() -> None:
+    """Mining and the dictionary step each run alone."""
+    with tempfile.TemporaryDirectory() as folder:
+        home = pathlib.Path(folder)
+        source = shop(home)
+        alone = builder.Steps(dictionary=True)
+        report = discovering(home / "one", source, alone).build()
+        assert report.clean(), report
+        assert "definitions/shop/member-customers" in report.discovered
+        assert "definitions/shop/gross-value" not in report.discovered
+        mined = builder.Steps(past=past)
+        report = discovering(home / "two", source, mined).build()
+        assert report.clean(), report
+        assert "definitions/shop/gross-value" in report.discovered
+        assert "definitions/shop/member-customers" not in report.discovered
+        report = discovering(home / "three", source, builder.Steps()).build()
+        assert not report.discovered
+
+
+def test_undiscovered() -> None:
+    """A failing step is reported and the other still runs."""
+    with tempfile.TemporaryDirectory() as folder:
+        home = pathlib.Path(folder)
+        source = shop(home)
+
+        def lost() -> Sequence[mining.Entry]:
+            """Fails to read the past questions.
+
+            Raises:
+                errors.Invalid: Always.
+            """
+            raise errors.Invalid("no history file")
+
+        steps = builder.Steps(past=lost, dictionary=True)
+        report = discovering(home / "bundle", source, steps).build()
+        assert [failure.step for failure in report.failures] == ["discovery"]
+        assert "definitions/shop/member-customers" in report.discovered
+
+
+class Unprofiled(sqlite.Sqlite):
+    """A SQLite source whose profile breaks outside the error family."""
+
+    def profile(
+        self, asset: values.Asset, claims: Sequence[values.Claim]
+    ) -> values.Profile:
+        """Breaks.
+
+        Args:
+            asset: The table.
+            claims: The claims.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError(f"cannot profile {asset.name}")
+
+
+def test_unprofiled() -> None:
+    """A dictionary step that breaks is reported, mining still runs."""
+    with tempfile.TemporaryDirectory() as folder:
+        home = pathlib.Path(folder)
+        shop(home)
+        source = Unprofiled("shop", str(home / "shop.sqlite"))
+        steps = builder.Steps(past=past, dictionary=True)
+        report = discovering(home / "bundle", source, steps).build()
+        assert "discovery" in {failure.step for failure in report.failures}
+        assert "definitions/shop/gross-value" in report.discovered
+
+
+def test_taken(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A definition whose ID another concept holds is not written.
+
+    Args:
+        monkeypatch: Places every definition at an asset's ID.
+    """
+
+    def clash(found: Sequence[discovery.Finding], source: str) -> list[str]:
+        """Places every finding at the customers table's concept ID.
+
+        Args:
+            found: The findings.
+            source: The source's name.
+
+        Returns:
+            The same ID for each finding.
+        """
+        del source  # Unused: every finding clashes.
+        return ["bigquery/customers"] * len(found)
+
+    monkeypatch.setattr(discovery, "place", clash)
+    with tempfile.TemporaryDirectory() as folder:
+        home = pathlib.Path(folder)
+        source = shop(home)
+        steps = builder.Steps(past=past)
+        report = discovering(home / "bundle", source, steps).build()
+        assert not report.discovered
+        assert {failure.message for failure in report.failures} == {
+            "bigquery/customers repeats"
+        }

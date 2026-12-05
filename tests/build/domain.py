@@ -42,7 +42,7 @@ def make(
     sources: Sequence[seams.Source] = (),
     packs: Sequence[pack.Pack] = (FINANCE,),
     scribe: seams.Writer | None = None,
-    history: dict[str, builder.History] | None = None,
+    steps: dict[str, builder.Steps] | None = None,
 ) -> builder.Builder:
     """Builds a builder over a temp bundle, with packs on its drafter.
 
@@ -51,7 +51,7 @@ def make(
         sources: The sources.
         packs: The loaded packs.
         scribe: The writer; a fresh Scribe when not given.
-        history: The query history of each opted-in source.
+        steps: The optional steps of each source.
 
     Returns:
         The builder.
@@ -65,7 +65,7 @@ def make(
         joins.Joiner,
         bundle.Bundle(root),
         validation.validate,
-        history,
+        steps,
     )
 
 
@@ -409,8 +409,8 @@ def test_metric() -> None:
         root = pathlib.Path(folder)
         source = fakes.Warehouse([])
         reply = cases.Fixed('{"name": "pat", "description": "Sum."}')
-        history = {"warehouse": builder.History(cases.statements)}
-        report = make(root, [source], scribe=reply, history=history).build()
+        steps = {"warehouse": builder.Steps(builder.History(cases.statements))}
+        report = make(root, [source], scribe=reply, steps=steps).build()
         assert report.written == PUBLISHED
         assert report.metrics == 0
         assert {failure.message for failure in report.failures} == {

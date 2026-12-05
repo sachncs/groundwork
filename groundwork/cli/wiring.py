@@ -37,6 +37,7 @@ Typical use:
 
 import dataclasses
 import datetime
+import functools
 import hashlib
 import importlib
 import importlib.metadata
@@ -60,6 +61,7 @@ import yaml
 from groundwork.build import builder as builders
 from groundwork.build import drafts
 from groundwork.build import joins
+from groundwork.build import mining
 from groundwork.build import model
 from groundwork.bundle import bundle as bundles
 from groundwork.bundle import validation
@@ -1006,6 +1008,53 @@ def history(
     return chosen
 
 
+def database(entry: config.Source) -> str | None:
+    """Names the database whose past questions a source mines.
+
+    Args:
+        entry: The source's configuration.
+
+    Returns:
+        history.database when set; for a sqlite source, its file's
+        name without the suffix; otherwise None, for every line.
+    """
+    if entry.history.database:
+        return entry.history.database
+    if entry.kind == "sqlite" and entry.path:
+        return pathlib.Path(entry.path).stem
+    return None
+
+
+def steps(
+    settings: config.Config, found: Mapping[str, seams.Source]
+) -> dict[str, builders.Steps]:
+    """Chooses the optional build steps of each source.
+
+    Args:
+        settings: The configuration.
+        found: The sources, by name.
+
+    Returns:
+        The steps of every source that opted in to one: drafting
+        metrics from BigQuery history, mining past questions, and
+        proposing definitions from the data dictionary, by name.
+    """
+    read = history(settings, found)
+    chosen: dict[str, builders.Steps] = {}
+    for entry in settings.sources:
+        past = None
+        if "history" in entry.discover and entry.history.path:
+            past = functools.partial(
+                mining.read, pathlib.Path(entry.history.path), database(entry)
+            )
+        proposing = "dictionary" in entry.discover
+        if entry.name in read or past is not None or proposing:
+            chosen[entry.name] = builders.Steps(
+                read.get(entry.name), past, proposing
+            )
+    return chosen
+
+
 def builder(
     settings: config.Config,
     found: Mapping[str, seams.Source],
@@ -1028,7 +1077,8 @@ def builder(
         loaded: The loaded domain packs.
 
     Returns:
-        The builder, with history for every opted-in source.
+        The builder, with the optional steps every source opted in
+        to.
 
     Raises:
         groundwork.core.errors.Invalid: A pack's sensitivity rules
@@ -1042,7 +1092,7 @@ def builder(
         joins.Joiner,
         bundle,
         validation.validate,
-        history(settings, found),
+        steps(settings, found),
     )
 
 

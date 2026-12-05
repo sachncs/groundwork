@@ -23,6 +23,16 @@ When the history comes with a check, each shape is checked first:
 one whose names do not resolve is a failure and is not drafted.
 Without a check, shapes are drafted and reported as unchecked.
 
+Definitions can also be discovered with no model, as two steps each
+source switches on by itself. Mining reads past questions with their
+SQL, lifts out the subsets, paths and derived values they share, and
+names each by the words of the questions and evidence that used it.
+The dictionary step reads the source's column descriptions, profiles
+coded values and flags, and follows the keys the joins step accepted,
+so a source with no query history still gets definitions. Both write
+draft Attested Computations under definitions/<source>/, each with
+its SQL, its lineage and the alternatives its words also name.
+
 The loaded domain packs come in with the drafter. Their glossary and
 metric concepts are published as people wrote them, under glossary/
 and metrics/, each metric with its .sql and .attest.sql files: their
@@ -57,16 +67,20 @@ import difflib
 import re
 from collections.abc import Callable, Mapping, Sequence
 
+from groundwork.build import dictionary
+from groundwork.build import discovery
 from groundwork.build import domain
 from groundwork.build import drafts
 from groundwork.build import history as queries
 from groundwork.build import joins
+from groundwork.build import mining
 from groundwork.bundle import bundle as bundles
 from groundwork.bundle import definition
 from groundwork.bundle import okf
 from groundwork.bundle import trust
 from groundwork.bundle import validation
 from groundwork.core import errors
+from groundwork.core import lineage
 from groundwork.core import seams
 from groundwork.core import values
 
@@ -94,7 +108,7 @@ class Failure:
         asset: The asset's name, or empty for a source-wide step. For
             a pack step, the concept ID, or empty for the whole pack.
         step: "survey", "draft", "joins", "history", "metrics",
-            "publish" or "packs".
+            "discovery", "publish" or "packs".
         message: What went wrong, for people.
     """
 
@@ -135,6 +149,8 @@ class Report:
             check resolved.
         unchecked: The metric concept IDs whose history has no
             check, so their SQL was not checked.
+        discovered: The definition concept IDs written by mining
+            and the dictionary step.
     """
 
     written: tuple[str, ...] = ()
@@ -147,6 +163,7 @@ class Report:
     metrics: int = 0
     checked: tuple[str, ...] = ()
     unchecked: tuple[str, ...] = ()
+    discovered: tuple[str, ...] = ()
 
     def clean(self) -> bool:
         """Reports whether the build succeeded.
@@ -178,6 +195,9 @@ class Tally:
         unchecked: The metric concept IDs whose SQL was not checked.
         asked: The normalized statements sent to the writer.
         adopted: The concepts the packs publish, as people wrote them.
+        joined: Each accepted join, with the child asset it is from,
+            by source name.
+        discovered: The definition concept IDs discovery drafted.
     """
 
     concepts: list[values.Concept] = dataclasses.field(default_factory=list)
@@ -190,6 +210,10 @@ class Tally:
     unchecked: list[str] = dataclasses.field(default_factory=list)
     asked: list[str] = dataclasses.field(default_factory=list)
     adopted: list[domain.Entry] = dataclasses.field(default_factory=list)
+    joined: dict[str, list[tuple[str, joins.Join]]] = dataclasses.field(
+        default_factory=dict
+    )
+    discovered: list[str] = dataclasses.field(default_factory=list)
 
 
 def unchanged(fresh: values.Concept, old: values.Concept) -> bool:
@@ -292,6 +316,26 @@ class History:
     check: Callable[[str], bool] | None = None
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class Steps:
+    """The optional steps of one source's build, each switched alone.
+
+    Attributes:
+        history: How to read and check its query history, whose
+            recurring shapes a writer drafts as metrics; None to
+            skip the step.
+        past: Returns its past questions with their SQL, mined for
+            definitions with no model; None to skip mining.
+        dictionary: True to propose definitions from its data
+            dictionary, value profiles and keys, with no model and
+            no query history.
+    """
+
+    history: History | None = None
+    past: Callable[[], Sequence[mining.Entry]] | None = None
+    dictionary: bool = False
+
+
 class Builder:
     """Builds draft concepts for sources into a bundle.
 
@@ -302,8 +346,7 @@ class Builder:
         joiner: Makes the Joiner for a source.
         bundle: The bundle written to.
         validator: Checks the bundle folder after publishing.
-        history: The query history of each opted-in source, by
-            source name.
+        steps: The optional steps of each source, by source name.
     """
 
     def __init__(
@@ -313,7 +356,7 @@ class Builder:
         joiner: Callable[[seams.Source], joins.Joiner],
         bundle: bundles.Bundle,
         validator: Callable[..., Sequence[validation.Problem]],
-        history: Mapping[str, History] | None = None,
+        steps: Mapping[str, Steps] | None = None,
     ) -> None:
         """Creates the builder.
 
@@ -327,16 +370,18 @@ class Builder:
             bundle: The bundle written to.
             validator: Checks a bundle folder, such as
                 validation.validate.
-            history: How to read and check each source's query
-                history, by source name. Empty by default: history
-                is opt-in.
+            steps: The optional steps of each source, by source
+                name: drafting metrics from query history, mining
+                definitions from past questions, and proposing them
+                from the data dictionary. Empty by default: every
+                optional step is opt-in.
         """
         self.sources = {source.name: source for source in sources}
         self.drafter = drafter
         self.joiner = joiner
         self.bundle = bundle
         self.validator = validator
-        self.history = dict(history or {})
+        self.steps = dict(steps or {})
 
     def choose(self, name: str | None) -> list[seams.Source]:
         """Picks the sources a build covers.
@@ -399,8 +444,13 @@ class Builder:
             source.name: catalog(assets) for source, assets in surveyed
         }
         for source in chosen:
-            if source.name in self.history:
-                self.mine(source, tally, catalogs.get(source.name, {}))
+            history = self.optional(source).history
+            if history is not None:
+                self.mine(
+                    source, history, tally, catalogs.get(source.name, {})
+                )
+        for source, assets in surveyed:
+            self.discover(source, assets, tally)
         written = self.settle(tally, existing)
         written += self.lay(tally, existing)
         self.compute(tally, written)
@@ -427,6 +477,9 @@ class Builder:
             checked=tuple(path for path in tally.checked if path in written),
             unchecked=tuple(
                 path for path in tally.unchecked if path in written
+            ),
+            discovered=tuple(
+                path for path in tally.discovered if path in written
             ),
         )
 
@@ -499,6 +552,9 @@ class Builder:
             )
             outcome = joins.Outcome()
         tally.rejected.extend(outcome.rejected)
+        tally.joined.setdefault(source.name, []).extend(
+            (asset.name, join) for join in outcome.accepted
+        )
         if outcome.accepted:
             concept = dataclasses.replace(
                 concept,
@@ -554,9 +610,21 @@ class Builder:
             written.append(fresh.path)
         return written
 
+    def optional(self, source: seams.Source) -> Steps:
+        """Finds the optional steps a source opted in to.
+
+        Args:
+            source: The source.
+
+        Returns:
+            Its steps; none of them when it opted in to none.
+        """
+        return self.steps.get(source.name, Steps())
+
     def mine(
         self,
         source: seams.Source,
+        history: History,
         tally: Tally,
         tables: Mapping[str, Sequence[str]],
     ) -> None:
@@ -572,13 +640,13 @@ class Builder:
 
         Args:
             source: An opted-in source.
+            history: How to read and check its query history.
             tally: The running record; metric concepts, their SQL,
                 checked and unchecked IDs, writer calls and failures
                 are added.
             tables: The column names of each table the source holds,
                 by the table's name.
         """
-        history = self.history[source.name]
         try:
             statements = history.read()
             found = queries.candidates(statements, enabled=True)[:LIMIT]
@@ -626,6 +694,90 @@ class Builder:
                 tally.unchecked.append(concept.path)
             else:
                 tally.checked.append(concept.path)
+
+    def discover(
+        self,
+        source: seams.Source,
+        assets: Sequence[values.Asset],
+        tally: Tally,
+    ) -> None:
+        """Drafts the definitions found for one source with no model.
+
+        Mining and the dictionary step run when the source opted in
+        to them; a failure in one does not stop the other. Both see
+        the columns the packs' rules mark sensitive, and neither
+        drafts a definition that reads one or reads a restricted
+        asset. The packs' redaction patterns are applied to the past
+        questions, their evidence and the column descriptions before
+        any phrase is taken from them, and a definition whose SQL
+        holds text a pattern matches is not drafted.
+
+        Args:
+            source: The source.
+            assets: Its assets, as surveyed.
+            tally: The running record; definition concepts and
+                failures are added to it.
+        """
+        steps = self.optional(source)
+        if steps.past is None and not steps.dictionary:
+            return
+        clean = self.drafter.redactor.redact
+        marked = [scrub(self.drafter.mark(asset), clean) for asset in assets]
+        tables = catalog(marked)
+        spoken = dialect(source)
+        found: list[discovery.Finding] = []
+        if steps.past is not None:
+            keys, hidden = guarded(marked)
+            try:
+                entries = [
+                    dataclasses.replace(
+                        entry,
+                        question=clean(entry.question),
+                        evidence=clean(entry.evidence),
+                    )
+                    for entry in steps.past()
+                ]
+                found += mining.mine(entries, tables, spoken, keys, hidden)
+            except Exception as failure:
+                tally.failures.append(
+                    Failure(source.name, "", "discovery", describe(failure))
+                )
+        if steps.dictionary:
+            joined = tally.joined.get(source.name, [])
+            try:
+                found += dictionary.propose(source, marked, joined, spoken)
+            except Exception as failure:
+                tally.failures.append(
+                    Failure(source.name, "", "discovery", describe(failure))
+                )
+        event = values.Event(
+            by=f"{self.drafter.producer}/discovery", at=self.drafter.clock()
+        )
+        taken = {concept.path for concept in tally.concepts}
+        taken.update(entry.path for entry in tally.adopted)
+        for concept in discovery.draft(
+            [
+                finding
+                for finding in found
+                if clean(finding.unit.sql) == (finding.unit.sql)
+            ],
+            source.name,
+            spoken,
+            tables,
+            event,
+        ):
+            if concept.path in taken:
+                tally.failures.append(
+                    Failure(
+                        source.name,
+                        concept.path,
+                        "discovery",
+                        f"{concept.path} repeats",
+                    )
+                )
+                continue
+            tally.concepts.append(concept)
+            tally.discovered.append(concept.path)
 
     def measure(
         self, source: seams.Source, candidate: queries.Candidate
@@ -805,6 +957,63 @@ def catalog(assets: Sequence[values.Asset]) -> dict[str, list[str]]:
         asset.name: [column.name for column in asset.columns]
         for asset in assets
     }
+
+
+def dialect(source: seams.Source) -> str:
+    """Names the SQL dialect a source's statements are written in.
+
+    A source whose SQL is not in the default dialect names its own in
+    a dialect attribute, as the sqlite source does.
+
+    Args:
+        source: The source.
+
+    Returns:
+        The dialect its query history and definitions are read in.
+    """
+    return str(getattr(source, "dialect", lineage.DIALECT))
+
+
+def scrub(asset: values.Asset, clean: Callable[[str], str]) -> values.Asset:
+    """Redacts the descriptions of an asset's columns.
+
+    Args:
+        asset: The asset.
+        clean: Redacts one text.
+
+    Returns:
+        The asset with each column's description redacted.
+    """
+    columns = tuple(
+        dataclasses.replace(column, description=clean(column.description))
+        for column in asset.columns
+    )
+    return dataclasses.replace(asset, columns=columns)
+
+
+def guarded(
+    assets: Sequence[values.Asset],
+) -> tuple[set[str], set[str]]:
+    """Lists the columns discovery must treat with care.
+
+    Args:
+        assets: A source's assets, marked by the packs' rules.
+
+    Returns:
+        The qualified key columns, which only look rows up, and the
+        qualified columns no definition may read: the sensitive ones
+        and every column of a restricted asset.
+    """
+    keys = set()
+    hidden = set()
+    for asset in assets:
+        for column in asset.columns:
+            name = f"{asset.name}.{column.name}"
+            if column.key:
+                keys.add(name)
+            if column.sensitive or asset.restricted:
+                hidden.add(name)
+    return keys, hidden
 
 
 def trace(

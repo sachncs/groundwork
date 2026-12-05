@@ -157,6 +157,28 @@ def test_xbrl() -> None:
     rejects(dict(MINIMAL, sources=[warehouse], documents=linked))
 
 
+def test_discover() -> None:
+    """Discovery steps switch alone; mining needs a history file."""
+    shop = {"name": "shop", "kind": "sqlite", "path": "shop.sqlite"}
+    loaded = read(
+        dict(MINIMAL, sources=[{**shop, "discover": ["dictionary"]}])
+    )
+    assert loaded.sources[0].discover == ("dictionary",)
+    assert loaded.sources[0].history.path is None
+    mined = {
+        **shop,
+        "discover": ["history", "dictionary"],
+        "history": {"path": "history.jsonl", "database": "shop"},
+    }
+    source = read(dict(MINIMAL, sources=[mined])).sources[0]
+    assert source.history.path == "history.jsonl"
+    assert source.history.database == "shop"
+    assert "needs history.path" in rejects(
+        dict(MINIMAL, sources=[{**shop, "discover": ["history"]}])
+    )
+    rejects(dict(MINIMAL, sources=[{**shop, "discover": ["guess"]}]))
+
+
 def test_words() -> None:
     """Source, pack and arm names must be one lowercase word."""
     rejects(dict(MINIMAL, sources=[{"name": "my_source", "kind": "logs"}]))

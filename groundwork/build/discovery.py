@@ -4,8 +4,9 @@
 Mining past queries and reading a data dictionary both end in the
 same place: units, each with the phrases people use for it. A
 Finding holds one unit, its phrases and where it came from; draft
-turns findings into DRAFT definition concepts under definitions/,
-which retrieval indexes like any other concept. The best phrase is
+turns findings into DRAFT definition concepts under definitions/
+and the source's name, which retrieval indexes like any other
+concept. The best phrase is
 the title and the next ones the tags, so a question in the same
 words finds the definition.
 
@@ -35,7 +36,7 @@ Typical use:
     >>> (concept,) = discovery.draft(
     ...     [found], "shop", "sqlite", {"orders": ["id", "status"]}, event)
     >>> concept.path, concept.title, concept.tags
-    ('definitions/done-orders', 'Done orders', ('finished',))
+    ('definitions/shop/done-orders', 'Done orders', ('finished',))
 """
 
 import collections
@@ -184,20 +185,22 @@ def provenance(finding: Finding) -> str:
     return f"{said} It has no attester until a person certifies it."
 
 
-def place(findings: Sequence[Finding]) -> list[str]:
+def place(findings: Sequence[Finding], source: str) -> list[str]:
     """Chooses a distinct concept ID for each finding.
 
     Args:
         findings: The findings, in the order IDs are handed out.
+        source: The configured name of the source they are about.
 
     Returns:
-        One concept ID per finding: definitions/ and its phrase,
-        numbered from 2 when an earlier finding took the phrase.
+        One concept ID per finding: definitions/, the source's name
+        and its phrase, numbered from 2 when an earlier finding took
+        the phrase.
     """
     taken: set[str] = set()
     placed = []
     for finding in findings:
-        stem = f"{FOLDER}/{slug(phrase(finding))}"
+        stem = f"{FOLDER}/{source}/{slug(phrase(finding))}"
         path, number = stem, 1
         while path in taken:
             number += 1
@@ -382,7 +385,7 @@ def draft(
     """
     traced = trace(findings, source, dialect, catalog)
     found = [finding for finding, _ in traced]
-    paths = place(found)
+    paths = place(found, source)
     shared = rivals(found)
     concepts = []
     for position, (finding, lineage) in enumerate(traced):
