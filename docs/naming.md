@@ -69,6 +69,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `fingerprint` | the hash that detects change |
 | `drift` | a sign, seen at runtime, that a source no longer matches the bundle |
 | `lineage` | the table columns a SQL statement reads, by the part each plays |
+| `unit` | a reusable piece of a statement (a subset, join path, derived value or aggregate) written as a query of its own |
 | `lease` | the freshness window of a concept |
 | `principal` | the caller, a person or a service account |
 | `credentials` | what a principal uses to reach data |
