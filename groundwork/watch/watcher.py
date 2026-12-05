@@ -39,6 +39,7 @@ from collections.abc import Callable, Mapping, Sequence
 
 from groundwork.bundle import bundle
 from groundwork.core import errors
+from groundwork.core import lineage
 from groundwork.core import seams
 from groundwork.core import values
 from groundwork.watch import changes
@@ -113,6 +114,21 @@ def claims(concept: values.Concept) -> tuple[values.Claim, ...]:
             listing = () if expected is None else (str(expected),)
         found.append(values.Claim(kind=kind, column=column, expected=listing))
     return tuple(found)
+
+
+def spoken(source: seams.Source) -> str:
+    """Names the SQL dialect a source's statements are written in.
+
+    A source whose SQL is not in the default dialect names its own in
+    a dialect attribute, as the sqlite source does.
+
+    Args:
+        source: The source.
+
+    Returns:
+        The dialect the gold SQL about its assets is read in.
+    """
+    return str(getattr(source, "dialect", lineage.DIALECT))
 
 
 def combine(reports: Sequence[Report]) -> Report:
@@ -337,10 +353,15 @@ class Watcher:
         dependents = []
         proposals = []
         held = set()
+        dialects = {entry.name: spoken(entry) for entry in self.sources}
         for change in found:
             concept = current.get(change.concept or "")
             effect = impact.dependents(
-                change, concepts, self.questions, self.shelf.root
+                change,
+                concepts,
+                self.questions,
+                self.shelf.root,
+                dialects.get(change.source, lineage.DIALECT),
             )
             dependents.append(effect)
             outcome = lanes.apply(change, concept, now)

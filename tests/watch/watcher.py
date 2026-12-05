@@ -234,3 +234,34 @@ def test_unknown() -> None:
         log = (shelf.root / "log.md").read_text(encoding="utf-8")
     assert not report.facts
     assert "Reconciled no sources: 0 changes" in log
+
+
+class Local(fakes.Fake):
+    """A fake source whose SQL is in the sqlite dialect.
+
+    Attributes:
+        dialect: The dialect its statements are written in.
+    """
+
+    dialect = "sqlite"
+
+
+def test_dialect() -> None:
+    """Gold SQL is read in the dialect of the changed asset's source."""
+    wider = fakes.table("acme.sales.orders", ("id", "INT64"), ("at", "DATE"))
+    quoted = (("quoted", 'SELECT "at" FROM acme.sales.orders'),)
+    asked = []
+    for source in (Local(ORDERS), fakes.Fake(ORDERS)):
+        with tempfile.TemporaryDirectory() as folder:
+            shelf = bundle.Bundle(pathlib.Path(folder))
+            orders = dataclasses.replace(
+                fakes.bound("sales/orders", wider),
+                body=schema.update("# Orders\n", wider.columns),
+            )
+            shelf.publish([orders])
+            report = watcher.Watcher(
+                [source], shelf, lambda: fakes.NOW, questions=quoted
+            ).reconcile()
+        asked.append([effect.questions for effect in report.dependents])
+    assert asked == [[("quoted",)], [()]]
+    assert watcher.spoken(fakes.Fake()) == "bigquery"
