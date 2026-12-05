@@ -154,30 +154,32 @@ class Model(pydantic.BaseModel, extra="forbid", frozen=True):
             "http://localhost:11434"; litellm's own default if unset.
         thinking: False to ask an Ollama model to answer without
             thinking first; None leaves the model's default.
+        window: The context window, in tokens, an Ollama model is
+            loaded with; None leaves Ollama's default.
     """
 
     provider: Word = "gemini"
     model: str = "gemini-x"
     endpoint: str | None = None
     thinking: bool | None = None
+    window: int | None = pydantic.Field(default=None, gt=0)
 
     @pydantic.model_validator(mode="after")
     def switched(self) -> Self:
-        """Allows a thinking switch only on an Ollama model.
+        """Allows thinking and window only on an Ollama model.
 
         Returns:
             The model, unchanged.
 
         Raises:
-            ValueError: thinking is set for a model that is not a
-                litellm Ollama model.
+            ValueError: thinking or window is set for a model that
+                is not a litellm Ollama model.
         """
-        if self.thinking is not None and not models.ollama(
-            self.provider, self.model
-        ):
+        tuned = self.thinking is not None or self.window is not None
+        if tuned and not models.ollama(self.provider, self.model):
             raise ValueError(
-                f"thinking is set only for an Ollama model, not"
-                f" {self.model}"
+                "thinking and window are set only for an Ollama model,"
+                f" not {self.model}"
             )
         return self
 

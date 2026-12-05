@@ -1168,6 +1168,7 @@ def solve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
             "provider": chosen.provider,
             "temperature": settings.models.temperature,
             "thinking": chosen.thinking,
+            "window": chosen.window,
         },
     )
     options = solving.Options(

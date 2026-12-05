@@ -23,8 +23,11 @@ before it starts.
 
 An Ollama model may also be told not to think: with thinking False,
 litellm sends Ollama "think": false, so the model answers at once
-instead of reasoning aloud first. Other models take no such switch,
-and setting one for them is refused.
+instead of reasoning aloud first. It may be given a context window
+too, sent as Ollama's "num_ctx": Ollama loads a model with a small
+window by default and silently drops the start of a longer prompt.
+Other models take neither setting, and setting one for them is
+refused.
 
 The runner that executes a turn is injected. The default, Adk,
 imports google-adk only when it runs, so the library is needed only
@@ -97,6 +100,8 @@ class Request:
             is set; only "litellm" reads it.
         thinking: False to ask an Ollama model not to think, True
             to ask it to; None leaves the model's default.
+        window: The context window, in tokens, to load an Ollama
+            model with; None leaves Ollama's default.
     """
 
     provider: str
@@ -106,6 +111,7 @@ class Request:
     temperature: float
     endpoint: str | None = None
     thinking: bool | None = None
+    window: int | None = None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -151,10 +157,21 @@ class Serving:
             default when None.
         thinking: False to ask an Ollama model not to think, True
             to ask it to; None leaves the model's default.
+        window: The context window, in tokens, to load an Ollama
+            model with; None leaves Ollama's default.
     """
 
     endpoint: str | None = None
     thinking: bool | None = None
+    window: int | None = None
+
+    def tuned(self) -> bool:
+        """Reports whether any setting only Ollama takes is set.
+
+        Returns:
+            True when thinking or window is set.
+        """
+        return self.thinking is not None or self.window is not None
 
 
 def loopback(endpoint: str) -> bool:
@@ -256,7 +273,8 @@ class Model:
                 provider or egress is unknown, a claude model is not
                 a bare claude-* string, egress is "deny" and the
                 provider is neither on Vertex nor local, or thinking
-                is set for a model that is not an Ollama model.
+                or window is set for a model that is not an Ollama
+                model.
         """
         if not name:
             raise errors.Invalid("a model needs a name")
@@ -275,9 +293,10 @@ class Model:
             )
         if provider == "claude" and not name.startswith("claude-"):
             raise errors.Invalid(f"{name!r} is not a bare claude-* string")
-        if serving.thinking is not None and not ollama(provider, name):
+        if serving.tuned() and not ollama(provider, name):
             raise errors.Invalid(
-                f"thinking is set only for an Ollama model, not {name!r}"
+                "thinking and window are set only for an Ollama model,"
+                f" not {name!r}"
             )
         self.name = name
         self.provider = provider
@@ -313,6 +332,7 @@ class Model:
             temperature=self.temperature,
             endpoint=self.serving.endpoint,
             thinking=self.serving.thinking,
+            window=self.serving.window,
         )
         reply = self.runner(request)
         self.runs.append(
@@ -495,7 +515,8 @@ class Adk:
         list from the package instead of fetching it, so nothing the
         turn does leaves the machine. That setting goes into the
         process environment before litellm is imported. A thinking
-        switch is passed on as Ollama's "think".
+        switch is passed on as Ollama's "think", and a window as its
+        "num_ctx".
 
         Returns:
             The model string for Vertex providers, or an AnthropicLlm
@@ -522,6 +543,8 @@ class Adk:
             os.environ.setdefault(COSTS, "True")
         if request.thinking is not None:
             options["think"] = request.thinking
+        if request.window is not None:
+            options["num_ctx"] = request.window
         module = self.require("google.adk.models.lite_llm", "litellm")
         return module.LiteLlm(model=request.model, **options)
 

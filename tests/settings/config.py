@@ -304,6 +304,12 @@ def test_thinking() -> None:
     assert read(MINIMAL).models.agent.thinking is None
     loud = {"provider": "gemini", "model": "gemini-x", "thinking": False}
     assert "Ollama" in rejects(dict(MINIMAL, models={"agent": loud}))
+    wide = {"provider": "litellm", "model": "ollama/qwen", "window": 16384}
+    assert read(dict(MINIMAL, models={"agent": wide})).models.agent.window
+    narrow = dict(wide, window=0)
+    rejects(dict(MINIMAL, models={"agent": narrow}))
+    vertex = {"provider": "gemini", "model": "gemini-x", "window": 8}
+    assert "Ollama" in rejects(dict(MINIMAL, models={"agent": vertex}))
 
 
 def test_roles() -> None:

@@ -444,6 +444,16 @@ def test_thinking() -> None:
         "api_base": model.OLLAMA,
         "think": False,
     }
+    wide = model.Model(
+        "ollama/qwen",
+        "litellm",
+        runner=record,
+        serving=model.Serving(window=16384),
+    )
+    wide.write("Hi.")
+    assert adk.resolve(seen[-1])[2]["num_ctx"] == 16384
+    with pytest.raises(errors.Invalid, match="window"):
+        model.Model("gemini-x", runner=runner, serving=model.Serving(window=8))
     with pytest.raises(errors.Invalid, match="thinking"):
         model.Model(
             "gemini-x", runner=runner, serving=model.Serving(thinking=False)
