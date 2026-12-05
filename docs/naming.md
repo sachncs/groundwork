@@ -117,6 +117,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `query` | run read-only SQL or a log filter |
 | `trace` | follow a statement's columns back to their tables |
 | `replay` | make a change to a copy of a database and compare what watch flags with what broke |
+| `rename` | copy a database with every table and column named by a neutral token, rewriting what names it |
 | `mine` | find the units past queries share, and the phrases that name them |
 | `attest` | run a metric's attester |
 | `locate` | find pages in a document |
