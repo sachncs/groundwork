@@ -1,0 +1,190 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+"""Tests: findings drafted as definition concepts."""
+
+import datetime
+from collections.abc import Mapping, Sequence
+
+from groundwork.build import discovery
+from groundwork.build import units
+from groundwork.bundle import definition
+from groundwork.core import values
+from groundwork.retrieval import search
+
+SCHEMA: Mapping[str, Sequence[str]] = {
+    "customers": ("id", "name", "status", "region"),
+    "orders": ("id", "customer", "amount", "status"),
+}
+EVENT = values.Event(
+    "groundwork/discovery",
+    datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc),
+)
+
+
+def unit(sql: str, position: int = 0) -> units.Unit:
+    """Lifts one unit out of a statement over SCHEMA.
+
+    Args:
+        sql: The statement.
+        position: Which of its units to take.
+
+    Returns:
+        The unit.
+    """
+    return units.extract(sql, SCHEMA, "sqlite")[position]
+
+
+ACTIVE = unit("SELECT id FROM customers WHERE status = 1")
+NORTH = unit("SELECT id FROM customers WHERE region = 3")
+PATH = unit("SELECT o.id FROM orders o JOIN customers c ON o.customer = c.id")
+
+
+def draft(*findings: discovery.Finding) -> dict[str, values.Concept]:
+    """Drafts findings over SCHEMA.
+
+    Args:
+        *findings: The findings.
+
+    Returns:
+        The concepts, by concept ID.
+    """
+    concepts = discovery.draft(findings, "shop", "sqlite", SCHEMA, EVENT)
+    return {concept.path: concept for concept in concepts}
+
+
+def test_concept() -> None:
+    """A finding becomes a draft definition that records its lineage."""
+    finding = discovery.Finding(
+        ACTIVE,
+        ("active customers", "active", "status"),
+        terms=("active customers",),
+        uses=2,
+        questions=("How many active customers?", "Name them."),
+    )
+    (concept,) = draft(finding).values()
+    assert concept.path == "definitions/active-customers"
+    assert concept.kind == "Attested Computation"
+    assert concept.title == "Active customers"
+    assert concept.tags == ("active", "status")
+    assert concept.status is values.Status.DRAFT
+    assert concept.generated == EVENT
+    assert concept.description == (
+        "The customers rows where customers.status = 1."
+    )
+    assert concept.extensions["runtime"] == "sqlite"
+    assert concept.extensions["computation"] == (
+        "SELECT * FROM customers WHERE customers.status = 1"
+    )
+    assert concept.extensions[discovery.EXTENSION] == {
+        "kind": "subset",
+        "origin": "history",
+        "uses": 2,
+        "phrase": "active customers",
+        "terms": ["active customers"],
+    }
+    assert discovery.ALTERNATIVES not in concept.extensions
+    recorded = definition.recorded(concept)
+    assert recorded is not None and recorded.filtered == ("customers.status",)
+    assert definition.origin(concept) == "shop"
+    assert "Used by 2 past queries in query history." in concept.body
+    assert "- How many active customers?" in concept.body
+    assert "```sql\nSELECT * FROM customers" in concept.body
+
+
+def test_alternatives() -> None:
+    """Two units one term names are both drafted, linked both ways."""
+    concepts = draft(
+        discovery.Finding(
+            ACTIVE, ("active",), terms=("active customers",), uses=3
+        ),
+        discovery.Finding(
+            NORTH,
+            ("active customers",),
+            terms=("active customers",),
+            uses=1,
+        ),
+    )
+    first = concepts["definitions/active"]
+    second = concepts["definitions/active-customers"]
+    assert first.extensions[discovery.ALTERNATIVES] == [second.path]
+    assert second.extensions[discovery.ALTERNATIVES] == [first.path]
+    assert first.links == (second.path,)
+    assert second.links == (first.path,)
+    assert '"active customers"' in first.body
+    engine = search.Search(list(concepts.values()))
+    found = [hit.path for hit in engine.find("active customers")]
+    assert set(found) == {first.path, second.path}
+
+
+def test_numbered() -> None:
+    """Findings that share a title phrase get numbered IDs."""
+    concepts = draft(
+        discovery.Finding(ACTIVE, ("big",), uses=2),
+        discovery.Finding(NORTH, ("big",), uses=1),
+    )
+    assert sorted(concepts) == ["definitions/big", "definitions/big-2"]
+    assert concepts["definitions/big-2"].extensions[
+        discovery.ALTERNATIVES
+    ] == ["definitions/big"]
+
+
+def test_repeats() -> None:
+    """A unit found twice is drafted once, from its most used one."""
+    concepts = draft(
+        discovery.Finding(ACTIVE, ("rare",), uses=1),
+        discovery.Finding(
+            ACTIVE, ("active",), origin="dictionary", note="Checked."
+        ),
+        discovery.Finding(ACTIVE, ("common",), uses=4),
+    )
+    assert list(concepts) == ["definitions/common"]
+
+
+def test_dictionary() -> None:
+    """A finding from the dictionary says so, with its note."""
+    (concept,) = draft(
+        discovery.Finding(
+            ACTIVE,
+            ("active customers",),
+            origin="dictionary",
+            note="The profile found exactly these codes.",
+        )
+    ).values()
+    assert "Proposed from the data dictionary" in concept.body
+    assert "The profile found exactly these codes." in concept.body
+    record = concept.extensions[discovery.EXTENSION]
+    assert isinstance(record, Mapping)
+    assert record["note"] == "The profile found exactly these codes."
+    assert record["uses"] == 0
+
+
+def test_labels() -> None:
+    """A finding without phrases is named by its structure."""
+    concepts = draft(
+        discovery.Finding(PATH, uses=1),
+        discovery.Finding(ACTIVE, uses=1),
+    )
+    assert concepts["definitions/customers-and-orders"].title == (
+        "Customers and orders"
+    )
+    assert concepts["definitions/status-subset"].description.startswith(
+        "The customers rows"
+    )
+
+
+def test_untraced() -> None:
+    """A unit whose SQL does not trace against the catalog is left."""
+    stray = units.Unit(
+        "subset",
+        "SELECT * FROM gone WHERE gone.x = 1",
+        "gone.x = 1",
+        ("gone",),
+        ("gone.x",),
+    )
+    assert not draft(discovery.Finding(stray, ("gone",), uses=5))
+
+
+def test_slug() -> None:
+    """Concept IDs keep letters and digits, and are never empty."""
+    assert discovery.slug("Rate of return (%)") == "rate-of-return"
+    assert discovery.slug("!!") == "definition"
+    assert len(discovery.slug("word " * 40)) <= 60

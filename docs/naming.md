@@ -70,6 +70,9 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `drift` | a sign, seen at runtime, that a source no longer matches the bundle |
 | `lineage` | the table columns a SQL statement reads, by the part each plays |
 | `unit` | a reusable piece of a statement (a subset, join path, derived value or aggregate) written as a query of its own |
+| `finding` | a unit found without a model, with the phrases people use for it |
+| `phrase` | a run of one to three words that may name a unit |
+| `term` | a phrase documented knowledge defines as one unit |
 | `lease` | the freshness window of a concept |
 | `principal` | the caller, a person or a service account |
 | `credentials` | what a principal uses to reach data |
@@ -107,6 +110,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `answer` | respond to a question |
 | `query` | run read-only SQL or a log filter |
 | `trace` | follow a statement's columns back to their tables |
+| `mine` | find the units past queries share, and the phrases that name them |
 | `attest` | run a metric's attester |
 | `locate` | find pages in a document |
 | `extract` | pull values from pages |
