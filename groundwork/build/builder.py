@@ -14,11 +14,14 @@ Query history is opt-in: only a source given a history callable has
 its statements read. They are normalized before anything else sees
 them, so the writer only ever receives literal-free shapes, and each
 recurring shape becomes a draft Attested Computation under metrics/
-with its SQL beside it. A draft has no attester, so it can never be
-shown as attested; a person adds one when certifying it. When the
-history comes with a check, each shape is checked first: one whose
-names do not resolve is a failure and is not drafted. Without a
-check, shapes are drafted and reported as unchecked.
+with its SQL beside it. The SQL is the definition: the tables and
+columns it reads, and the part each plays, are traced from it against
+the source's surveyed columns and recorded in the concept, so a
+definition can span many tables. A draft has no attester, so it can
+never be shown as attested; a person adds one when certifying it.
+When the history comes with a check, each shape is checked first:
+one whose names do not resolve is a failure and is not drafted.
+Without a check, shapes are drafted and reported as unchecked.
 
 The loaded domain packs come in with the drafter. Their glossary and
 metric concepts are published as people wrote them, under glossary/
@@ -59,6 +62,7 @@ from groundwork.build import drafts
 from groundwork.build import history as queries
 from groundwork.build import joins
 from groundwork.bundle import bundle as bundles
+from groundwork.bundle import definition
 from groundwork.bundle import okf
 from groundwork.bundle import trust
 from groundwork.bundle import validation
@@ -391,9 +395,12 @@ class Builder:
             marked = [self.drafter.mark(asset) for asset in assets]
             for asset in assets:
                 self.compose(source, asset, marked, paths, tally)
+        catalogs = {
+            source.name: catalog(assets) for source, assets in surveyed
+        }
         for source in chosen:
             if source.name in self.history:
-                self.mine(source, tally)
+                self.mine(source, tally, catalogs.get(source.name, {}))
         written = self.settle(tally, existing)
         written += self.lay(tally, existing)
         self.compute(tally, written)
@@ -547,12 +554,18 @@ class Builder:
             written.append(fresh.path)
         return written
 
-    def mine(self, source: seams.Source, tally: Tally) -> None:
+    def mine(
+        self,
+        source: seams.Source,
+        tally: Tally,
+        tables: Mapping[str, Sequence[str]],
+    ) -> None:
         """Drafts metric concepts from one source's query history.
 
         The statements are normalized first; only the normalized
         shapes, the most frequent first and at most twenty, reach the
-        writer, one call each.
+        writer, one call each. Each drafted concept records the
+        lineage of its shape, traced against the surveyed tables.
 
         A shape whose concept ID a pack already publishes is a
         failure: the pack's metric wins.
@@ -562,6 +575,8 @@ class Builder:
             tally: The running record; metric concepts, their SQL,
                 checked and unchecked IDs, writer calls and failures
                 are added.
+            tables: The column names of each table the source holds,
+                by the table's name.
         """
         history = self.history[source.name]
         try:
@@ -581,7 +596,12 @@ class Builder:
                 )
                 if resolved:
                     tally.asked.append(candidate.statement)
-                    concept = self.measure(source, candidate)
+                    concept = trace(
+                        self.measure(source, candidate),
+                        candidate.statement,
+                        tables,
+                        source.name,
+                    )
             except Exception as failure:
                 problem = describe(failure)
             else:
@@ -770,6 +790,46 @@ class Builder:
         for suffix, text in entry.files.items():
             beside = file.parent / (file.stem + suffix)
             beside.write_text(text, encoding="utf-8", newline="\n")
+
+
+def catalog(assets: Sequence[values.Asset]) -> dict[str, list[str]]:
+    """Lists the columns of every surveyed asset, for tracing SQL.
+
+    Args:
+        assets: One source's assets.
+
+    Returns:
+        The column names of each asset, by the asset's name.
+    """
+    return {
+        asset.name: [column.name for column in asset.columns]
+        for asset in assets
+    }
+
+
+def trace(
+    concept: values.Concept,
+    statement: str,
+    tables: Mapping[str, Sequence[str]],
+    source: str,
+) -> values.Concept:
+    """Records which tables and columns a drafted definition reads.
+
+    Args:
+        concept: The drafted definition.
+        statement: Its normalized computation SQL.
+        tables: The column names of each table the source holds.
+        source: The source's configured name.
+
+    Returns:
+        The concept with its lineage recorded, or unchanged when the
+        statement names a table or column the survey did not find;
+        watch then matches its SQL by name.
+    """
+    try:
+        return definition.derive(concept, statement, tables, source)
+    except errors.Invalid:
+        return concept
 
 
 def describe(failure: BaseException) -> str:

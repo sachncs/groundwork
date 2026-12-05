@@ -12,6 +12,7 @@ from groundwork.build import builder
 from groundwork.build import drafts
 from groundwork.build import joins
 from groundwork.bundle import bundle
+from groundwork.bundle import definition
 from groundwork.bundle import validation
 from groundwork.core import errors
 from groundwork.core import seams
@@ -344,12 +345,46 @@ def test_metrics() -> None:
         assert concept.extensions["runtime"] == "bigquery"
         assert concept.extensions["computation"] == "metric-1.sql"
         assert "attester" not in concept.extensions
+        assert definition.KEY not in concept.extensions
         text = shelf.file("metrics/metric-1").read_text(encoding="utf-8")
         assert "attester" not in text.split("---")[1]
         sql = (root / "metrics" / "metric-1.sql").read_text(encoding="utf-8")
         assert sql == (
             "SELECT SUM(amount) FROM `acme.sales.orders` WHERE region = ?\n"
         )
+
+
+def test_lineage() -> None:
+    """A drafted definition records the columns its SQL reads."""
+    orders = values.Asset(
+        source="warehouse",
+        name="acme.sales.orders",
+        kind="table",
+        columns=(
+            values.Column("amount", "NUMERIC"),
+            values.Column("region", "STRING"),
+        ),
+    )
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        source = fakes.Warehouse([orders])
+        report = metered(root, source, fakes.Scribe()).build()
+        assert report.clean(), report
+        assert report.metrics == 2
+        shelf = bundle.Bundle(root)
+        summed = shelf.read("metrics/metric-2")
+        counted = shelf.read("metrics/metric-3")
+        text = shelf.file("metrics/metric-2").read_text(encoding="utf-8")
+    found = definition.recorded(summed)
+    assert found is not None
+    assert found.tables == ("acme.sales.orders",)
+    assert found.aggregated == ("acme.sales.orders.amount",)
+    assert found.filtered == ("acme.sales.orders.region",)
+    assert definition.bindings(summed) == (
+        values.Binding("warehouse", "table", "acme.sales.orders"),
+    )
+    assert definition.recorded(counted) is not None
+    assert "x-groundwork-lineage:\n  source: warehouse\n" in text
 
 
 def resolves(statement: str) -> bool:
