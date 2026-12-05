@@ -89,6 +89,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `bridge` | the link from a business term to the columns that hold it |
 | `decoy` | a column added to a copy of a database only to make retrieval harder |
 | `novel` | said of a held-out question no past query is near |
+| `memo` | a model's reply kept on disk, so a rerun asks the model nothing twice |
 | `trial` | one question × arm × run |
 | `judge` | the deterministic scorer of a trial |
 | `verdict` | a judge's result |
