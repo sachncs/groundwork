@@ -73,6 +73,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `finding` | a unit found without a model, with the phrases people use for it |
 | `phrase` | a run of one to three words that may name a unit |
 | `term` | a phrase documented knowledge defines as one unit |
+| `dictionary` | the descriptions a source documents for its columns, with their coded values |
 | `lease` | the freshness window of a concept |
 | `principal` | the caller, a person or a service account |
 | `credentials` | what a principal uses to reach data |
