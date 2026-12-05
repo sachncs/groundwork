@@ -10,10 +10,16 @@ asked for and whether the model request actually carried it.
 Providers follow ADK's routing. "gemini" and "claude" stay on Vertex:
 the model string is passed as is, and a bare "claude-*" string routes
 to Google Cloud. "anthropic" uses ADK's AnthropicLlm and "litellm"
-its LiteLlm; both leave Google Cloud, so egress "deny" refuses them.
-"claude" and "anthropic" need the anthropic package, and "litellm"
-the litellm package; google-adk installs neither, so a turn without
-them is refused before it starts.
+its LiteLlm; both leave Google Cloud, so egress "deny" refuses them,
+with one exception: a model served on this machine. A "litellm"
+model named "ollama/..." or "ollama_chat/..." whose endpoint, when
+one is set, is a loopback address is local: its prompts never leave
+the machine, so egress "deny" accepts it. Its turns are pinned to
+that endpoint, or to Ollama's default on localhost, so no setting in
+the environment can send them elsewhere. "claude" and "anthropic"
+need the anthropic package, and "litellm" the litellm package;
+google-adk installs neither, so a turn without them is refused
+before it starts.
 
 The runner that executes a turn is injected. The default, Adk,
 imports google-adk only when it runs, so the library is needed only
@@ -29,14 +35,21 @@ Typical use:
     'Orders.'
     >>> writer.runs[-1].honoured
     True
+    >>> model.local("litellm", "ollama_chat/qwen", "http://127.0.0.1:11434")
+    True
+    >>> model.local("litellm", "ollama_chat/qwen", "http://example.com")
+    False
 """
 
 import asyncio
 import dataclasses
 import importlib
+import ipaddress
 import json
 import math
+import os
 import re
+import urllib.parse
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -47,6 +60,11 @@ from groundwork.core import errors
 PROVIDERS = frozenset({"gemini", "claude", "anthropic", "litellm"})
 VERTEX = frozenset({"gemini", "claude"})
 EGRESS = frozenset({"deny", "allow"})
+LOCAL = ("ollama/", "ollama_chat/")
+LOOPBACK = "localhost"
+OLLAMA = "http://localhost:11434"
+SCHEMES = frozenset({"http", "https"})
+COSTS = "LITELLM_LOCAL_MODEL_COST_MAP"
 APP = "groundwork"
 USER = "builder"
 AGENT = "writer"
@@ -70,6 +88,8 @@ class Request:
         prompt: The full prompt, sent as the user's message.
         schema: The JSON schema the answer must match, if any.
         temperature: The sampling temperature to ask for.
+        endpoint: The URL the provider serves the model at, if one
+            is set; only "litellm" reads it.
     """
 
     provider: str
@@ -77,6 +97,7 @@ class Request:
     prompt: str
     schema: Mapping[str, object] | None
     temperature: float
+    endpoint: str | None = None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -113,6 +134,56 @@ class Run:
 Runner = Callable[[Request], Reply]
 
 
+def loopback(endpoint: str) -> bool:
+    """Reports whether a URL names this machine.
+
+    Args:
+        endpoint: The URL, such as "http://127.0.0.1:11434".
+
+    Returns:
+        True for an http or https URL whose host is "localhost" or a
+        loopback IP address; False for any other host, or for text
+        that is not such a URL.
+    """
+    try:
+        parts = urllib.parse.urlsplit(endpoint)
+        host = parts.hostname
+    except ValueError:
+        return False
+    if parts.scheme not in SCHEMES or not host:
+        return False
+    if host == LOOPBACK:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def local(provider: str, name: str, endpoint: str | None = None) -> bool:
+    """Reports whether a model is served on this machine.
+
+    This is the one exception egress "deny" makes for a provider
+    outside Vertex: an Ollama model reached through litellm, at a
+    loopback endpoint or at none, which means Ollama's default on
+    localhost.
+
+    Args:
+        provider: The provider.
+        name: The model string.
+        endpoint: The URL the model is served at, if one is set.
+
+    Returns:
+        True for a "litellm" model named "ollama/..." or
+        "ollama_chat/..." whose endpoint is unset or loopback.
+    """
+    return (
+        provider == "litellm"
+        and name.startswith(LOCAL)
+        and (endpoint is None or loopback(endpoint))
+    )
+
+
 class Model:
     """A language model reached through Google ADK.
 
@@ -120,6 +191,7 @@ class Model:
         name: The model string, such as "gemini-x".
         provider: The provider that serves it.
         temperature: The sampling temperature of every call.
+        endpoint: The URL a litellm model is served at, if any.
         runner: Executes one turn and returns its reply.
         runs: One record per call, oldest first.
     """
@@ -131,22 +203,24 @@ class Model:
         egress: str = "deny",
         temperature: float = 0.0,
         runner: Runner | None = None,
+        endpoint: str | None = None,
     ) -> None:
         """Chooses the model, refusing what egress forbids.
 
         Args:
             name: The model string.
             provider: "gemini", "claude", "anthropic" or "litellm".
-            egress: "deny" keeps prompts on Vertex; "allow" permits
-                other providers.
+            egress: "deny" keeps prompts on Vertex or this machine;
+                "allow" permits other providers.
             temperature: The sampling temperature.
             runner: Executes one turn; Adk when not given.
+            endpoint: The URL a litellm model is served at, if any.
 
         Raises:
             groundwork.core.errors.Invalid: The name is empty, the
                 provider or egress is unknown, a claude model is not
                 a bare claude-* string, or egress is "deny" and the
-                provider is not on Vertex.
+                provider is neither on Vertex nor local.
         """
         if not name:
             raise errors.Invalid("a model needs a name")
@@ -154,15 +228,21 @@ class Model:
             raise errors.Invalid(f"unknown provider {provider!r}")
         if egress not in EGRESS:
             raise errors.Invalid(f"egress must be deny or allow: {egress!r}")
-        if egress == "deny" and provider not in VERTEX:
+        if (
+            egress == "deny"
+            and provider not in VERTEX
+            and not local(provider, name, endpoint)
+        ):
             raise errors.Invalid(
-                f"provider {provider} is not on Vertex; egress is deny"
+                f"provider {provider} is neither on Vertex nor local;"
+                " egress is deny"
             )
         if provider == "claude" and not name.startswith("claude-"):
             raise errors.Invalid(f"{name!r} is not a bare claude-* string")
         self.name = name
         self.provider = provider
         self.temperature = temperature
+        self.endpoint = endpoint
         self.runner: Runner = runner if runner is not None else Adk()
         self.runs: list[Run] = []
 
@@ -191,6 +271,7 @@ class Model:
             prompt=prompt,
             schema=schema,
             temperature=self.temperature,
+            endpoint=self.endpoint,
         )
         reply = self.runner(request)
         self.runs.append(
@@ -368,6 +449,12 @@ class Adk:
         lite_llm module needs litellm. Neither package comes with
         google-adk, so each is imported here, before the turn starts.
 
+        A local model is pinned to its endpoint, or to Ollama's
+        default on localhost, and litellm is told to read its price
+        list from the package instead of fetching it, so nothing the
+        turn does leaves the machine. That setting goes into the
+        process environment before litellm is imported.
+
         Returns:
             The model string for Vertex providers, or an AnthropicLlm
             or LiteLlm instance for the others.
@@ -385,8 +472,14 @@ class Adk:
             if request.provider == "claude":
                 return request.model
             return module.AnthropicLlm(model=request.model)
+        options: dict[str, Any] = {}
+        if request.endpoint is not None:
+            options["api_base"] = request.endpoint
+        if local(request.provider, request.model, request.endpoint):
+            options["api_base"] = request.endpoint or OLLAMA
+            os.environ.setdefault(COSTS, "True")
         module = self.require("google.adk.models.lite_llm", "litellm")
-        return module.LiteLlm(model=request.model)
+        return module.LiteLlm(model=request.model, **options)
 
     def require(self, module: str, package: str) -> Any:
         """Imports an ADK model module that needs an extra package.

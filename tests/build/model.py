@@ -2,6 +2,7 @@
 """Tests: the ADK-backed writer, on a fake runner and fake ADK."""
 
 import json
+import os
 import types
 from collections.abc import AsyncIterator
 from typing import Any
@@ -38,11 +39,51 @@ def test_egress() -> None:
     for provider in ("anthropic", "litellm"):
         with pytest.raises(errors.Invalid, match="egress is deny"):
             model.Model("some-model", provider=provider, runner=runner)
+        with pytest.raises(errors.Invalid, match="egress is deny"):
+            model.Model(
+                "ollama/qwen",
+                provider=provider,
+                endpoint="http://example.com",
+                runner=runner,
+            )
         allowed = model.Model(
             "some-model", provider=provider, egress="allow", runner=runner
         )
         assert allowed.write("Hi.") == "word"
     assert model.Model("claude-x-4", provider="claude", runner=runner).name
+
+
+def test_local() -> None:
+    """Egress deny accepts an Ollama model served on this machine."""
+    for name, endpoint in (
+        ("ollama/qwen", None),
+        ("ollama_chat/qwen", "http://localhost:11434"),
+        ("ollama_chat/qwen", "http://127.0.0.1:11434"),
+        ("ollama_chat/qwen", "https://127.8.0.1"),
+        ("ollama_chat/qwen", "http://[::1]:11434"),
+    ):
+        assert model.local("litellm", name, endpoint)
+        local = model.Model(name, "litellm", runner=runner, endpoint=endpoint)
+        assert local.write("Hi.") == "word"
+
+
+def test_remote() -> None:
+    """Egress deny refuses anything that could leave the machine."""
+    for provider, name, endpoint in (
+        ("litellm", "ollama_chat/qwen", "http://example.com:11434"),
+        ("litellm", "ollama_chat/qwen", "http://10.0.0.5:11434"),
+        ("litellm", "ollama_chat/qwen", "http://127.0.0.1.example.com"),
+        ("litellm", "ollama_chat/qwen", "ftp://localhost"),
+        ("litellm", "ollama_chat/qwen", "localhost:11434"),
+        ("litellm", "ollama_chat/qwen", "http://[::1"),
+        ("litellm", "ollama_chat/qwen", "http://"),
+        ("litellm", "openai/gpt", None),
+        ("litellm", "openai/gpt", "http://localhost:4000"),
+        ("anthropic", "ollama/qwen", None),
+    ):
+        assert not model.local(provider, name, endpoint)
+        with pytest.raises(errors.Invalid, match="nor local"):
+            model.Model(name, provider, runner=runner, endpoint=endpoint)
 
 
 def test_invalid() -> None:
@@ -242,6 +283,21 @@ def namespace(**members: Any) -> Any:
     return types.SimpleNamespace(**members)
 
 
+def lite(**options: Any) -> Any:
+    """Stands in for ADK's LiteLlm.
+
+    Args:
+        **options: The model and any litellm settings.
+
+    Returns:
+        "litellm" and the model; with settings, those as well.
+    """
+    name = options.pop("model")
+    if options:
+        return ("litellm", name, options)
+    return ("litellm", name)
+
+
 def modules(
     built: list[Runner] | None = None, kind: type[Runner] = Runner
 ) -> dict[str, Any]:
@@ -280,9 +336,7 @@ def modules(
         "google.adk.models.anthropic_llm": namespace(
             AnthropicLlm=lambda **options: ("anthropic", options["model"])
         ),
-        "google.adk.models.lite_llm": namespace(
-            LiteLlm=lambda **options: ("litellm", options["model"])
-        ),
+        "google.adk.models.lite_llm": namespace(LiteLlm=lite),
     }
 
 
@@ -330,6 +384,31 @@ def test_providers() -> None:
     assert adk.resolve(request("claude")) == "some-model"
     assert adk.resolve(request("anthropic")) == ("anthropic", "some-model")
     assert adk.resolve(request("litellm")) == ("litellm", "some-model")
+
+
+def test_pinned(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A local model is pinned to its endpoint and fetches nothing.
+
+    Args:
+        monkeypatch: Clears the price list setting first.
+    """
+    monkeypatch.delenv(model.COSTS, raising=False)
+    adk = model.Adk(modules().__getitem__)
+    plain = model.Request("litellm", "ollama/qwen", "Hi.", None, 0.0)
+    assert adk.resolve(plain) == (
+        "litellm",
+        "ollama/qwen",
+        {"api_base": model.OLLAMA},
+    )
+    assert os.environ[model.COSTS] == "True"
+    chosen = model.Request(
+        "litellm", "ollama/qwen", "Hi.", None, 0.0, "http://[::1]:9"
+    )
+    assert adk.resolve(chosen)[2] == {"api_base": "http://[::1]:9"}
+    remote = model.Request(
+        "litellm", "openai/gpt", "Hi.", None, 0.0, "http://proxy:4000"
+    )
+    assert adk.resolve(remote)[2] == {"api_base": "http://proxy:4000"}
 
 
 def test_packages() -> None:

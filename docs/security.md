@@ -125,7 +125,7 @@ Prompts go to the builder model (drafting) and the extractor model (reading docu
 | Literals from query history | History is off by default. When enabled, every string and number literal is replaced with `?` and comments are dropped before anything else sees the statement. |
 | Refresh tokens | Kept only in the vault, sealed with a Cloud KMS key. The principal's name is bound in as additional authenticated data, so a token moved to another principal's record cannot be opened. |
 | Secrets | `groundwork.yaml` holds none. A secret key holds only an environment variable name or a Secret Manager resource name; anything else fails validation. The value is read only when a command needs it. |
-| Prompts outside Google Cloud | With `models.egress: deny` (the default), only providers on Vertex are allowed. |
+| Prompts outside Google Cloud | With `models.egress: deny` (the default), only providers on Vertex are allowed, and one kind of model that never leaves the machine: a `litellm` Ollama model (`ollama/` or `ollama_chat/`) whose `endpoint` is unset or a loopback address. Its turns are pinned to that address, so the environment cannot redirect them, and litellm does not fetch its price list. A host on your own network is not loopback and is refused. |
 
 Two things do enter prompts on purpose, and you should know them:
 

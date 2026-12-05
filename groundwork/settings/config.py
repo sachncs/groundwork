@@ -32,6 +32,7 @@ from typing import Annotated, Literal, Self
 import pydantic
 import yaml
 
+from groundwork.build import model as models
 from groundwork.core import errors
 from groundwork.core import values
 
@@ -149,10 +150,22 @@ class Model(pydantic.BaseModel, extra="forbid", frozen=True):
         provider: "gemini" or "claude" on Vertex, or another ADK
             provider when egress allows it.
         model: The model identifier.
+        endpoint: The URL a litellm model is served at, such as
+            "http://localhost:11434"; litellm's own default if unset.
     """
 
     provider: Word = "gemini"
     model: str = "gemini-x"
+    endpoint: str | None = None
+
+    def local(self) -> bool:
+        """Reports whether the model is served on this machine.
+
+        Returns:
+            True for a litellm Ollama model at a loopback endpoint or
+            none, as groundwork.build.model.local rules.
+        """
+        return models.local(self.provider, self.model, self.endpoint)
 
 
 class Models(pydantic.BaseModel, extra="forbid", frozen=True):
@@ -172,8 +185,9 @@ class Models(pydantic.BaseModel, extra="forbid", frozen=True):
             question, which must differ; none, or exactly two.
         triage: Explains evolve's failures for people, if set.
         temperature: The sampling temperature for all of them.
-        egress: "deny" keeps every prompt on Vertex-hosted models;
-            "allow" permits other providers.
+        egress: "deny" keeps every prompt on Vertex-hosted models
+            or a model served on this machine; "allow" permits other
+            providers.
     """
 
     builder: Model = Model()
@@ -187,22 +201,30 @@ class Models(pydantic.BaseModel, extra="forbid", frozen=True):
 
     @pydantic.model_validator(mode="after")
     def contain(self) -> Self:
-        """Rejects providers outside Vertex when egress is denied.
+        """Rejects models outside Vertex when egress is denied.
+
+        A model served on this machine is not egress: see
+        Model.local.
 
         Returns:
             The models, unchanged.
 
         Raises:
             ValueError: A model's provider is neither gemini nor
-                claude while egress is "deny".
+                claude, and the model is not local, while egress is
+                "deny".
         """
         if self.egress == "deny":
             roles = (self.paraphraser, self.synthesizer, self.triage)
             for model in (self.builder, self.agent, *self.solvers, *roles):
-                if model is not None and model.provider not in VERTEX:
+                if (
+                    model is not None
+                    and model.provider not in VERTEX
+                    and not model.local()
+                ):
                     raise ValueError(
-                        f"provider {model.provider} is not on Vertex;"
-                        " egress is deny"
+                        f"provider {model.provider} is neither on Vertex"
+                        " nor local; egress is deny"
                     )
         return self
 

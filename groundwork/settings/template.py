@@ -42,7 +42,7 @@ models:
   #   - {provider: claude, model: claude-x}
   # triage: {provider: gemini, model: gemini-x}   # explains for evolve
   temperature: 0
-  egress: deny                 # deny: only gemini or claude on Vertex
+  egress: deny                 # deny: Vertex, or ollama on this machine
 
 sources:
   - name: warehouse

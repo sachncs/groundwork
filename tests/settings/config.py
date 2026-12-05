@@ -262,6 +262,40 @@ def test_egress() -> None:
     )
 
 
+def test_local() -> None:
+    """Denied egress accepts an Ollama model on this machine only."""
+    for local in (
+        {"provider": "litellm", "model": "ollama_chat/qwen"},
+        {
+            "provider": "litellm",
+            "model": "ollama/qwen",
+            "endpoint": "http://127.0.0.1:11434",
+        },
+    ):
+        loaded = read(dict(MINIMAL, models={"builder": local}))
+        assert loaded.models.builder.local()
+    for remote in (
+        {
+            "provider": "litellm",
+            "model": "ollama_chat/qwen",
+            "endpoint": "http://gpu.example.com:11434",
+        },
+        {"provider": "litellm", "model": "openai/gpt"},
+        {"provider": "anthropic", "model": "ollama/qwen"},
+    ):
+        message = rejects(dict(MINIMAL, models={"agent": remote}))
+        assert "nor local" in message
+    allowed = {
+        "egress": "allow",
+        "agent": {
+            "provider": "litellm",
+            "model": "ollama/qwen",
+            "endpoint": "http://gpu.example.com:11434",
+        },
+    }
+    assert not read(dict(MINIMAL, models=allowed)).models.agent.local()
+
+
 def test_roles() -> None:
     """Agent roles are optional models; synthesis needs two solvers."""
     gemini = {"provider": "gemini", "model": "gemini-x"}
