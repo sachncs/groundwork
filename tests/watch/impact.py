@@ -1,12 +1,14 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 """Tests: finding the dependents of a change."""
 
+import dataclasses
 import pathlib
 import tempfile
 
 from groundwork.core import values
 from groundwork.watch import changes
 from groundwork.watch import impact
+from groundwork.watch import schema
 
 CHANGE = changes.Change(
     kind=changes.Kind.STRUCTURE,
@@ -20,6 +22,84 @@ QUESTIONS = (
     ("other", "SELECT * FROM acme.sales.orderslog"),
     ("prefix", "SELECT * FROM x.acme.sales.ordersx"),
 )
+
+
+COLUMNS = (
+    values.Column(name="id", kind="INT64"),
+    values.Column(name="customer", kind="INT64"),
+    values.Column(name="total", kind="NUMERIC"),
+    values.Column(name="status", kind="STRING"),
+)
+ORDERS = values.Concept(
+    path="sales/orders",
+    kind="BigQuery Table",
+    binding=values.Binding(
+        source="warehouse", kind="table", name="acme.sales.orders"
+    ),
+    body=schema.update("# Orders\n", COLUMNS),
+)
+CUSTOMERS = values.Concept(
+    path="sales/customers",
+    kind="BigQuery Table",
+    binding=values.Binding(
+        source="warehouse", kind="table", name="acme.sales.customers"
+    ),
+    body=schema.update(
+        "# Customers\n",
+        (
+            values.Column(name="id", kind="INT64"),
+            values.Column(name="name", kind="STRING"),
+        ),
+    ),
+)
+GOLD = (
+    ("paid", "SELECT SUM(total) FROM acme.sales.orders WHERE status = 'p'"),
+    ("count", "SELECT COUNT(*) FROM `acme.sales.orders`"),
+    (
+        "names",
+        "WITH o AS (SELECT customer FROM sales.orders)"
+        " SELECT c.name FROM o JOIN sales.customers c ON o.customer = c.id",
+    ),
+    ("people", "SELECT name FROM acme.sales.customers"),
+    ("broken", "SELECT total FROM acme.sales.orders WHERE ("),
+    ("ghost", "SELECT ghost FROM acme.sales.orders"),
+)
+
+
+def altered(*columns: values.Column) -> changes.Change:
+    """Builds a structure change whose survey holds given columns.
+
+    Args:
+        *columns: The columns the source holds now.
+
+    Returns:
+        The change to the orders table.
+    """
+    return changes.Change(
+        kind=changes.Kind.STRUCTURE,
+        source="warehouse",
+        asset="acme.sales.orders",
+        concept="sales/orders",
+        surveyed=values.Asset(
+            source="warehouse",
+            name="acme.sales.orders",
+            kind="table",
+            columns=columns,
+        ),
+    )
+
+
+def asked(change: changes.Change) -> tuple[str, ...]:
+    """Lists the gold questions a change reaches.
+
+    Args:
+        change: The change.
+
+    Returns:
+        The names of the questions that depend on it.
+    """
+    found = impact.dependents(change, [ORDERS, CUSTOMERS], GOLD)
+    return found.questions
 
 
 def test_mentions() -> None:
@@ -153,3 +233,115 @@ def test_added() -> None:
     found = impact.dependents(added, [linked], QUESTIONS)
     assert not found.concepts
     assert found.questions == ("top", "short")
+
+
+def test_dropped() -> None:
+    """A dropped column reaches only statements that read it."""
+    change = altered(*(c for c in COLUMNS if c.name != "status"))
+    found = impact.dependents(change, [ORDERS, CUSTOMERS], GOLD)
+    assert found.columns == ("acme.sales.orders.status",)
+    assert found.questions == ("paid", "broken", "ghost")
+
+
+def test_retyped() -> None:
+    """A retyped column reaches statements reading it through a CTE."""
+    retyped = values.Column(name="customer", kind="STRING")
+    change = altered(
+        *(retyped if c.name == "customer" else c for c in COLUMNS)
+    )
+    assert asked(change) == ("names", "broken", "ghost")
+
+
+def test_widened() -> None:
+    """An added column reaches every statement that reads the table."""
+    extra = values.Column(name="placed", kind="DATE")
+    change = altered(*COLUMNS, extra)
+    found = impact.dependents(change, [ORDERS, CUSTOMERS], GOLD)
+    assert not found.columns
+    assert found.questions == ("paid", "count", "names", "broken", "ghost")
+
+
+def test_unchanged() -> None:
+    """A structure change no column shows reaches the whole table."""
+    change = altered(*COLUMNS)
+    assert asked(change) == ("paid", "count", "names", "broken", "ghost")
+    bare = dataclasses.replace(change, surveyed=None)
+    assert asked(bare) == asked(change)
+    plain = values.Concept(
+        path="sales/orders", kind="BigQuery Table", binding=ORDERS.binding
+    )
+    found = impact.dependents(change, [plain, CUSTOMERS], GOLD)
+    assert found.questions == ("paid", "count", "names", "broken", "ghost")
+
+
+def test_removed() -> None:
+    """A removed table reaches every statement that reads it."""
+    change = changes.Change(
+        kind=changes.Kind.REMOVED,
+        source="warehouse",
+        asset="acme.sales.customers",
+        concept="sales/customers",
+    )
+    found = impact.dependents(change, [ORDERS, CUSTOMERS], GOLD)
+    assert found.questions == ("names", "people")
+    assert not found.concepts
+
+
+def test_claims() -> None:
+    """A broken claim reaches only statements reading its column."""
+    change = changes.Change(
+        kind=changes.Kind.BROKEN,
+        source="warehouse",
+        asset="acme.sales.orders",
+        concept="sales/orders",
+        claims=(values.Claim(kind="unique", column="Total"),),
+    )
+    found = impact.dependents(change, [ORDERS, CUSTOMERS], GOLD)
+    assert found.columns == ("acme.sales.orders.Total",)
+    assert found.questions == ("paid", "broken", "ghost")
+
+
+def test_sources() -> None:
+    """Only the changed source's tables are traced against.
+
+    The customers table belongs to another source here, so a
+    statement joining it cannot be traced and is matched by name.
+    """
+    elsewhere = dataclasses.replace(
+        CUSTOMERS,
+        binding=values.Binding(
+            source="lake", kind="table", name="acme.sales.customers"
+        ),
+    )
+    change = altered(*(c for c in COLUMNS if c.name != "status"))
+    found = impact.dependents(change, [ORDERS, elsewhere], GOLD)
+    assert found.questions == ("paid", "names", "broken", "ghost")
+
+
+def test_traced() -> None:
+    """Metric SQL is read by its lineage too."""
+    paid = values.Concept(
+        path="metrics/paid",
+        kind="Attested Computation",
+        extensions={"computation": GOLD[0][1]},
+    )
+    count = values.Concept(
+        path="metrics/count",
+        kind="Attested Computation",
+        extensions={"computation": GOLD[1][1]},
+    )
+    change = altered(*(c for c in COLUMNS if c.name != "status"))
+    found = impact.dependents(change, [ORDERS, CUSTOMERS, paid, count])
+    assert found.concepts == ("metrics/paid",)
+
+
+def test_star() -> None:
+    """A star reads every column, so a dropped one reaches it."""
+    change = altered(*(c for c in COLUMNS if c.name != "status"))
+    starred = (
+        ("all", "SELECT * FROM acme.sales.orders"),
+        ("some", "SELECT o.* FROM sales.orders o"),
+        ("rows", "SELECT COUNT(*) FROM acme.sales.orders"),
+    )
+    found = impact.dependents(change, [ORDERS], starred)
+    assert found.questions == ("all", "some")
