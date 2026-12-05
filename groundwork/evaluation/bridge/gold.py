@@ -57,7 +57,8 @@ class Gold:
         found: The lineage of its SQL; empty when it is noisy.
         noise: Why the question is noisy: "error" when its SQL
             fails, "empty" when it returns no rows, "untraced" when
-            its lineage cannot be traced; "" when it is sound.
+            its lineage cannot be traced or reads no table; "" when
+            it is sound.
         detail: The error behind the noise, for people.
         shape: The shape of its SQL, one of SHAPES; "" when noisy.
         digest: A digest of its result rows as a multiset; "" when
@@ -251,6 +252,10 @@ def settle(
     except errors.Invalid as failure:
         return Gold(
             record, noise="untraced", detail=str(failure), digest=digest
+        )
+    if not wanted(found):
+        return Gold(
+            record, noise="untraced", detail="reads no table", digest=digest
         )
     return Gold(
         record,

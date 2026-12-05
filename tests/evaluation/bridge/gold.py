@@ -1,6 +1,7 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 """Tests: running, tracing and shaping held-out gold SQL."""
 
+import dataclasses
 import pathlib
 import tempfile
 from collections.abc import Iterator
@@ -127,6 +128,9 @@ def test_untraced(shop: tuple[corpus.Corpus, sqlite.Sqlite]) -> None:
     )
     settled = gold.settle(record, source, {"orders": ["id"]})
     assert settled.noise == "untraced" and settled.digest
+    constant = dataclasses.replace(record, sql="SELECT 1")
+    settled = gold.settle(constant, source, {"orders": ["id"]})
+    assert settled.noise == "untraced" and settled.detail == "reads no table"
 
 
 def test_mark() -> None:

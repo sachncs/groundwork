@@ -1,0 +1,271 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+"""Shelves: the bundles a bridge evaluation retrieves from.
+
+Each arm is a way of building a bundle from one database. The table
+arm builds what the builder always builds: one concept per table,
+with the data dictionary's descriptions and the joins its keys
+prove. The bridge arm builds the same and turns on the two discovery
+steps, so definitions are mined from the past questions it is handed
+and proposed from the data dictionary.
+
+No model writes anything. The drafter's writer is Blank, which
+writes empty text, so every description is the database's own and
+no tag is invented; the clock is fixed, so a rebuild writes the same
+files.
+
+A build sees the database file and the past questions it is handed,
+and nothing else: never a held-out question. Shelves builds each
+distinct pair of database and past questions once, by the hash of
+both, so the many builds an ablation asks for that share a history
+are built a single time.
+
+Typical use:
+
+    shelves = shelves.Shelves(folder)
+    shelf = shelves.shelf(file, "bridge", corpus.history("shop"))
+    hits = shelf.search.find("active customers", limit=5)
+
+For example:
+
+    >>> from groundwork.evaluation.bridge import shelves
+    >>> shelves.Blank().write("Describe the table.")
+    '{"description": "", "tags": [], "columns": []}'
+"""
+
+import dataclasses
+import datetime
+import hashlib
+import json
+import pathlib
+import shutil
+from collections.abc import Mapping, Sequence
+
+from groundwork.build import builder
+from groundwork.build import drafts
+from groundwork.build import joins
+from groundwork.build import mining
+from groundwork.bundle import bundle as bundles
+from groundwork.bundle import validation
+from groundwork.core import errors
+from groundwork.core import values
+from groundwork.evaluation.bridge import corpus
+from groundwork.retrieval import search
+from groundwork.sources import sqlite
+
+TABLE = "table"
+BRIDGE = "bridge"
+ARMS = (TABLE, BRIDGE)
+PRODUCER = "groundwork"
+EMPTY = json.dumps({"description": "", "tags": [], "columns": []})
+MOMENT = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+LENGTH = 16
+
+
+class Blank:
+    """A writer that writes nothing, so no model drafts any text.
+
+    Attributes:
+        name: The writer's name in generated events.
+    """
+
+    name = "none"
+
+    def write(
+        self, prompt: str, schema: Mapping[str, object] | None = None
+    ) -> str:
+        """Writes an empty draft whatever is asked.
+
+        Args:
+            prompt: Ignored.
+            schema: Ignored.
+
+        Returns:
+            A JSON object with an empty description, no tags and no
+            column notes.
+        """
+        del prompt, schema
+        return EMPTY
+
+
+def moment() -> datetime.datetime:
+    """Reads the fixed clock every evaluation build runs on.
+
+    Returns:
+        The same moment, always.
+    """
+    return MOMENT
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Shelf:
+    """One built bundle, ready to retrieve from.
+
+    Attributes:
+        root: The bundle's folder.
+        concepts: Every concept in it, by concept ID.
+        catalog: The column names of each table of its database.
+        search: The search over its concepts.
+        failures: What the build reported failing, for people.
+        dialect: The SQL dialect of its database.
+    """
+
+    root: pathlib.Path
+    concepts: Mapping[str, values.Concept]
+    catalog: Mapping[str, tuple[str, ...]]
+    search: search.Search
+    failures: tuple[str, ...] = ()
+    dialect: str = sqlite.DIALECT
+
+
+def entries(records: Sequence[corpus.Record]) -> tuple[mining.Entry, ...]:
+    """Turns past questions into what mining reads.
+
+    Args:
+        records: The past questions.
+
+    Returns:
+        Each one's question, SQL and evidence.
+    """
+    return tuple(
+        mining.Entry(record.question, record.sql, record.evidence)
+        for record in records
+    )
+
+
+def key(file: pathlib.Path, arm: str, records: Sequence[corpus.Record]) -> str:
+    """Names one build by everything it reads.
+
+    Args:
+        file: The database file.
+        arm: The arm.
+        records: The past questions it is handed; the table arm
+            reads none, so they do not count for it.
+
+    Returns:
+        The hexadecimal SHA-256 of the file's path, size and time of
+        change, the arm and the past questions.
+    """
+    status = file.stat()
+    read = records if arm == BRIDGE else ()
+    content = [
+        str(file.resolve()),
+        status.st_size,
+        status.st_mtime_ns,
+        arm,
+        [
+            [record.name, record.question, record.sql, record.evidence]
+            for record in read
+        ],
+    ]
+    text = json.dumps(content, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def build(
+    file: pathlib.Path,
+    arm: str,
+    records: Sequence[corpus.Record],
+    root: pathlib.Path,
+) -> Shelf:
+    """Builds one arm's bundle from one database.
+
+    Args:
+        file: The database file; its name without the suffix is the
+            source's name.
+        arm: "table" or "bridge".
+        records: The past questions the bridge arm mines; ignored by
+            the table arm.
+        root: An empty folder to write the bundle in.
+
+    Returns:
+        The shelf.
+
+    Raises:
+        groundwork.core.errors.Invalid: The file is not a database.
+    """
+    source = sqlite.Sqlite(file.stem, file)
+    past = entries(records)
+    steps = {}
+    if arm == BRIDGE:
+        steps[source.name] = builder.Steps(
+            past=(lambda: past) if past else None, dictionary=True
+        )
+    shelf = bundles.Bundle(root)
+    made = builder.Builder(
+        [source],
+        drafts.Drafter(Blank(), PRODUCER, moment),
+        joins.Joiner,
+        shelf,
+        validation.validate,
+        steps,
+    )
+    report = made.build(None, MOMENT)
+    concepts = {concept.path: concept for concept in shelf.load()}
+    return Shelf(
+        root=root,
+        concepts=concepts,
+        catalog={
+            name: tuple(columns)
+            for name, columns in builder.catalog(source.survey()).items()
+        },
+        search=search.Search(concepts.values(), moment),
+        failures=tuple(
+            f"{failure.step} {failure.asset}: {failure.message}"
+            for failure in report.failures
+        ),
+    )
+
+
+class Shelves:
+    """Builds each distinct bundle once, in a working folder.
+
+    Attributes:
+        folder: Where the bundles are written, one folder each.
+        built: Each built shelf, by the hash of what it read.
+    """
+
+    def __init__(self, folder: pathlib.Path) -> None:
+        """Binds the shelves to a working folder.
+
+        Args:
+            folder: Where the bundles are written.
+        """
+        self.folder = folder
+        self.built: dict[str, Shelf] = {}
+
+    def shelf(
+        self,
+        file: pathlib.Path,
+        arm: str,
+        records: Sequence[corpus.Record] = (),
+    ) -> Shelf:
+        """Builds one arm's bundle, or returns it when already built.
+
+        Args:
+            file: The database file.
+            arm: "table" or "bridge".
+            records: The past questions the bridge arm mines.
+
+        Returns:
+            The shelf.
+
+        Raises:
+            groundwork.core.errors.Invalid: The arm is unknown, the
+                file is not a database, or a record handed in is not
+                history: a held-out question never reaches a build.
+        """
+        if arm not in ARMS:
+            raise errors.Invalid(f"arm {arm!r} is not table or bridge")
+        for record in records:
+            if record.split != corpus.HISTORY:
+                raise errors.Invalid(
+                    f"question {record.name} is held out, not history"
+                )
+        name = key(file, arm, records)
+        if name not in self.built:
+            root = self.folder / name[:LENGTH]
+            if root.exists():
+                shutil.rmtree(root)
+            root.mkdir(parents=True)
+            self.built[name] = build(file, arm, records, root)
+        return self.built[name]

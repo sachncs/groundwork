@@ -1,0 +1,179 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+"""Tests: scoring retrieval against held-out gold."""
+
+import dataclasses
+import pathlib
+import tempfile
+from collections.abc import Iterator
+
+import pytest
+
+from groundwork.core import values
+from groundwork.evaluation.bridge import corpus
+from groundwork.evaluation.bridge import gold
+from groundwork.evaluation.bridge import scoring
+from groundwork.evaluation.bridge import shelves
+from groundwork.sources import sqlite
+from tests.evaluation import bridge
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Bench:
+    """The shop corpus with both arms built and its gold settled.
+
+    Attributes:
+        table: The table arm's shelf, from full history.
+        span: The bridge arm's shelf, from full history.
+        golds: Each held-out question's gold, by id.
+    """
+
+    table: shelves.Shelf
+    span: shelves.Shelf
+    golds: dict[str, gold.Gold]
+
+
+@pytest.fixture(name="bench")
+def fixture() -> Iterator[Bench]:
+    """Builds both arms over the shop and settles its gold.
+
+    Yields:
+        The bench.
+    """
+    with tempfile.TemporaryDirectory() as root:
+        found = corpus.Corpus(bridge.make(pathlib.Path(root) / "corpus"))
+        store = shelves.Shelves(pathlib.Path(root) / "shelves")
+        file = found.file("shop")
+        table = store.shelf(file, "table")
+        span = store.shelf(file, "bridge", found.history("shop"))
+        source = sqlite.Sqlite("shop", file)
+        yield Bench(
+            table,
+            span,
+            {
+                record.name: gold.settle(
+                    record, source, table.catalog, found.bridges("shop")
+                )
+                for record in scoring.held(found, "shop")
+            },
+        )
+
+
+def test_held() -> None:
+    """The scorer reveals held-out SQL and evidence."""
+    with tempfile.TemporaryDirectory() as root:
+        found = corpus.Corpus(bridge.make(pathlib.Path(root)))
+        revealed = scoring.held(found, "shop")
+    assert [record.name for record in revealed] == [
+        "t1",
+        "t2",
+        "t3",
+        "t4",
+        "t5",
+    ]
+    assert bridge.CANARY in revealed[-1].sql
+    assert revealed[0].evidence
+
+
+def test_score(bench: Bench) -> None:
+    """Definitions recover the evidence that tables cannot.
+
+    Args:
+        bench: Both arms and the gold.
+    """
+    first = bench.golds["t1"]
+    table = scoring.score(first, bench.table)
+    span = scoring.score(first, bench.span)
+    assert table.recall[1] == 1.0 and table.cover
+    assert table.evidence == scoring.MISS and span.evidence == scoring.HIT
+    assert table.bridged == 1.0
+    assert span.retrieved[0].startswith("definitions/shop/")
+    assert len(span.recall) == len(scoring.TOPS)
+    assert len(span.budget) == len(scoring.BUDGETS)
+    second = scoring.score(bench.golds["t2"], bench.span)
+    assert second.evidence == scoring.HIT and second.bridged is None
+    fifth = scoring.score(bench.golds["t5"], bench.span)
+    assert fifth.evidence == scoring.UNSCORED
+    plain = dataclasses.replace(
+        first, record=dataclasses.replace(first.record, evidence=" ")
+    )
+    assert scoring.score(plain, bench.span).evidence == scoring.NONE
+
+
+def test_covers(bench: Bench) -> None:
+    """Definitions cover their lineage, tables every column, else none.
+
+    Args:
+        bench: Both arms and the gold.
+    """
+    catalog = bench.span.catalog
+    active = bench.span.concepts["definitions/shop/active-customers"]
+    assert scoring.covers(active, catalog) == frozenset(
+        {"customers.status", "customers.*"}
+    ) | frozenset(f"customers.{column}" for column in catalog["customers"])
+    orders = bench.span.concepts["bigquery/orders"]
+    assert "orders.placed" in scoring.covers(orders, catalog)
+    assert "orders.*" in scoring.covers(orders, catalog)
+    loose = values.Concept(path="glossary/x", kind="Reference")
+    assert not scoring.covers(loose, catalog)
+    assert not scoring.covers(orders, {})
+    assert scoring.recall(frozenset(), frozenset()) == 1.0
+
+
+def test_fit(bench: Bench) -> None:
+    """Concepts are taken in order until the next does not fit.
+
+    Args:
+        bench: Both arms and the gold.
+    """
+    ranked = list(bench.span.concepts.values())
+    sizes = [scoring.size(concept) for concept in ranked]
+    assert not scoring.fit(ranked, sizes[0] - 1)
+    assert scoring.fit(ranked, sizes[0] + sizes[1]) == ranked[:2]
+    assert scoring.fit(ranked, sum(sizes)) == ranked
+
+
+def test_stated(bench: Bench) -> None:
+    """Evidence is read clause by clause, over all tables or one.
+
+    Args:
+        bench: Both arms and the gold.
+    """
+    catalog = bench.span.catalog
+    tables = ("customers", "orders")
+    marks = scoring.stated(
+        "active refers to status = 1, open means state = 'O';"
+        " total = SUM(amount) * 2. ignore this",
+        tables,
+        catalog,
+        "sqlite",
+    )
+    assert marks == frozenset(
+        {
+            "customers.status = 1",
+            "orders.state = 'o'",
+            "sum(orders.amount) * 2",
+        }
+    )
+    assert scoring.stated("id = 3", tables, catalog, "sqlite") == frozenset(
+        {"customers.id = 3"}
+    )
+    assert not scoring.stated("nothing here", tables, catalog, "sqlite")
+    assert not scoring.pieces("  ")
+    assert scoring.pieces("a = b = c") == ["a = b = c", "b = c", "a"]
+
+
+def test_computes(bench: Bench) -> None:
+    """Only a computation that traces derives anything.
+
+    Args:
+        bench: Both arms and the gold.
+    """
+    shelf = bench.span
+    table = shelf.concepts["bigquery/orders"]
+    assert not scoring.computes(table, shelf)
+    broken = values.Concept(
+        path="definitions/x",
+        kind="Attested Computation",
+        extensions={"computation": "SELECT nope FROM orders"},
+    )
+    assert not scoring.computes(broken, shelf)
