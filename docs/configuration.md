@@ -52,7 +52,7 @@ Concepts are written with OKF version 0.3; it is not configurable.
 | Key | Type | Default | Rule |
 |---|---|---|---|
 | `builder` | model block | `{provider: gemini, model: gemini-x}` | Drafts concepts in build; reads pages for the `gemini` extractor; the model of the `bigquery` extractor. |
-| `agent` | model block | `{provider: gemini, model: gemini-x}` | The subject agent of the `full` and `stripped` arms, in evaluation only. |
+| `agent` | model block | `{provider: gemini, model: gemini-x}` | The subject agent of the `full` and `stripped` arms and of `smoke`, at `temperature`, on its own provider; and the model that writes SQL in `solve`. Evaluation only. |
 | `paraphraser` | model block | none | Rewords generated questions in `evaluate`; code keeps a variant only when it passes the checks in [evaluation](evaluation.md#agent-roles). |
 | `synthesizer` | model block | none | Drafts the `dual` families' questions from a surveyed schema in `evaluate`. Needs `solvers`. |
 | `solvers` | list of model blocks | `[]` | None, or exactly two with different `model` identifiers. Each writes SQL for a drafted question; the gold is the rows both agree on. |
