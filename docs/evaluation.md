@@ -172,7 +172,7 @@ It writes `bridge.json`, holding every trial, and `bridge.md`, the same as table
 
 ### Arms and the shared budget
 
-Every arm shows the same schema, written as `CREATE TABLE` statements with types, primary keys and declared foreign keys but no descriptions. What follows is the arm's notes, and every arm's notes share one budget of whitespace tokens (`--budget`, 1000 by default), taken in rank order and stopping at the first that would not fit:
+Every arm shows the same schema, written as `CREATE TABLE` statements with types, primary keys and declared foreign keys but no descriptions. What follows is the arm's notes, and every arm's notes share one budget of whitespace tokens (`--budget`, 2000 by default, enough for the concept of a table with a hundred described columns), taken in rank order and stopping at the first that would not fit:
 
 | Arm | Notes |
 |---|---|
@@ -203,7 +203,11 @@ Every reply is kept on disk, under `--cache`, in a file named by the SHA-256 of 
 # groundwork.yaml
 version: "0.5"
 models:
-  agent: {provider: litellm, model: ollama_chat/qwen3.5:9b, thinking: false}
+  agent:
+    provider: litellm
+    model: ollama_chat/qwen3.5:9b
+    thinking: false
+    window: 16384        # Ollama's default window would cut long prompts
   temperature: 0
 
 groundwork solve path/to/corpus --limit 5            # a first chunk

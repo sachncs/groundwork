@@ -6,7 +6,10 @@ primary key and declared foreign keys, written as CREATE TABLE
 statements, with no description. What follows the schema is the
 arm's own notes, and every arm's notes share one budget of
 whitespace tokens, taken in rank order and stopping at the first
-note that would not fit, so no arm wins by showing more:
+note that would not fit, so no arm wins by showing more. The default,
+2000, holds the concept of a table with a hundred described columns;
+at 1000 such a concept never fits, and both retrieving arms would
+show nothing for the questions that need it most:
 
 * "table": the concepts retrieved for the question from the bundle
   of one concept per table, with the data dictionary's words;
@@ -55,7 +58,7 @@ EVIDENCE = "evidence"
 BARE = "bare"
 ARMS = (TABLE, BRIDGE, EVIDENCE, BARE)
 CEILING = EVIDENCE
-BUDGET = 1000
+BUDGET = 2000
 PLAIN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 INSTRUCTION = (
     "You write one SQLite query that answers a question about a"
