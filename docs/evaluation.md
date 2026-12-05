@@ -94,6 +94,78 @@ families:
 
 A family with no entry has not passed. Only a family whose relations hold and whose audit passed lets its dual questions count toward the gate, and only when the family does not mark its questions `gates: false`. The `retail` placeholder's gold carries no quantities, so its relations never hold. Synthesized `retail` questions carry the quantities of the `parts` relation when the synthesizer named a total (see below).
 
+## The bridge evaluation
+
+`groundwork bridge <corpus>` asks one question with no model anywhere: do definitions help retrieval find the columns a question needs? It needs no configuration, only a corpus folder:
+
+```
+<corpus>/databases/<db>/<db>.sqlite
+<corpus>/databases/<db>/descriptions/<table>.csv   column,description,values (optional)
+<corpus>/questions.jsonl   {"id","database","question","sql","evidence","split"} per line
+<corpus>/mappings.jsonl    {"concept","database","columns","expression"} per line (optional)
+```
+
+A question whose `split` is `history` stands for past query history: its SQL is mined and its evidence is documented knowledge. A question whose `split` is `test` is held out. An optional `difficulty` key is reported as a stratum.
+
+### What is compared
+
+Two arms, on the same held-out questions, with the same descriptions and the same retrieval:
+
+| Arm | Bundle |
+|---|---|
+| `table` | One concept per table, as the builder always drafts it. |
+| `bridge` | The same, plus the definitions mining finds in the history and the dictionary step proposes. |
+
+The drafter's writer writes nothing, so every description is the database's own. Each arm runs under three history conditions:
+
+| `--history` | The bridge arm mines |
+|---|---|
+| `none` | No past query: only what the data dictionary, value profiles and keys propose. A corpus without history is this case by construction. |
+| `full` | Every past query of the database. |
+| `ablated` | For each held-out question, every past query *near* it is left out first, so every question is novel by construction. Questions whose remaining history is the same share one build. |
+
+### Held-out questions stay held out
+
+Held-out SQL and evidence are read only by the scorer (`bridge.scoring.held`). They decide which past queries an ablated build leaves out and score what retrieval returns, but never reach a build: the corpus hands out a held-out question by its words alone, and the build path refuses any question that is not history. A test plants a marker in the held-out SQL and evidence, makes the scorer's reader fail, runs every build, and checks that the marker reaches no bundle.
+
+### Gold and noise
+
+A held-out question's gold is the lineage of its SQL. The SQL is run first; a question whose SQL fails, returns no rows, or cannot be traced is **noisy**, reported with its reason in a bucket of its own and never counted in any denominator. When `mappings.jsonl` exists, the mappings whose concept a question names are its gold bridge.
+
+### Novelty
+
+Each sound question is compared with every past query of its database: the largest Jaccard overlap of the columns they read, whether they share a normalised derived expression or filter predicate, and the largest Jaccard overlap of the words of the two questions. A past query is near when it shares an expression or predicate, or its columns overlap by at least half; a question with no near past query is **novel**. Every metric is reported for all, novel and near questions, with counts, so a win that comes from reusing a near copy is visible. Novelty is told against the history each bundle was built from, so under `none` and `ablated` every question is novel; the question's own label against the whole history is kept too.
+
+### Metrics
+
+| Metric | Measures |
+|---|---|
+| Link recall @1, @5, @10 | The share of gold columns the first *k* retrieved concepts cover. A definition covers the columns its lineage reads; a table's concept covers every column of its table. |
+| Exact cover @5 | Whether the first five cover every gold column. |
+| Recall at 1000 and 2000 tokens | The same share for the concepts that fit, in rank order, in a budget of whitespace tokens of concept text, equal for every arm, so no arm wins by returning more or larger concepts. |
+| Evidence recovery | Whether a definition among the first five computes the formula the question's evidence states, compared after normalising both. Evidence with no formula that traces is counted as unscored, never guessed. |
+| Bridge recall @5 | Link recall over the gold mappings' columns, for questions that name one. |
+
+### Comparisons and power
+
+Each comparison pairs the same questions and reports their count, the mean difference, its 95% paired bootstrap interval and the minimum detectable effect at 80% power for that count and that paired variance. The arms are compared within each condition, for all, novel and near questions, and by database, difficulty and SQL shape (single column, expression, filter, join, aggregate, or several). The bridge arm is also compared across conditions. An interval that excludes zero is a win or a loss; one that spans zero while the detectable effect is above five points is **underpowered**, not a fail; one that spans zero with a smaller detectable effect is flat. Fewer than ten paired questions are always underpowered. Before reading a fail, read the count.
+
+### Haystack and change replay
+
+`--haystack` rebuilds each database from a copy holding 1, 10 and 100 times as many decoy columns as real ones, of two kinds reported apart: synonym decoys named and described with the dictionary's own words, and stale decoys, deprecated `_old` and `_v2` copies of real columns. Each decoy holds a copy of a real column's values. Recall @5 is reported per arm, kind and scale.
+
+`--replay` renames a column, drops a column, and remaps one coded value a gold filter tests, each on a copy. The truth is independent of lineage: every held-out question's gold SQL and every definition's computation is run before and after, and an item is affected when it now fails or its rows differ as a multiset. Watch's impact on the changed copy is compared with that truth, as precision and recall per kind of change. A remapped code changes no structure, so watch only sees it through a values claim the bundle records.
+
+### Running it
+
+```sh
+groundwork bridge path/to/corpus                     # both arms, all three conditions
+groundwork bridge path/to/corpus --history none      # cold start only
+groundwork bridge path/to/corpus --database shop --haystack --replay --out runs/shop
+```
+
+It writes `bridge.json`, holding every trial, and `bridge.md`, the same as tables.
+
 ## Agent roles
 
 Agents write words; code decides. Each role runs on the model block of the same name under `models` in `groundwork.yaml`, every prompt passes through the packs' redaction, and a role with no model is skipped. No reply becomes gold, a judge's input or a gate input without a deterministic check.

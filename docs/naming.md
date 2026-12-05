@@ -87,6 +87,8 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `arm` | one variant compared in evaluation |
 | `corpus` | a folder of databases with past and held-out questions, for evaluation |
 | `bridge` | the link from a business term to the columns that hold it |
+| `decoy` | a column added to a copy of a database only to make retrieval harder |
+| `novel` | said of a held-out question no past query is near |
 | `trial` | one question × arm × run |
 | `judge` | the deterministic scorer of a trial |
 | `verdict` | a judge's result |
@@ -113,6 +115,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `answer` | respond to a question |
 | `query` | run read-only SQL or a log filter |
 | `trace` | follow a statement's columns back to their tables |
+| `replay` | make a change to a copy of a database and compare what watch flags with what broke |
 | `mine` | find the units past queries share, and the phrases that name them |
 | `attest` | run a metric's attester |
 | `locate` | find pages in a document |
