@@ -33,6 +33,7 @@ from groundwork.evaluation import harness
 from groundwork.evaluation import plan as plans
 from groundwork.evaluation import suites
 from groundwork.evaluation.mutations import scale
+from groundwork.evaluation.arms import adk
 from groundwork.evaluation.arms import agent
 from groundwork.evaluation.arms import full
 from groundwork.evaluation.arms import managed
@@ -459,6 +460,45 @@ def test_writer() -> None:
     )
     assert wiring.writer(settings).name == "a"
     assert wiring.writer(settings, "agent").name == "b"
+
+
+def test_agency() -> None:
+    """The subject agent runs on the configured provider and model."""
+    subject = wiring.agency(settle(models={"agent": {"model": "b"}}))
+    assert isinstance(subject.converse, adk.Adk)
+    assert subject.converse.model == "b"
+    assert subject.converse.temperature == 0.0
+    ollama = {
+        "provider": "litellm",
+        "model": "ollama_chat/qwen",
+        "thinking": False,
+        "window": 8192,
+    }
+    found: dict[str, Any] = {}
+
+    def loader(name: str) -> Any:
+        """Imports a stand-in for ADK's litellm module.
+
+        Args:
+            name: The module's dotted name.
+
+        Returns:
+            A module whose LiteLlm records its arguments.
+        """
+        found["module"] = name
+        return types.SimpleNamespace(LiteLlm=lambda **options: options)
+
+    settings = settle(models={"agent": ollama, "temperature": 0.2})
+    subject = wiring.agency(settings, loader)
+    assert isinstance(subject.converse, adk.Adk)
+    assert subject.converse.model == {
+        "model": "ollama_chat/qwen",
+        "api_base": "http://localhost:11434",
+        "think": False,
+        "num_ctx": 8192,
+    }
+    assert subject.converse.temperature == 0.2
+    assert found["module"] == "google.adk.models.lite_llm"
 
 
 def test_roles() -> None:

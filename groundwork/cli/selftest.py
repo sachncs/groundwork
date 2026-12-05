@@ -54,7 +54,6 @@ from groundwork.core import seams
 from groundwork.core import values
 from groundwork.evaluation import harness as harnesses
 from groundwork.evaluation import sensitivity
-from groundwork.evaluation.arms import adk
 from groundwork.evaluation.arms import agent
 from groundwork.evaluation.arms import full
 from groundwork.server import identity
@@ -434,7 +433,7 @@ def harness(
     Returns:
         A harness whose only arm is the product, on the stage.
     """
-    chosen = subject or adk.default(stage.settings.models.agent.model)
+    chosen = subject or wiring.agency(stage.settings)
     arms = {sensitivity.PRODUCT: Product(chosen, stage)}
     return harnesses.Harness(
         arms, built.judges, built.runner, built.principals

@@ -738,6 +738,32 @@ def writer(
     return compose(settings, chosen, turn)
 
 
+def agency(settings: config.Config, loader: Any = None) -> agent.Agent:
+    """Builds the subject agent on the configured agent model.
+
+    The model is chosen as any writer is, so egress applies, and
+    handed to ADK as a writer's turn would hand it: a model string on
+    Vertex, else ADK's own model class with its serving settings.
+
+    Args:
+        settings: The configuration; models.agent and temperature.
+        loader: Imports a module by its dotted name, for the model
+            class; importlib.import_module when None.
+
+    Returns:
+        An agent conversing through ADK at the configured
+        temperature.
+
+    Raises:
+        groundwork.core.errors.Invalid: Egress forbids the model, or
+            its provider's package is missing.
+    """
+    written = compose(settings, settings.models.agent)
+    turns = model.Adk() if loader is None else model.Adk(loader)
+    chosen = turns.resolve(written.request(""))
+    return adk.default(chosen, settings.models.temperature)
+
+
 def compose(
     settings: config.Config,
     chosen: config.Model,
@@ -1980,7 +2006,7 @@ def arms(
             endpoint or agent is not configured.
     """
     minting = issuer.issue if issuer is not None else anonymous
-    chosen = subject or adk.default(settings.models.agent.model)
+    chosen = subject or agency(settings)
     built: dict[str, seams.Arm] = {}
     for name in names:
         if name == "full":

@@ -305,6 +305,30 @@ class Model:
         self.runner: Runner = runner if runner is not None else Adk()
         self.runs: list[Run] = []
 
+    def request(
+        self, prompt: str, schema: Mapping[str, object] | None = None
+    ) -> Request:
+        """Writes down the turn one prompt asks of this model.
+
+        Args:
+            prompt: The full prompt.
+            schema: A JSON schema the response must match, if any.
+
+        Returns:
+            The request, carrying this model's provider, name,
+            temperature and serving settings.
+        """
+        return Request(
+            provider=self.provider,
+            model=self.name,
+            prompt=prompt,
+            schema=schema,
+            temperature=self.temperature,
+            endpoint=self.serving.endpoint,
+            thinking=self.serving.thinking,
+            window=self.serving.window,
+        )
+
     def write(
         self, prompt: str, schema: Mapping[str, object] | None = None
     ) -> str:
@@ -324,17 +348,7 @@ class Model:
             groundwork.core.errors.Invalid: A schema was given and the
                 reply is not a JSON object holding its required keys.
         """
-        request = Request(
-            provider=self.provider,
-            model=self.name,
-            prompt=prompt,
-            schema=schema,
-            temperature=self.temperature,
-            endpoint=self.serving.endpoint,
-            thinking=self.serving.thinking,
-            window=self.serving.window,
-        )
-        reply = self.runner(request)
+        reply = self.runner(self.request(prompt, schema))
         self.runs.append(
             Run(
                 provider=self.provider,

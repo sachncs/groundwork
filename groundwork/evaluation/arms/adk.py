@@ -183,20 +183,25 @@ class Adk:
     An instance is the converse callable an agent.Agent takes.
 
     Attributes:
-        model: The model the agent and the user simulator run on.
+        model: The model the agent and the user simulator run on: a
+            model string such as "gemini-x", or a model ADK takes,
+            such as a LiteLlm.
         instruction: The agent's instruction.
         timeout: Seconds one conversation may take.
         turns: The most user messages one conversation may hold.
         load: Imports a module by name; importlib.import_module.
+        temperature: The agent's sampling temperature; None leaves
+            the model's default.
     """
 
     def __init__(
         self,
-        model: str,
+        model: Any,
         instruction: str = INSTRUCTION,
         timeout: float = TIMEOUT,
         turns: int = TURNS,
         load: Callable[[str], Any] = importlib.import_module,
+        temperature: float | None = None,
     ) -> None:
         """Creates the adapter; nothing is imported yet.
 
@@ -206,8 +211,10 @@ class Adk:
             timeout: Seconds one conversation may take.
             turns: The most user messages one conversation may hold.
             load: Imports a module by name.
+            temperature: The agent's sampling temperature, if set.
         """
         self.model = model
+        self.temperature = temperature
         self.instruction = instruction
         self.timeout = timeout
         self.turns = turns
@@ -274,11 +281,18 @@ class Adk:
         """
         agents = self.load("google.adk.agents")
         runners = self.load("google.adk.runners")
+        options: dict[str, Any] = {}
+        if self.temperature is not None:
+            types = self.load("google.genai.types")
+            options["generate_content_config"] = types.GenerateContentConfig(
+                temperature=self.temperature
+            )
         subject = agents.LlmAgent(
             name=USER,
             model=self.model,
             instruction=self.instruction,
             tools=[toolset],
+            **options,
         )
         return runners.InMemoryRunner(agent=subject, app_name=APP)
 
@@ -370,13 +384,15 @@ class Adk:
             await toolset.close()
 
 
-def default(model: str) -> agent.Agent:
+def default(model: Any, temperature: float | None = None) -> agent.Agent:
     """Builds the default agent: ADK over the Groundwork MCP tools.
 
     Args:
-        model: The model the agent runs on, such as a Gemini model.
+        model: The model the agent runs on: a model string such as a
+            Gemini model, or a model ADK takes, such as a LiteLlm.
+        temperature: The agent's sampling temperature, if set.
 
     Returns:
         An agent whose conversations run through Adk.
     """
-    return agent.Agent(Adk(model))
+    return agent.Agent(Adk(model, temperature=temperature))

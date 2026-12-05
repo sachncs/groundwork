@@ -239,7 +239,9 @@ class World:
                 InMemoryRunner=lambda **arguments: Runner(self).face()
             ),
             "google.genai.types": types.SimpleNamespace(
-                Content=self.record("Content"), Part=self.record("Part")
+                Content=self.record("Content"),
+                Part=self.record("Part"),
+                GenerateContentConfig=self.record("GenerateContentConfig"),
             ),
             "google.adk.evaluation.conversation_scenarios": (
                 types.SimpleNamespace(
@@ -365,6 +367,19 @@ def test_conversation() -> None:
     assert world.built["LlmAgent"]["instruction"] == adk.INSTRUCTION
     assert world.built["runner"].turns == ["How many orders?"]
     assert world.closed
+    assert "generate_content_config" not in world.built["LlmAgent"]
+
+
+def test_temperature() -> None:
+    """A set temperature reaches the agent; any model object is kept."""
+    world = World()
+    local = ("litellm", "ollama_chat/qwen")
+    converse = adk.Adk(local, load=world.load, temperature=0.0)
+    converse("How many orders?", None, "http://mcp", "secret")
+    assert world.built["LlmAgent"]["model"] == local
+    assert world.built["GenerateContentConfig"] == {"temperature": 0.0}
+    made = adk.default(local, 0.0).converse
+    assert isinstance(made, adk.Adk) and made.temperature == 0.0
 
 
 def test_scenario() -> None:
