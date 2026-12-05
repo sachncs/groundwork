@@ -7,6 +7,11 @@ fact lane rewrites that table when columns are added or retyped, so
 it reads the table to see what changed and writes it back from the
 surveyed asset, keeping each kept column's description.
 
+The builder drafts the same table under a "# Schema" heading, with a
+notes column between the type and the description. Either heading is
+read, and the header row says which cell holds the type and which
+the description, so watch reads what the build wrote.
+
 Typical use:
 
     >>> from groundwork.core import values
@@ -25,6 +30,7 @@ from collections.abc import Sequence
 from groundwork.core import values
 
 HEADING = "## Schema"
+TITLE = re.compile(r"^#{1,2}\s+Schema\s*$")
 PIPE = re.compile(r"(?<!\\)\|")
 HEADER = "| Column | Type | Description |\n|---|---|---|\n"
 
@@ -42,7 +48,7 @@ def section(body: str) -> tuple[int, int] | None:
     """
     lines = body.splitlines()
     for number, line in enumerate(lines):
-        if line.strip() != HEADING:
+        if not TITLE.match(line.strip()):
             continue
         start = number + 1
         while start < len(lines) and not lines[start].strip():
@@ -87,11 +93,18 @@ def rows(body: str) -> dict[str, tuple[str, str]] | None:
     if found is None:
         return None
     start, end = found
+    lines = body.splitlines()
+    header = (
+        [cell.lower() for cell in cells(lines[start])] if start < end else []
+    )
+    kind = header.index("type") if "type" in header else 1
+    described = header.index("description") if "description" in header else 2
     table: dict[str, tuple[str, str]] = {}
-    for line in body.splitlines()[start + 2 : end]:
-        parts = cells(line) + ["", ""]
+    for line in lines[start + 2 : end]:
+        parts = cells(line)
+        parts += [""] * (max(kind, described) + 1 - len(parts))
         if parts[0]:
-            table[parts[0]] = (parts[1], parts[2])
+            table[parts[0]] = (parts[kind], parts[described])
     return table
 
 

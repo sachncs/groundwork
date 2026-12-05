@@ -63,3 +63,20 @@ def test_empty() -> None:
         "| `total` | NUMERIC |  |\n\nTo be written.\n"
     )
     assert schema.update("## Schema\n", COLUMNS[1:2]).endswith("|  |\n")
+
+
+def test_drafted() -> None:
+    """The table the builder drafts, notes and all, is read too."""
+    drafted = (
+        "# orders\n\nThe table orders.\n\n# Schema\n\n"
+        "| Column | Type | Notes | Description |\n|---|---|---|---|\n"
+        "| `id` | INTEGER | key |  |\n"
+        "| `state` | TEXT |  | Values: 'D' means delivered |\n"
+    )
+    assert schema.rows(drafted) == {
+        "id": ("INTEGER", ""),
+        "state": ("TEXT", "Values: 'D' means delivered"),
+    }
+    updated = schema.update(drafted, COLUMNS[:1])
+    assert updated.count("Schema") == 1
+    assert schema.columns(updated) == {"id": "STRING"}
