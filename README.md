@@ -20,6 +20,7 @@ Sources are **surveyed**. Concepts are **drafted**, **verified** and **published
 | `groundwork evaluate` | runs the evaluation harness |
 | `groundwork evolve` | classifies evaluation failures |
 | `groundwork deploy` | ships a release that passed the gate |
+| `groundwork bridge` | scores whether definitions help retrieval, on a corpus of databases and questions |
 
 ## Documentation
 

@@ -29,6 +29,7 @@ from tests.cli import fakes
 from tests.documents import fakes as documents
 from tests.documents import pipeline as statements
 from tests.evaluation import agents as selling
+from tests.evaluation import bridge
 from tests.server import fakes as serving
 from tests.watch import fakes as watching
 
@@ -1240,3 +1241,33 @@ def test_unsigned(folder: pathlib.Path) -> None:
     )
     assert run(folder, "serve", parts=parts) == 2
     assert not apps
+
+
+def test_bridge(
+    folder: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Bridge scores a corpus with no configuration, under runs/.
+
+    Args:
+        folder: The working folder.
+        capsys: Captures the output.
+    """
+    root = bridge.make(folder / "corpus")
+    moment = datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
+    parts = wiring.Overrides(clock=lambda: moment)
+    argv = ["bridge", str(root), "--arm", "table", "--history", "none"]
+    assert main.main([*argv, "--resamples", "20"], parts) == 0
+    out = folder / "runs" / f"bridge-{STAMP}"
+    loaded = json.loads((out / "bridge.json").read_text(encoding="utf-8"))
+    assert loaded["options"]["arms"] == ["table"]
+    assert (
+        (out / "bridge.md")
+        .read_text(encoding="utf-8")
+        .startswith("# Bridge evaluation")
+    )
+    assert "table none: recall@5 1.0" in capsys.readouterr().out
+    assert main.main(["bridge", str(folder / "absent")]) == 2
+    parsed = main.parser().parse_args(
+        ["bridge", "c", "--history", "full", "--history", "ablated"]
+    )
+    assert parsed.history == ["full", "ablated"] and parsed.arm is None

@@ -1,5 +1,5 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
-"""Main: the groundwork command and its ten sub-commands.
+"""Main: the groundwork command and its eleven sub-commands.
 
 Each command reads groundwork.yaml, asks the wiring for what it needs
 and tells one part of the story: init writes the configuration,
@@ -7,7 +7,9 @@ preflight checks each source's access, build drafts concepts with the
 packs, verify records a review, watch reconciles and pushes a branch,
 extract reads statements from Cloud Storage, serve answers over MCP,
 evaluate runs the harness and its self-test, evolve explains the
-failures and deploy ships what the gate admits.
+failures and deploy ships what the gate admits. bridge needs no
+configuration: it scores, with no model, whether definitions help
+retrieval find the columns a corpus's held-out questions read.
 
 Exit codes: 0 when the command succeeded, 1 when a check failed, and
 2 for a usage or configuration error. A Groundwork error is printed
@@ -19,7 +21,7 @@ Typical use:
     >>> main.parser().parse_args(["build", "--source", "ledger"]).source
     'ledger'
     >>> sorted(main.COMMANDS)[:3]
-    ['build', 'deploy', 'evaluate']
+    ['bridge', 'build', 'deploy']
 """
 
 import argparse
@@ -47,6 +49,10 @@ from groundwork.evaluation import plan as plans
 from groundwork.evaluation import report
 from groundwork.evaluation import sensitivity
 from groundwork.evaluation.agents import paraphrase
+from groundwork.evaluation.bridge import corpus as corpora
+from groundwork.evaluation.bridge import harness as bridging
+from groundwork.evaluation.bridge import report as tables
+from groundwork.evaluation.bridge import shelves
 from groundwork.evaluation.families import generator
 from groundwork.evolve import report as lessons
 from groundwork.packs import pack
@@ -75,6 +81,7 @@ HELP = (
     ("evaluate", "run the evaluation harness"),
     ("evolve", "explain a run's development failures"),
     ("deploy", "ship a release the gate admits"),
+    ("bridge", "score definitions against a corpus's held-out questions"),
 )
 
 Command = Callable[[argparse.Namespace, wiring.Overrides], int]
@@ -120,7 +127,45 @@ def parser() -> argparse.ArgumentParser:
     mode = command.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true", help="run them")
     mode.add_argument("--dry", action="store_true", help="only print")
+    span(commands.choices["bridge"])
     return top
+
+
+def span(command: argparse.ArgumentParser) -> None:
+    """Describes the bridge command's arguments.
+
+    Args:
+        command: The bridge sub-parser; arguments are added to it.
+    """
+    command.add_argument("corpus", help="the corpus folder")
+    command.add_argument(
+        "--arm",
+        action="append",
+        choices=shelves.ARMS,
+        help="an arm to build; both by default",
+    )
+    command.add_argument(
+        "--history",
+        action="append",
+        choices=bridging.MODES,
+        help="a history condition; all three by default",
+    )
+    command.add_argument(
+        "--database", action="append", help="a database; all by default"
+    )
+    command.add_argument(
+        "--haystack", action="store_true", help="rebuild with decoys"
+    )
+    command.add_argument(
+        "--replay", action="store_true", help="replay changes on a copy"
+    )
+    command.add_argument("--seed", type=int, default=7, help="the seed")
+    command.add_argument(
+        "--resamples", type=int, default=2000, help="bootstrap resamples"
+    )
+    command.add_argument(
+        "--out", help="the output folder; runs/bridge-<time> by default"
+    )
 
 
 def settle(arguments: argparse.Namespace) -> config.Config:
@@ -976,6 +1021,49 @@ def deploy(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     return 0
 
 
+def bridge(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
+    """Scores definitions against a corpus's held-out questions.
+
+    Writes bridge.json and bridge.md to the output folder, with the
+    bundles and database copies it built under work/ beside them.
+
+    Args:
+        arguments: The parsed command line.
+        parts: The overrides; only the clock is used.
+
+    Returns:
+        Zero once the report is written.
+
+    Raises:
+        groundwork.core.errors.Invalid: The corpus is malformed or
+            names no such database.
+    """
+    options = bridging.Options(
+        arms=tuple(dict.fromkeys(arguments.arm or shelves.ARMS)),
+        modes=tuple(dict.fromkeys(arguments.history or bridging.MODES)),
+        databases=tuple(dict.fromkeys(arguments.database or ())),
+        haystack=arguments.haystack,
+        replay=arguments.replay,
+        seed=arguments.seed,
+        resamples=arguments.resamples,
+    )
+    stamp = clock(parts)().strftime(STAMP)
+    folder = pathlib.Path(arguments.out or RUNS / f"bridge-{stamp}")
+    source = corpora.Corpus(pathlib.Path(arguments.corpus))
+    result = bridging.run(source, options, folder / "work")
+    saved, text = tables.write(result, folder)
+    print(
+        f"{len(result.overlaps)} sound questions, {len(result.noisy)}"
+        f" noisy; wrote {saved} and {text}"
+    )
+    for row in tables.groups(result):
+        if row["group"] == tables.ALL:
+            recall = tables.dig(row, "recall", "5")
+            arm, mode = row["arm"], row["mode"]
+            print(f"  {arm} {mode}: recall@5 {recall}")
+    return 0
+
+
 COMMANDS: Mapping[str, Command] = {
     "init": init,
     "preflight": preflight,
@@ -987,6 +1075,7 @@ COMMANDS: Mapping[str, Command] = {
     "evaluate": evaluate,
     "evolve": evolve,
     "deploy": deploy,
+    "bridge": bridge,
 }
 
 
