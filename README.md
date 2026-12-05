@@ -22,6 +22,7 @@ Sources are **surveyed**. Concepts are **drafted**, **verified** and **published
 | `groundwork deploy` | ships a release that passed the gate |
 | `groundwork bridge` | scores whether definitions help retrieval, on a corpus of databases and questions |
 | `groundwork solve` | has the agent model write SQL for the same questions through each arm, and measures execution accuracy |
+| `groundwork smoke` | asks a few of them of the served product, through the real MCP server, and counts failed tool calls |
 
 ## Documentation
 

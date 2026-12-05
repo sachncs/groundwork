@@ -1,5 +1,5 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
-"""Main: the groundwork command and its twelve sub-commands.
+"""Main: the groundwork command and its thirteen sub-commands.
 
 Each command reads groundwork.yaml, asks the wiring for what it needs
 and tells one part of the story: init writes the configuration,
@@ -11,7 +11,8 @@ failures and deploy ships what the gate admits. bridge needs no
 configuration: it scores, with no model, whether definitions help
 retrieval find the columns a corpus's held-out questions read. solve
 has the configured agent model write SQL for those questions through
-each arm and rules on the rows it returns.
+each arm and rules on the rows it returns, and smoke asks a few of
+them of the served product, through the real MCP server.
 
 Exit codes: 0 when the command succeeded, 1 when a check failed, and
 2 for a usage or configuration error. A Groundwork error is printed
@@ -41,6 +42,7 @@ from groundwork.build import verify as reviews
 from groundwork.bundle import bundle as bundles
 from groundwork.cli import evidence
 from groundwork.cli import selftest
+from groundwork.cli import smoke as smokes
 from groundwork.cli import wiring
 from groundwork.core import errors
 from groundwork.core import seams
@@ -92,6 +94,7 @@ HELP = (
     ("deploy", "ship a release the gate admits"),
     ("bridge", "score definitions against a corpus's held-out questions"),
     ("solve", "have the agent model write SQL for held-out questions"),
+    ("smoke", "ask held-out questions of the served product"),
 )
 
 Command = Callable[[argparse.Namespace, wiring.Overrides], int]
@@ -139,6 +142,24 @@ def parser() -> argparse.ArgumentParser:
     mode.add_argument("--dry", action="store_true", help="only print")
     span(commands.choices["bridge"])
     reach(commands.choices["solve"])
+    command = commands.choices["smoke"]
+    command.add_argument("corpus", help="the corpus folder")
+    command.add_argument("--database", required=True, help="a database")
+    command.add_argument(
+        "--limit",
+        type=int,
+        default=smokes.LIMIT,
+        help="how many sound questions to ask",
+    )
+    command.add_argument(
+        "--history",
+        choices=smokes.MODES,
+        default=bridging.FULL,
+        help="the history the served bundle is built from",
+    )
+    command.add_argument(
+        "--out", help="the output folder; runs/smoke-<time> by default"
+    )
     return top
 
 
@@ -1217,6 +1238,51 @@ def solve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     return 0
 
 
+def smoke(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
+    """Asks a corpus database's held-out questions of the product.
+
+    The database is built into a bundle and served by the real MCP
+    server on 127.0.0.1; the configured agent answers each question
+    through it. Writes smoke.json to the output folder.
+
+    Args:
+        arguments: The parsed command line.
+        parts: The overrides; the clock, and subject for the agent.
+
+    Returns:
+        Zero when the agent called a tool for some question; one when
+        it called none at all.
+
+    Raises:
+        groundwork.core.errors.Invalid: The configuration or corpus
+            is invalid, or names no such database.
+        groundwork.core.errors.Error: A local server did not start.
+    """
+    settings = settle(arguments)
+    subject = parts.subject or wiring.agency(settings)
+    stamp = clock(parts)().strftime(STAMP)
+    folder = pathlib.Path(arguments.out or RUNS / f"smoke-{stamp}")
+    source = corpora.Corpus(pathlib.Path(arguments.corpus))
+    probes = smokes.run(
+        source,
+        arguments.database,
+        settings,
+        subject,
+        folder / "work",
+        (arguments.history, arguments.limit),
+    )
+    about = {
+        "model": settings.models.agent.model,
+        "database": arguments.database,
+        "history": arguments.history,
+    }
+    saved = smokes.write(probes, folder, about)
+    print(f"{smokes.sentence(probes)}; wrote {saved}")
+    for line in smokes.lines(probes):
+        print(line)
+    return 0 if any(probe.tools for probe in probes) else FAILED
+
+
 COMMANDS: Mapping[str, Command] = {
     "init": init,
     "preflight": preflight,
@@ -1230,6 +1296,7 @@ COMMANDS: Mapping[str, Command] = {
     "deploy": deploy,
     "bridge": bridge,
     "solve": solve,
+    "smoke": smoke,
 }
 
 

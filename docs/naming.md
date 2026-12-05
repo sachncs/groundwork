@@ -118,6 +118,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `trace` | follow a statement's columns back to their tables |
 | `replay` | make a change to a copy of a database and compare what watch flags with what broke |
 | `rename` | copy a database with every table and column named by a neutral token, rewriting what names it |
+| `smoke` | ask a few held-out questions of the served product, end to end, to see that it works |
 | `solve` | have a model write the SQL for a held-out question, then run it and compare its rows with the gold |
 | `mine` | find the units past queries share, and the phrases that name them |
 | `attest` | run a metric's attester |

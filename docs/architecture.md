@@ -48,7 +48,7 @@ Each package under `groundwork/` is a chapter.
 | `evaluation` | The harness, arms, judges, runners, question families, mutations, adversaries, statistics, the audits dual gold must pass, and the report. Also the bridge evaluation (`bridge`): with no model, whether definitions help retrieval find the columns a corpus's held-out questions read; and, with the agent model, whether the SQL it then writes through each arm returns the gold rows (`bridge.solving`, with the shared context, read-only execution, renamed copies, the reply memo and the accuracy report beside it). |
 | `evolve` | Classifies failed development trials and proposes the kind of bundle edit that would fix each. |
 | `release` | The gate that admits a release, the plan of exact deploy commands, the deployer, and the archive that keeps evaluation runs in Cloud Storage. |
-| `cli` | The composition root: the `groundwork` command and its twelve sub-commands (`main`), the factories that choose every implementation (`wiring`), the mutation self-test's local servers over a copy of the bundle (`selftest`), and the evidence file the gate reads (`evidence`). |
+| `cli` | The composition root: the `groundwork` command and its thirteen sub-commands (`main`), the factories that choose every implementation (`wiring`), the mutation self-test's local servers over a copy of the bundle (`selftest`), the product smoke run over those servers (`smoke`), and the evidence file the gate reads (`evidence`). |
 
 ## Layers
 

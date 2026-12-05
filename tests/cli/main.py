@@ -26,6 +26,7 @@ from groundwork.release import archive
 from groundwork.settings import config
 from tests.build import fakes as building
 from tests.cli import fakes
+from tests.cli import smoke as smoking
 from tests.documents import fakes as documents
 from tests.documents import pipeline as statements
 from tests.evaluation import agents as selling
@@ -1340,3 +1341,53 @@ def test_solve(
     assert "replies from the cache, 0 from the model" in printed
     assert (folder / ".groundwork" / "cache" / "replies").is_dir()
     assert run(folder, "solve", str(folder / "absent")) == 2
+
+
+def test_smoke(
+    folder: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Smoke asks the served product and fails when no tool is called.
+
+    Args:
+        folder: The working folder.
+        capsys: Captures the output.
+    """
+    root = bridge.make(folder / "corpus")
+    (folder / "groundwork.yaml").write_text("version: '0.5'\n", "utf-8")
+    moment = datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
+    caller = smoking.Caller()
+    parts = wiring.Overrides(
+        clock=lambda: moment, subject=agent.Agent(caller.converse)
+    )
+    argv = ["smoke", str(root), "--database", "shop", "--limit", "2"]
+    assert run(folder, *argv, parts=parts) == 0
+    out = folder / "runs" / f"smoke-{STAMP}" / "smoke.json"
+    loaded = json.loads(out.read_text(encoding="utf-8"))
+    assert loaded["history"] == "full"
+    assert loaded["summary"]["questions"] == 2
+    printed = capsys.readouterr().out
+    assert "2 questions: 2 called a tool" in printed
+    assert "  t1: correct; tools search,query; 0 failed" in printed
+
+    def silent(
+        text: str,
+        scenario: values.Scenario | None,
+        endpoint: str,
+        token: str,
+    ) -> agent.Transcript:
+        """Answers without calling any tool.
+
+        Args:
+            text: The question.
+            scenario: Unused.
+            endpoint: Unused.
+            token: Unused.
+
+        Returns:
+            A reply with no calls.
+        """
+        del text, scenario, endpoint, token
+        return agent.Transcript("No idea.")
+
+    quiet = wiring.Overrides(clock=lambda: moment, subject=agent.Agent(silent))
+    assert run(folder, *argv, "--out", "quiet", parts=quiet) == 1
