@@ -34,7 +34,7 @@ Each package under `groundwork/` is a chapter.
 
 | Chapter | What it holds |
 |---|---|
-| `core` | The values (the nouns of the story), the seams (the only interfaces), the error family rooted in `Error`, and the shared number reader. |
+| `core` | The values (the nouns of the story), the seams (the only interfaces), the error family rooted in `Error`, the shared number reader, and the shared SQL lineage reader that resolves the columns a statement reads, by role, back to their tables. |
 | `settings` | `groundwork.yaml`, parsed and validated, and the starter template `init` writes. |
 | `sources` | One module per source: `bigquery`, `logs` (Cloud Logging), `storage` (Cloud Storage) and `xbrl` (filed financial facts). Fingerprints and freshness rules shared by all. |
 | `credentials` | The three credential modes (`service`, `group`, `user`), the read-only scopes, and the vault that keeps users' refresh tokens. |
