@@ -49,7 +49,7 @@ def folder(root: pathlib.Path, model: str) -> pathlib.Path:
 
     Args:
         root: The folder every model's replies are kept under.
-        model: The model's name, such as "ollama_chat/qwen3.5:9b".
+        model: The model's name, such as "ollama_chat/local-x".
 
     Returns:
         A folder named by the model, its unsafe characters replaced,

@@ -43,9 +43,9 @@ Typical use:
     'Orders.'
     >>> writer.runs[-1].honoured
     True
-    >>> model.local("litellm", "ollama_chat/qwen", "http://127.0.0.1:11434")
+    >>> model.local("litellm", "ollama_chat/local", "http://127.0.0.1:11434")
     True
-    >>> model.local("litellm", "ollama_chat/qwen", "http://example.com")
+    >>> model.local("litellm", "ollama_chat/local", "http://example.com")
     False
 """
 

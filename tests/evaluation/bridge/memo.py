@@ -22,7 +22,7 @@ class Counting:
         broken: True to fail every call.
     """
 
-    def __init__(self, name: str = "ollama_chat/qwen:9b") -> None:
+    def __init__(self, name: str = "ollama_chat/local-x") -> None:
         """Creates the writer.
 
         Args:
@@ -83,12 +83,12 @@ def test_resume(folder: pathlib.Path) -> None:
     """
     model = Counting()
     first = memo.Memo(model, folder, {"temperature": 0.0})
-    assert first.write("one") == "ollama_chat/qwen:9b: one"
-    assert first.write("one") == "ollama_chat/qwen:9b: one"
+    assert first.write("one") == "ollama_chat/local-x: one"
+    assert first.write("one") == "ollama_chat/local-x: one"
     assert (first.hits, first.misses) == (1, 1)
     second = memo.Memo(model, folder, {"temperature": 0.0})
-    assert second.write("one") == "ollama_chat/qwen:9b: one"
-    assert second.write("two") == "ollama_chat/qwen:9b: two"
+    assert second.write("one") == "ollama_chat/local-x: one"
+    assert second.write("two") == "ollama_chat/local-x: two"
     assert model.calls == ["one", "two"]
     assert not list(folder.rglob("*.part"))
     shaped = second.write("one", {"required": ["word"]})
@@ -135,4 +135,4 @@ def test_failure(folder: pathlib.Path) -> None:
         cached.write("hi")
     assert not list(folder.rglob("*.json"))
     model.broken = False
-    assert cached.write("hi") == "ollama_chat/qwen:9b: hi"
+    assert cached.write("hi") == "ollama_chat/local-x: hi"

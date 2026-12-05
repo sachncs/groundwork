@@ -470,7 +470,7 @@ def test_agency() -> None:
     assert subject.converse.temperature == 0.0
     ollama = {
         "provider": "litellm",
-        "model": "ollama_chat/qwen",
+        "model": "ollama_chat/local",
         "thinking": False,
         "window": 8192,
     }
@@ -492,7 +492,7 @@ def test_agency() -> None:
     subject = wiring.agency(settings, loader)
     assert isinstance(subject.converse, adk.Adk)
     assert subject.converse.model == {
-        "model": "ollama_chat/qwen",
+        "model": "ollama_chat/local",
         "api_base": "http://localhost:11434",
         "think": False,
         "num_ctx": 8192,

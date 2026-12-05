@@ -74,10 +74,10 @@ A model block:
 
 ```yaml
 models:
-  builder: {provider: litellm, model: ollama_chat/qwen3.5:9b}
+  builder: {provider: litellm, model: ollama_chat/local-x}
   agent:
     provider: litellm
-    model: ollama_chat/qwen3.5:9b
+    model: ollama_chat/local-x
     endpoint: http://127.0.0.1:11434
     thinking: false
     window: 16384

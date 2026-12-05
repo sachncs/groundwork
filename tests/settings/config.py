@@ -265,10 +265,10 @@ def test_egress() -> None:
 def test_local() -> None:
     """Denied egress accepts an Ollama model on this machine only."""
     for local in (
-        {"provider": "litellm", "model": "ollama_chat/qwen"},
+        {"provider": "litellm", "model": "ollama_chat/local"},
         {
             "provider": "litellm",
-            "model": "ollama/qwen",
+            "model": "ollama/local",
             "endpoint": "http://127.0.0.1:11434",
         },
     ):
@@ -277,11 +277,11 @@ def test_local() -> None:
     for remote in (
         {
             "provider": "litellm",
-            "model": "ollama_chat/qwen",
+            "model": "ollama_chat/local",
             "endpoint": "http://gpu.example.com:11434",
         },
         {"provider": "litellm", "model": "openai/gpt"},
-        {"provider": "anthropic", "model": "ollama/qwen"},
+        {"provider": "anthropic", "model": "ollama/local"},
     ):
         message = rejects(dict(MINIMAL, models={"agent": remote}))
         assert "nor local" in message
@@ -289,7 +289,7 @@ def test_local() -> None:
         "egress": "allow",
         "agent": {
             "provider": "litellm",
-            "model": "ollama/qwen",
+            "model": "ollama/local",
             "endpoint": "http://gpu.example.com:11434",
         },
     }
@@ -298,13 +298,13 @@ def test_local() -> None:
 
 def test_thinking() -> None:
     """Only an Ollama model may be told not to think."""
-    quiet = {"provider": "litellm", "model": "ollama/qwen", "thinking": False}
+    quiet = {"provider": "litellm", "model": "ollama/local", "thinking": False}
     loaded = read(dict(MINIMAL, models={"agent": quiet}))
     assert loaded.models.agent.thinking is False
     assert read(MINIMAL).models.agent.thinking is None
     loud = {"provider": "gemini", "model": "gemini-x", "thinking": False}
     assert "Ollama" in rejects(dict(MINIMAL, models={"agent": loud}))
-    wide = {"provider": "litellm", "model": "ollama/qwen", "window": 16384}
+    wide = {"provider": "litellm", "model": "ollama/local", "window": 16384}
     assert read(dict(MINIMAL, models={"agent": wide})).models.agent.window
     narrow = dict(wide, window=0)
     rejects(dict(MINIMAL, models={"agent": narrow}))

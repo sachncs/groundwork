@@ -373,7 +373,7 @@ def test_conversation() -> None:
 def test_temperature() -> None:
     """A set temperature reaches the agent; any model object is kept."""
     world = World()
-    local = ("litellm", "ollama_chat/qwen")
+    local = ("litellm", "ollama_chat/local")
     converse = adk.Adk(local, load=world.load, temperature=0.0)
     converse("How many orders?", None, "http://mcp", "secret")
     assert world.built["LlmAgent"]["model"] == local

@@ -205,7 +205,7 @@ version: "0.5"
 models:
   agent:
     provider: litellm
-    model: ollama_chat/qwen3.5:9b
+    model: ollama_chat/local-x
     thinking: false
     window: 16384        # Ollama's default window would cut long prompts
   temperature: 0

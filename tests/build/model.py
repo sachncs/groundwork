@@ -41,7 +41,7 @@ def test_egress() -> None:
             model.Model("some-model", provider=provider, runner=runner)
         with pytest.raises(errors.Invalid, match="egress is deny"):
             model.Model(
-                "ollama/qwen",
+                "ollama/local",
                 provider=provider,
                 serving=model.Serving("http://example.com"),
                 runner=runner,
@@ -56,11 +56,11 @@ def test_egress() -> None:
 def test_local() -> None:
     """Egress deny accepts an Ollama model served on this machine."""
     for name, endpoint in (
-        ("ollama/qwen", None),
-        ("ollama_chat/qwen", "http://localhost:11434"),
-        ("ollama_chat/qwen", "http://127.0.0.1:11434"),
-        ("ollama_chat/qwen", "https://127.8.0.1"),
-        ("ollama_chat/qwen", "http://[::1]:11434"),
+        ("ollama/local", None),
+        ("ollama_chat/local", "http://localhost:11434"),
+        ("ollama_chat/local", "http://127.0.0.1:11434"),
+        ("ollama_chat/local", "https://127.8.0.1"),
+        ("ollama_chat/local", "http://[::1]:11434"),
     ):
         assert model.local("litellm", name, endpoint)
         local = model.Model(
@@ -72,16 +72,16 @@ def test_local() -> None:
 def test_remote() -> None:
     """Egress deny refuses anything that could leave the machine."""
     for provider, name, endpoint in (
-        ("litellm", "ollama_chat/qwen", "http://example.com:11434"),
-        ("litellm", "ollama_chat/qwen", "http://10.0.0.5:11434"),
-        ("litellm", "ollama_chat/qwen", "http://127.0.0.1.example.com"),
-        ("litellm", "ollama_chat/qwen", "ftp://localhost"),
-        ("litellm", "ollama_chat/qwen", "localhost:11434"),
-        ("litellm", "ollama_chat/qwen", "http://[::1"),
-        ("litellm", "ollama_chat/qwen", "http://"),
+        ("litellm", "ollama_chat/local", "http://example.com:11434"),
+        ("litellm", "ollama_chat/local", "http://10.0.0.5:11434"),
+        ("litellm", "ollama_chat/local", "http://127.0.0.1.example.com"),
+        ("litellm", "ollama_chat/local", "ftp://localhost"),
+        ("litellm", "ollama_chat/local", "localhost:11434"),
+        ("litellm", "ollama_chat/local", "http://[::1"),
+        ("litellm", "ollama_chat/local", "http://"),
         ("litellm", "openai/gpt", None),
         ("litellm", "openai/gpt", "http://localhost:4000"),
-        ("anthropic", "ollama/qwen", None),
+        ("anthropic", "ollama/local", None),
     ):
         assert not model.local(provider, name, endpoint)
         with pytest.raises(errors.Invalid, match="nor local"):
@@ -398,15 +398,15 @@ def test_pinned(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.delenv(model.COSTS, raising=False)
     adk = model.Adk(modules().__getitem__)
-    plain = model.Request("litellm", "ollama/qwen", "Hi.", None, 0.0)
+    plain = model.Request("litellm", "ollama/local", "Hi.", None, 0.0)
     assert adk.resolve(plain) == (
         "litellm",
-        "ollama/qwen",
+        "ollama/local",
         {"api_base": model.OLLAMA},
     )
     assert os.environ[model.COSTS] == "True"
     chosen = model.Request(
-        "litellm", "ollama/qwen", "Hi.", None, 0.0, "http://[::1]:9"
+        "litellm", "ollama/local", "Hi.", None, 0.0, "http://[::1]:9"
     )
     assert adk.resolve(chosen)[2] == {"api_base": "http://[::1]:9"}
     remote = model.Request(
@@ -432,7 +432,7 @@ def test_thinking() -> None:
         return model.Reply("word", request.temperature)
 
     writer = model.Model(
-        "ollama/qwen",
+        "ollama/local",
         "litellm",
         runner=record,
         serving=model.Serving(thinking=False),
@@ -445,7 +445,7 @@ def test_thinking() -> None:
         "think": False,
     }
     wide = model.Model(
-        "ollama/qwen",
+        "ollama/local",
         "litellm",
         runner=record,
         serving=model.Serving(window=16384),
