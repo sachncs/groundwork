@@ -1,0 +1,438 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+"""Tests: the SQLite source, on a small database built per test."""
+
+import datetime
+import os
+import pathlib
+import sqlite3
+import tempfile
+from collections.abc import Iterator
+
+import pytest
+
+from groundwork.core import errors
+from groundwork.core import values
+from groundwork.sources import sqlite
+from tests.conformance import sources
+
+SCHEMA = """
+CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT, segment TEXT);
+CREATE TABLE orders (
+    id INTEGER PRIMARY KEY,
+    customer INTEGER REFERENCES customers,
+    status TEXT,
+    amount REAL,
+    placed TEXT,
+    FOREIGN KEY (status) REFERENCES statuses (code)
+);
+CREATE TABLE statuses (code TEXT PRIMARY KEY, label TEXT);
+CREATE TABLE lines (
+    "order" INTEGER, line INTEGER, sku TEXT,
+    PRIMARY KEY ("order", line)
+);
+CREATE TABLE notes (
+    "order" INTEGER, line INTEGER, text TEXT,
+    FOREIGN KEY ("order", line) REFERENCES lines
+);
+CREATE VIEW totals AS SELECT customer, SUM(amount) AS total
+    FROM orders GROUP BY customer;
+INSERT INTO customers VALUES (1, 'Ana', 'retail'), (2, 'Ben', 'trade');
+INSERT INTO statuses VALUES ('done', 'Done'), ('open', 'Open');
+INSERT INTO orders VALUES
+    (1, 1, 'done', 10.5, '2026-12-01 10:00:00'),
+    (2, 1, 'open', 4.0, '2026-12-02 10:00:00'),
+    (3, 2, 'done', 7.0, NULL);
+"""
+DICTIONARY = (
+    "column,description,values\n"
+    "STATUS,  Where the order   stands.,done or open\n"
+    "amount,The order value.,\n"
+    "segment,,retail or trade\n"
+    ",ignored,\n"
+)
+CREDENTIALS = object()
+
+
+def build(folder: pathlib.Path) -> pathlib.Path:
+    """Writes the database and its data dictionary.
+
+    Args:
+        folder: Where the database's folder goes.
+
+    Returns:
+        The database file.
+    """
+    home = folder / "shop"
+    (home / "descriptions").mkdir(parents=True)
+    file = home / "shop.sqlite"
+    connection = sqlite3.connect(file)
+    connection.executescript(SCHEMA)
+    connection.commit()
+    connection.close()
+    (home / "descriptions" / "Orders.csv").write_text(
+        DICTIONARY, encoding="utf-8"
+    )
+    (home / "descriptions" / "customers.csv").write_text(
+        "﻿column,description,values\nsegment,,retail or trade\n",
+        encoding="utf-8",
+    )
+    return file
+
+
+@pytest.fixture(name="folder")
+def place() -> Iterator[pathlib.Path]:
+    """Gives an empty folder, removed after the test.
+
+    Yields:
+        The folder.
+    """
+    with tempfile.TemporaryDirectory() as found:
+        yield pathlib.Path(found)
+
+
+@pytest.fixture(name="file")
+def fixture(folder: pathlib.Path) -> pathlib.Path:
+    """Gives a fresh database file.
+
+    Args:
+        folder: An empty folder.
+
+    Returns:
+        The database file.
+    """
+    return build(folder)
+
+
+def asset(source: sqlite.Sqlite, name: str) -> values.Asset:
+    """Finds one surveyed asset.
+
+    Args:
+        source: The source.
+        name: The asset's name.
+
+    Returns:
+        The asset.
+    """
+    return next(found for found in source.survey() if found.name == name)
+
+
+def test_conformance(file: pathlib.Path) -> None:
+    """The SQLite source honours the Source contract.
+
+    Args:
+        file: The database file.
+    """
+    writes = [
+        "DELETE FROM orders",
+        "INSERT INTO statuses VALUES ('lost', 'Lost')",
+        "UPDATE orders SET amount = 0",
+        "DROP TABLE orders",
+        "CREATE TABLE extra (id INTEGER)",
+        "CREATE TEMP TABLE extra AS SELECT 1",
+        "ATTACH DATABASE ':memory:' AS other",
+        "PRAGMA user_version = 3",
+        "SELECT 1; DELETE FROM orders",
+        "BEGIN",
+        "VACUUM",
+    ]
+    source = sqlite.Sqlite("shop", file)
+    sources.verify(source, CREDENTIALS, writes)
+    rows = sqlite3.connect(file).execute("SELECT COUNT(*) FROM orders")
+    assert rows.fetchone() == (3,)
+
+
+def test_missing(folder: pathlib.Path) -> None:
+    """A source must be bound to a file that exists.
+
+    Args:
+        folder: An empty folder.
+    """
+    with pytest.raises(errors.Invalid):
+        sqlite.Sqlite("shop", folder / "absent.sqlite")
+
+
+def test_survey(file: pathlib.Path) -> None:
+    """Survey lists tables and views with columns and keys.
+
+    Args:
+        file: The database file.
+    """
+    source = sqlite.Sqlite("shop", file)
+    assets = source.survey()
+    assert [found.name for found in assets] == [
+        "customers",
+        "lines",
+        "notes",
+        "orders",
+        "statuses",
+        "totals",
+    ]
+    assert {found.kind for found in assets} == {"table", "view"}
+    orders = asset(source, "orders")
+    assert orders.source == "shop"
+    assert [column.name for column in orders.columns] == [
+        "id",
+        "customer",
+        "status",
+        "amount",
+        "placed",
+    ]
+    assert orders.columns[0] == values.Column("id", "INTEGER", key=True)
+    assert orders.columns[3].kind == "REAL"
+    assert asset(source, "totals").columns[1].kind == ""
+    assert [column.key for column in asset(source, "lines").columns] == [
+        True,
+        True,
+        False,
+    ]
+
+
+def test_references(file: pathlib.Path) -> None:
+    """Foreign keys name their target column, or the target's key.
+
+    Args:
+        file: The database file.
+    """
+    source = sqlite.Sqlite("shop", file)
+    assert asset(source, "orders").references == (
+        values.Reference("status", "statuses", "code"),
+        values.Reference("customer", "customers", "id"),
+    )
+    assert asset(source, "notes").references == (
+        values.Reference("order", "lines", "order"),
+        values.Reference("line", "lines", "line"),
+    )
+
+
+def test_unkeyed(folder: pathlib.Path) -> None:
+    """A key citing a table with no primary key names no field.
+
+    Args:
+        folder: An empty folder.
+    """
+    file = folder / "loose.sqlite"
+    connection = sqlite3.connect(file)
+    connection.executescript(
+        "CREATE TABLE parent (code TEXT);"
+        "CREATE TABLE child (code TEXT REFERENCES Parent);"
+    )
+    connection.close()
+    source = sqlite.Sqlite("loose", file)
+    assert asset(source, "child").references == (
+        values.Reference("code", "parent", ""),
+    )
+    assert asset(source, "child").columns[0].description == ""
+
+
+def test_dictionary(file: pathlib.Path) -> None:
+    """The data dictionary beside the file describes columns.
+
+    Args:
+        file: The database file.
+    """
+    source = sqlite.Sqlite("shop", file)
+    orders = {
+        column.name: column for column in asset(source, "orders").columns
+    }
+    assert orders["status"].description == (
+        "Where the order stands. Values: done or open"
+    )
+    assert orders["amount"].description == "The order value."
+    assert orders["id"].description == ""
+    customers = asset(source, "customers").columns
+    assert customers[2].description == "Values: retail or trade"
+    assert asset(source, "statuses").columns[0].description == ""
+
+
+def test_undescribed(file: pathlib.Path) -> None:
+    """A database with no descriptions folder is still surveyed.
+
+    Args:
+        file: The database file.
+    """
+    folder = file.parent / "descriptions"
+    for entry in folder.iterdir():
+        entry.unlink()
+    folder.rmdir()
+    source = sqlite.Sqlite("shop", file)
+    assert all(
+        not column.description
+        for found in source.survey()
+        for column in found.columns
+    )
+
+
+def test_fingerprint(file: pathlib.Path) -> None:
+    """A described column changes the meaning, not the structure.
+
+    Args:
+        file: The database file.
+    """
+    source = sqlite.Sqlite("shop", file)
+    before = source.fingerprint(asset(source, "orders"))
+    (file.parent / "descriptions" / "Orders.csv").write_text(
+        "column,description,values\nid,The order number.,\n",
+        encoding="utf-8",
+    )
+    after = source.fingerprint(asset(source, "orders"))
+    assert before.structure == after.structure
+    assert before.meaning != after.meaning
+    assert before.identity == after.identity
+
+
+def test_query(file: pathlib.Path) -> None:
+    """A query returns its columns and at most the capped rows.
+
+    Args:
+        file: The database file.
+    """
+    source = sqlite.Sqlite("shop", file)
+    receipt = source.query(
+        "WITH t AS (SELECT status, amount FROM orders)"
+        " SELECT status, SUM(amount) AS total FROM t"
+        " GROUP BY status ORDER BY status",
+        CREDENTIALS,
+        values.Limits(rows=1),
+    )
+    assert receipt.source == "shop"
+    assert receipt.columns == ("status", "total")
+    assert receipt.rows == (("done", 17.5),)
+    every = source.query(
+        "SELECT * FROM totals ORDER BY customer", CREDENTIALS, values.Limits()
+    )
+    assert every.rows == ((1, 14.5), (2, 7.0))
+
+
+def test_recursive(file: pathlib.Path) -> None:
+    """A recursive common table expression is a read.
+
+    Args:
+        file: The database file.
+    """
+    source = sqlite.Sqlite("shop", file)
+    receipt = source.query(
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n"
+        " WHERE x < 5) SELECT COUNT(*), MAX(x) FROM n",
+        CREDENTIALS,
+        values.Limits(),
+    )
+    assert receipt.rows == ((5, 5),)
+
+
+def test_faults(file: pathlib.Path) -> None:
+    """A missing table drifts and a malformed statement is invalid.
+
+    Args:
+        file: The database file.
+    """
+    source = sqlite.Sqlite("shop", file)
+    with pytest.raises(errors.Drift):
+        source.query("SELECT * FROM gone", CREDENTIALS, values.Limits())
+    with pytest.raises(errors.Invalid):
+        source.query("SELECT nothing FROM", CREDENTIALS, values.Limits())
+    with pytest.raises(errors.Invalid):
+        source.query("SELECT absent FROM orders", CREDENTIALS, values.Limits())
+
+
+def test_deadline(file: pathlib.Path) -> None:
+    """A statement that runs past the deadline is a breach.
+
+    Args:
+        file: The database file.
+    """
+    source = sqlite.Sqlite("shop", file, deadline=0.0)
+    with pytest.raises(errors.Breach):
+        source.query(
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1"
+            " FROM n WHERE x < 100000000) SELECT COUNT(*) FROM n",
+            CREDENTIALS,
+            values.Limits(),
+        )
+
+
+def test_vanished(file: pathlib.Path) -> None:
+    """A file removed after binding drifts.
+
+    Args:
+        file: The database file.
+    """
+    source = sqlite.Sqlite("shop", file)
+    file.unlink()
+    with pytest.raises(errors.Drift):
+        source.survey()
+
+
+def test_authorize(file: pathlib.Path) -> None:
+    """Whoever may read the file may read its tables.
+
+    Args:
+        file: The database file.
+    """
+    source = sqlite.Sqlite("shop", file)
+    orders = asset(source, "orders")
+    assert source.authorize(orders, CREDENTIALS)
+    other = values.Asset(source="elsewhere", name="orders", kind="table")
+    assert not source.authorize(other, CREDENTIALS)
+
+
+def test_profile(file: pathlib.Path) -> None:
+    """Profile counts rows and re-checks each kind of claim.
+
+    Args:
+        file: The database file.
+    """
+    source = sqlite.Sqlite("shop", file)
+    orders = asset(source, "orders")
+    holding = (
+        values.Claim("values", "status", ("done", "open")),
+        values.Claim("unique", "id"),
+        values.Claim("containment", "customer", ("customers", "id")),
+        values.Claim("containment", "status", ("statuses.code",)),
+        values.Claim("freshness", "placed", (str(10**10),)),
+    )
+    broken = (
+        values.Claim("values", "status", ("done",)),
+        values.Claim("unique", "customer"),
+        values.Claim("containment", "id", ("customers.id",)),
+        values.Claim("freshness", "placed", ("60",)),
+        values.Claim("freshness", "status"),
+    )
+    profile = source.profile(orders, holding + broken)
+    assert profile.rows == 3
+    assert profile.broken == broken
+    stamp = datetime.datetime.fromtimestamp(
+        os.path.getmtime(file), datetime.timezone.utc
+    )
+    assert profile.modified == stamp
+
+
+def test_claims(file: pathlib.Path) -> None:
+    """A claim on an unknown column or of an unknown kind is invalid.
+
+    Args:
+        file: The database file.
+    """
+    source = sqlite.Sqlite("shop", file)
+    orders = asset(source, "orders")
+    for claim in (
+        values.Claim("values", "absent"),
+        values.Claim("shape", "status"),
+        values.Claim("containment", "customer"),
+    ):
+        with pytest.raises(errors.Invalid):
+            source.profile(orders, [claim])
+    gone = values.Asset(source="shop", name="gone", kind="table")
+    with pytest.raises(errors.Drift):
+        source.profile(gone, [])
+
+
+def test_moment() -> None:
+    """Stored times are ISO text or seconds since the epoch."""
+    utc = datetime.timezone.utc
+    assert sqlite.moment(0) == datetime.datetime(1970, 1, 1, tzinfo=utc)
+    assert sqlite.moment("2026-12-01T10:00:00+05:30") == datetime.datetime(
+        2026, 12, 1, 4, 30, tzinfo=utc
+    )
+    assert sqlite.moment("soon") is None
+    assert sqlite.moment(None) is None
+    assert sqlite.moment(True) is None

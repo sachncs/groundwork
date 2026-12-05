@@ -74,7 +74,7 @@ Each entry is one source. Each kind uses only its own keys; the others keep thei
 | Key | Type | Default | Used by | Rule |
 |---|---|---|---|---|
 | `name` | *word* | none | all | Required. Unique across sources. |
-| `kind` | *word* | none | all | Required. `bigquery`, `logs`, `storage` or `xbrl`. |
+| `kind` | *word* | none | all | Required. `bigquery`, `logs`, `storage`, `xbrl` or `sqlite`. |
 | `projects` | list of text | `[]` | bigquery | Exactly one project, or the CLI refuses the source. |
 | `datasets` | list of text | `[]` | bigquery | Datasets to survey. |
 | `history` | block | see below | bigquery | Query history, off by default. |
@@ -86,8 +86,11 @@ Each entry is one source. Each kind uses only its own keys; the others keep thei
 | `elements` | map of *word* to text | `{}` | xbrl | Required. The taxonomy element each canonical line (`pbt`, `tax`, `pat`, `owners`, `minority`) maps to, such as `{pat: "us-gaap:ProfitLoss"}`. |
 | `url` | text | the SEC's companyfacts URL | xbrl | The `https://` URL template with an `{entity}` placeholder. By default `https://data.sec.gov/api/xbrl/companyfacts/CIK{entity}.json`. |
 | `agent` | *reference* | none | xbrl | Required. Names where the User-Agent contact is kept, such as `GROUNDWORK_AGENT`; its value names the caller and a contact (`Acme Finance ops@acme.example`), which the SEC asks of automated clients. |
+| `path` | text | none | sqlite | Required. The database file. Its data dictionary, when there is one, lies beside it as `descriptions/<table>.csv` with the columns `column`, `description` and `values`. |
 
 An `xbrl` source is built through `Xbrl.build`. Building it reads the agent reference but makes no request; each survey, profile, query or fact read fetches the entity's filings over HTTPS.
+
+A `sqlite` source opens its file read-only and runs each statement under an authorizer that admits reads only, so no statement can write. It has no per-caller grants: whoever may read the file may read every table, so bind it only to data every caller may see. A statement is interrupted after 30 seconds.
 
 ### `sources[].history`
 

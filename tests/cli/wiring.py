@@ -5,6 +5,7 @@ import dataclasses
 import datetime
 import importlib
 import pathlib
+import sqlite3
 import subprocess
 import tempfile
 import types
@@ -47,6 +48,7 @@ from groundwork.server import parameters
 from groundwork.settings import config
 from groundwork.sources import bigquery
 from groundwork.sources import logs
+from groundwork.sources import sqlite
 from groundwork.sources import storage
 from groundwork.sources import xbrl
 from groundwork.watch import publish
@@ -208,11 +210,40 @@ def test_plugins() -> None:
     assert found["bigquery"] is bigquery.Bigquery
     assert found["logs"] is logs.Logs
     assert found["storage"] is storage.Storage
-    assert set(found) >= {"bigquery", "logs", "storage", "xbrl"}
+    assert found["sqlite"] is sqlite.Sqlite
+    assert set(found) >= {"bigquery", "logs", "sqlite", "storage", "xbrl"}
 
 
 def test_sources() -> None:
     """Each kind is built from its plugin with its own client."""
+    with tempfile.TemporaryDirectory() as folder:
+        database = pathlib.Path(folder) / "shop.sqlite"
+        sqlite3.connect(database).close()
+        found, asked = assemble(database)
+    shop = found["shop"]
+    assert isinstance(shop, sqlite.Sqlite)
+    assert shop.path == database.resolve()
+    tables = found["warehouse"]
+    assert isinstance(tables, bigquery.Bigquery)
+    assert tables.datasets == ("sales",) and tables.project == "acme"
+    assert isinstance(found["requests"], logs.Logs)
+    files = found["files"]
+    assert isinstance(files, storage.Storage)
+    assert files.prefixes == ("gs://acme/raw/", "gs://other/x/")
+    assert asked == [("bigquery", "acme"), ("logs", "acme"), ("storage", "")]
+
+
+def assemble(
+    database: pathlib.Path,
+) -> tuple[dict[str, seams.Source], list[tuple[str, str]]]:
+    """Builds one source of each configurable kind.
+
+    Args:
+        database: The sqlite source's file.
+
+    Returns:
+        The sources, by name, and each client asked for.
+    """
     settings = settle(
         sources=[
             {
@@ -233,6 +264,7 @@ def test_sources() -> None:
                 "bucket": "gs://acme/",
                 "prefixes": ["raw/", "gs://other/x/"],
             },
+            {"name": "shop", "kind": "sqlite", "path": str(database)},
         ]
     )
     asked: list[tuple[str, str]] = []
@@ -250,15 +282,7 @@ def test_sources() -> None:
         asked.append((kind, project))
         return f"client:{kind}"
 
-    found = wiring.sources(settings, connect=connect)
-    tables = found["warehouse"]
-    assert isinstance(tables, bigquery.Bigquery)
-    assert tables.datasets == ("sales",) and tables.project == "acme"
-    assert isinstance(found["requests"], logs.Logs)
-    files = found["files"]
-    assert isinstance(files, storage.Storage)
-    assert files.prefixes == ("gs://acme/raw/", "gs://other/x/")
-    assert asked == [("bigquery", "acme"), ("logs", "acme"), ("storage", "")]
+    return wiring.sources(settings, connect=connect), asked
 
 
 @pytest.mark.parametrize(
@@ -267,6 +291,8 @@ def test_sources() -> None:
         ({"kind": "bigquery", "projects": ["a", "b"]}, "one project"),
         ({"kind": "logs"}, "needs a project"),
         ({"kind": "storage", "prefixes": ["raw/"]}, "needs a bucket"),
+        ({"kind": "sqlite"}, "needs a path"),
+        ({"kind": "sqlite", "path": "/absent.sqlite"}, "not a database"),
         ({"kind": "xbrl"}, "needs entities"),
         ({"kind": "xbrl", "entities": ["1"]}, "needs entities"),
         ({"kind": "nosql"}, "no plugin"),

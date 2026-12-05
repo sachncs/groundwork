@@ -243,7 +243,8 @@ class Source(pydantic.BaseModel, extra="forbid", frozen=True):
 
     Attributes:
         name: The source's one-word name.
-        kind: The plugin: "bigquery", "logs", "storage" or "xbrl".
+        kind: The plugin: "bigquery", "logs", "storage", "xbrl" or
+            "sqlite".
         projects: BigQuery projects to survey.
         datasets: BigQuery datasets to survey.
         history: Query history settings for BigQuery.
@@ -259,6 +260,7 @@ class Source(pydantic.BaseModel, extra="forbid", frozen=True):
             an "{entity}" placeholder; by default the SEC's.
         agent: Names where the User-Agent contact of an xbrl source
             is kept, by reference only.
+        path: The database file of a sqlite source.
     """
 
     name: Word
@@ -274,6 +276,7 @@ class Source(pydantic.BaseModel, extra="forbid", frozen=True):
     elements: Mapping[Word, str] = pydantic.Field(default_factory=dict)
     url: str | None = None
     agent: Reference | None = None
+    path: str | None = None
 
 
 class Document(pydantic.BaseModel, extra="forbid", frozen=True):

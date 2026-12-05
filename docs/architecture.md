@@ -36,7 +36,7 @@ Each package under `groundwork/` is a chapter.
 |---|---|
 | `core` | The values (the nouns of the story), the seams (the only interfaces), the error family rooted in `Error`, the shared number reader, and the shared SQL lineage reader that resolves the columns a statement reads, by role, back to their tables. |
 | `settings` | `groundwork.yaml`, parsed and validated, and the starter template `init` writes. |
-| `sources` | One module per source: `bigquery`, `logs` (Cloud Logging), `storage` (Cloud Storage) and `xbrl` (filed financial facts). Fingerprints and freshness rules shared by all. |
+| `sources` | One module per source: `bigquery`, `logs` (Cloud Logging), `storage` (Cloud Storage), `xbrl` (filed financial facts) and `sqlite` (a local database file, read-only). Fingerprints and freshness rules shared by all. |
 | `credentials` | The three credential modes (`service`, `group`, `user`), the read-only scopes, and the vault that keeps users' refresh tokens. |
 | `bundle` | Reading and writing OKF concept files, frontmatter, links, `log.md`, trust tiers and OKF validation. |
 | `documents` | Statement documents turned into checked ledger facts: the reader of page text and OCR, locator, extractors, normalizer, checks, `checks.sql` assertions, ledger and pipeline. |
@@ -72,7 +72,7 @@ A seam is a structural Protocol in `groundwork/core/seams.py`. Implementations d
 
 | Seam | Contract in one line | Implementations |
 |---|---|---|
-| `Source` | Survey metadata only; query read-only with the caller's credentials; authorize with the caller's credentials. | `sources.bigquery.Bigquery`, `sources.logs.Logs`, `sources.storage.Storage`, `sources.xbrl.Xbrl` |
+| `Source` | Survey metadata only; query read-only with the caller's credentials; authorize with the caller's credentials. | `sources.bigquery.Bigquery`, `sources.logs.Logs`, `sources.storage.Storage`, `sources.xbrl.Xbrl`, `sources.sqlite.Sqlite` |
 | `Writer` | Return text only, never execute; match a schema when given one. | `build.model.Model` (Google ADK) |
 | `Extractor` | Every figure carries its page and the value exactly as printed. | `documents.extractors.gemini.Gemini`, `documentai.Documentai`, `bigquery.Bigquery` |
 | `Judge` | A pure function of trial and answer; no model consulted. | `evaluation.judges`: `access`, `attestation`, `budget`, `extraction`, `grounding`, `number`, `ranking`, `refusal`, `rows`, `schema`, `sets` |

@@ -54,6 +54,7 @@ sources:
   # - {name: files, kind: storage, bucket: example, prefixes: [raw/]}
   # - {name: filings, kind: xbrl, entities: ["0000320193"],
   #    elements: {pat: "us-gaap:ProfitLoss"}, agent: GROUNDWORK_AGENT}
+  # - {name: shop, kind: sqlite, path: ./shop/shop.sqlite}
 
 packs: []                      # domain packs, such as [finance]
 

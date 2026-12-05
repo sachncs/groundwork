@@ -535,6 +535,10 @@ def source(
         )
     elif entry.kind == "storage":
         found = plugin(entry.name, connect(entry.kind, ""), prefixes(entry))
+    elif entry.kind == "sqlite":
+        if not entry.path:
+            raise errors.Invalid(f"source {entry.name} needs a path")
+        found = plugin(entry.name, entry.path)
     else:
         raise errors.Invalid(
             f"source {entry.name}: kind {entry.kind} cannot be configured"

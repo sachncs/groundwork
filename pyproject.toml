@@ -35,6 +35,7 @@ groundwork = "groundwork.cli.main:main"
 [project.entry-points."groundwork.sources"]
 bigquery = "groundwork.sources.bigquery:Bigquery"
 logs = "groundwork.sources.logs:Logs"
+sqlite = "groundwork.sources.sqlite:Sqlite"
 storage = "groundwork.sources.storage:Storage"
 xbrl = "groundwork.sources.xbrl:Xbrl"
 

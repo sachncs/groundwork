@@ -121,7 +121,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `authorize` | decide access |
 | `refuse` | decline to answer |
 
-**Proper nouns** (allowed as single words): `bigquery`, `gemini`, `documentai`, `xbrl`, `okf`, `mcp`, `adk`, `sql`, `pat`, `pbt`.
+**Proper nouns** (allowed as single words): `bigquery`, `gemini`, `documentai`, `xbrl`, `okf`, `mcp`, `adk`, `sql`, `sqlite`, `pat`, `pbt`.
 
 ## 4. Banned words
 
