@@ -67,6 +67,7 @@ A model block:
 | `provider` | *word* | `gemini` | `gemini` or `claude` stay on Vertex. `anthropic` and `litellm` leave Google Cloud and need `egress: allow`. `claude` and `anthropic` need the `anthropic` package and `litellm` the `litellm` package; the `agents` extra installs neither. |
 | `model` | text | `gemini-x` | The model identifier. `gemini-x` is a placeholder; set a real one. |
 | `endpoint` | text | none | The URL a `litellm` model is served at, such as `http://localhost:11434`. Unset, litellm's own default applies. Other providers ignore it. |
+| `thinking` | `true` or `false` | none | Only for a `litellm` Ollama model: `false` sends Ollama `think: false`, so a thinking model answers at once instead of reasoning first. Unset, the model's default applies. Set for any other model, it is refused. |
 
 **A model on this machine is not egress.** A model served locally never sends a prompt off the machine, so `egress: deny` accepts exactly one kind of model outside Vertex: provider `litellm`, a `model` that starts with `ollama/` or `ollama_chat/`, and an `endpoint` that is either unset or a loopback address (`localhost`, `127.0.0.0/8` or `::1`, over `http` or `https`). Any other host, even one on your own network, is refused. Such a model's turns are pinned to that endpoint, or to `http://localhost:11434` when none is set, so an `OLLAMA_API_BASE` in the environment cannot redirect them, and litellm is told to read its price list from the package instead of fetching it.
 
@@ -77,6 +78,7 @@ models:
     provider: litellm
     model: ollama_chat/qwen3.5:9b
     endpoint: http://127.0.0.1:11434
+    thinking: false
   egress: deny
 ```
 

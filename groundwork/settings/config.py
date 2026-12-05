@@ -152,11 +152,34 @@ class Model(pydantic.BaseModel, extra="forbid", frozen=True):
         model: The model identifier.
         endpoint: The URL a litellm model is served at, such as
             "http://localhost:11434"; litellm's own default if unset.
+        thinking: False to ask an Ollama model to answer without
+            thinking first; None leaves the model's default.
     """
 
     provider: Word = "gemini"
     model: str = "gemini-x"
     endpoint: str | None = None
+    thinking: bool | None = None
+
+    @pydantic.model_validator(mode="after")
+    def switched(self) -> Self:
+        """Allows a thinking switch only on an Ollama model.
+
+        Returns:
+            The model, unchanged.
+
+        Raises:
+            ValueError: thinking is set for a model that is not a
+                litellm Ollama model.
+        """
+        if self.thinking is not None and not models.ollama(
+            self.provider, self.model
+        ):
+            raise ValueError(
+                f"thinking is set only for an Ollama model, not"
+                f" {self.model}"
+            )
+        return self
 
     def local(self) -> bool:
         """Reports whether the model is served on this machine.

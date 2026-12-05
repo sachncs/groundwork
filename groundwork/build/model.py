@@ -21,6 +21,11 @@ need the anthropic package, and "litellm" the litellm package;
 google-adk installs neither, so a turn without them is refused
 before it starts.
 
+An Ollama model may also be told not to think: with thinking False,
+litellm sends Ollama "think": false, so the model answers at once
+instead of reasoning aloud first. Other models take no such switch,
+and setting one for them is refused.
+
 The runner that executes a turn is injected. The default, Adk,
 imports google-adk only when it runs, so the library is needed only
 where a real model is called.
@@ -90,6 +95,8 @@ class Request:
         temperature: The sampling temperature to ask for.
         endpoint: The URL the provider serves the model at, if one
             is set; only "litellm" reads it.
+        thinking: False to ask an Ollama model not to think, True
+            to ask it to; None leaves the model's default.
     """
 
     provider: str
@@ -98,6 +105,7 @@ class Request:
     schema: Mapping[str, object] | None
     temperature: float
     endpoint: str | None = None
+    thinking: bool | None = None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -134,6 +142,21 @@ class Run:
 Runner = Callable[[Request], Reply]
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class Serving:
+    """Where a litellm model is served and how it is asked.
+
+    Attributes:
+        endpoint: The URL the model is served at; litellm's own
+            default when None.
+        thinking: False to ask an Ollama model not to think, True
+            to ask it to; None leaves the model's default.
+    """
+
+    endpoint: str | None = None
+    thinking: bool | None = None
+
+
 def loopback(endpoint: str) -> bool:
     """Reports whether a URL names this machine.
 
@@ -160,6 +183,20 @@ def loopback(endpoint: str) -> bool:
         return False
 
 
+def ollama(provider: str, name: str) -> bool:
+    """Reports whether a model is an Ollama model reached by litellm.
+
+    Args:
+        provider: The provider.
+        name: The model string.
+
+    Returns:
+        True for a "litellm" model named "ollama/..." or
+        "ollama_chat/...".
+    """
+    return provider == "litellm" and name.startswith(LOCAL)
+
+
 def local(provider: str, name: str, endpoint: str | None = None) -> bool:
     """Reports whether a model is served on this machine.
 
@@ -177,11 +214,7 @@ def local(provider: str, name: str, endpoint: str | None = None) -> bool:
         True for a "litellm" model named "ollama/..." or
         "ollama_chat/..." whose endpoint is unset or loopback.
     """
-    return (
-        provider == "litellm"
-        and name.startswith(LOCAL)
-        and (endpoint is None or loopback(endpoint))
-    )
+    return ollama(provider, name) and (endpoint is None or loopback(endpoint))
 
 
 class Model:
@@ -191,7 +224,8 @@ class Model:
         name: The model string, such as "gemini-x".
         provider: The provider that serves it.
         temperature: The sampling temperature of every call.
-        endpoint: The URL a litellm model is served at, if any.
+        serving: Where a litellm model is served and whether an
+            Ollama model thinks first.
         runner: Executes one turn and returns its reply.
         runs: One record per call, oldest first.
     """
@@ -203,7 +237,7 @@ class Model:
         egress: str = "deny",
         temperature: float = 0.0,
         runner: Runner | None = None,
-        endpoint: str | None = None,
+        serving: Serving = Serving(),
     ) -> None:
         """Chooses the model, refusing what egress forbids.
 
@@ -214,13 +248,15 @@ class Model:
                 "allow" permits other providers.
             temperature: The sampling temperature.
             runner: Executes one turn; Adk when not given.
-            endpoint: The URL a litellm model is served at, if any.
+            serving: Where a litellm model is served, and whether
+                an Ollama model thinks first.
 
         Raises:
             groundwork.core.errors.Invalid: The name is empty, the
                 provider or egress is unknown, a claude model is not
-                a bare claude-* string, or egress is "deny" and the
-                provider is neither on Vertex nor local.
+                a bare claude-* string, egress is "deny" and the
+                provider is neither on Vertex nor local, or thinking
+                is set for a model that is not an Ollama model.
         """
         if not name:
             raise errors.Invalid("a model needs a name")
@@ -231,7 +267,7 @@ class Model:
         if (
             egress == "deny"
             and provider not in VERTEX
-            and not local(provider, name, endpoint)
+            and not local(provider, name, serving.endpoint)
         ):
             raise errors.Invalid(
                 f"provider {provider} is neither on Vertex nor local;"
@@ -239,10 +275,14 @@ class Model:
             )
         if provider == "claude" and not name.startswith("claude-"):
             raise errors.Invalid(f"{name!r} is not a bare claude-* string")
+        if serving.thinking is not None and not ollama(provider, name):
+            raise errors.Invalid(
+                f"thinking is set only for an Ollama model, not {name!r}"
+            )
         self.name = name
         self.provider = provider
         self.temperature = temperature
-        self.endpoint = endpoint
+        self.serving = serving
         self.runner: Runner = runner if runner is not None else Adk()
         self.runs: list[Run] = []
 
@@ -271,7 +311,8 @@ class Model:
             prompt=prompt,
             schema=schema,
             temperature=self.temperature,
-            endpoint=self.endpoint,
+            endpoint=self.serving.endpoint,
+            thinking=self.serving.thinking,
         )
         reply = self.runner(request)
         self.runs.append(
@@ -453,7 +494,8 @@ class Adk:
         default on localhost, and litellm is told to read its price
         list from the package instead of fetching it, so nothing the
         turn does leaves the machine. That setting goes into the
-        process environment before litellm is imported.
+        process environment before litellm is imported. A thinking
+        switch is passed on as Ollama's "think".
 
         Returns:
             The model string for Vertex providers, or an AnthropicLlm
@@ -478,6 +520,8 @@ class Adk:
         if local(request.provider, request.model, request.endpoint):
             options["api_base"] = request.endpoint or OLLAMA
             os.environ.setdefault(COSTS, "True")
+        if request.thinking is not None:
+            options["think"] = request.thinking
         module = self.require("google.adk.models.lite_llm", "litellm")
         return module.LiteLlm(model=request.model, **options)
 

@@ -475,8 +475,11 @@ def test_roles() -> None:
         server={"limits": {"rows": 7}},
     )
     build = wiring.writers(settings, [])
-    assert build(config.Model(**claude)).name == "claude-x"
-    assert wiring.compose(settings, config.Model(**vertex)).name == "gemini-x"
+    assert build(config.Model.model_validate(claude)).name == "claude-x"
+    assert (
+        wiring.compose(settings, config.Model.model_validate(vertex)).name
+        == "gemini-x"
+    )
     built: list[str] = []
 
     def sources() -> dict[str, seams.Source]:

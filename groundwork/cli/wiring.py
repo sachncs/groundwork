@@ -759,7 +759,7 @@ def compose(
         settings.models.egress,
         settings.models.temperature,
         turn,
-        chosen.endpoint,
+        model.Serving(chosen.endpoint, chosen.thinking),
     )
 
 

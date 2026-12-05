@@ -43,7 +43,7 @@ def test_egress() -> None:
             model.Model(
                 "ollama/qwen",
                 provider=provider,
-                endpoint="http://example.com",
+                serving=model.Serving("http://example.com"),
                 runner=runner,
             )
         allowed = model.Model(
@@ -63,7 +63,9 @@ def test_local() -> None:
         ("ollama_chat/qwen", "http://[::1]:11434"),
     ):
         assert model.local("litellm", name, endpoint)
-        local = model.Model(name, "litellm", runner=runner, endpoint=endpoint)
+        local = model.Model(
+            name, "litellm", runner=runner, serving=model.Serving(endpoint)
+        )
         assert local.write("Hi.") == "word"
 
 
@@ -83,7 +85,9 @@ def test_remote() -> None:
     ):
         assert not model.local(provider, name, endpoint)
         with pytest.raises(errors.Invalid, match="nor local"):
-            model.Model(name, provider, runner=runner, endpoint=endpoint)
+            model.Model(
+                name, provider, runner=runner, serving=model.Serving(endpoint)
+            )
 
 
 def test_invalid() -> None:
@@ -409,6 +413,49 @@ def test_pinned(monkeypatch: pytest.MonkeyPatch) -> None:
         "litellm", "openai/gpt", "Hi.", None, 0.0, "http://proxy:4000"
     )
     assert adk.resolve(remote)[2] == {"api_base": "http://proxy:4000"}
+
+
+def test_thinking() -> None:
+    """Only an Ollama model takes a thinking switch, sent as think."""
+    seen: list[model.Request] = []
+
+    def record(request: model.Request) -> model.Reply:
+        """Records the request and answers.
+
+        Args:
+            request: The turn.
+
+        Returns:
+            A word.
+        """
+        seen.append(request)
+        return model.Reply("word", request.temperature)
+
+    writer = model.Model(
+        "ollama/qwen",
+        "litellm",
+        runner=record,
+        serving=model.Serving(thinking=False),
+    )
+    writer.write("Hi.")
+    assert seen[0].thinking is False
+    adk = model.Adk(modules().__getitem__)
+    assert adk.resolve(seen[0])[2] == {
+        "api_base": model.OLLAMA,
+        "think": False,
+    }
+    with pytest.raises(errors.Invalid, match="thinking"):
+        model.Model(
+            "gemini-x", runner=runner, serving=model.Serving(thinking=False)
+        )
+    with pytest.raises(errors.Invalid, match="thinking"):
+        model.Model(
+            "openai/gpt",
+            "litellm",
+            "allow",
+            runner=runner,
+            serving=model.Serving(thinking=True),
+        )
 
 
 def test_packages() -> None:

@@ -296,6 +296,16 @@ def test_local() -> None:
     assert not read(dict(MINIMAL, models=allowed)).models.agent.local()
 
 
+def test_thinking() -> None:
+    """Only an Ollama model may be told not to think."""
+    quiet = {"provider": "litellm", "model": "ollama/qwen", "thinking": False}
+    loaded = read(dict(MINIMAL, models={"agent": quiet}))
+    assert loaded.models.agent.thinking is False
+    assert read(MINIMAL).models.agent.thinking is None
+    loud = {"provider": "gemini", "model": "gemini-x", "thinking": False}
+    assert "Ollama" in rejects(dict(MINIMAL, models={"agent": loud}))
+
+
 def test_roles() -> None:
     """Agent roles are optional models; synthesis needs two solvers."""
     gemini = {"provider": "gemini", "model": "gemini-x"}
@@ -307,7 +317,7 @@ def test_roles() -> None:
         "triage": claude,
     }
     models = read(dict(MINIMAL, models=roles)).models
-    assert models.paraphraser == config.Model(**gemini)
+    assert models.paraphraser == config.Model.model_validate(gemini)
     assert [solver.model for solver in models.solvers] == [
         "gemini-x",
         "claude-x",
