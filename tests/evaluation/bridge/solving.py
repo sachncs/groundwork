@@ -1,0 +1,239 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+"""Tests: a model writing SQL for each held-out question, per arm."""
+
+import collections
+import pathlib
+import tempfile
+from collections.abc import Iterator, Mapping
+
+import pytest
+
+from groundwork.core import errors
+from groundwork.evaluation.bridge import context
+from groundwork.evaluation.bridge import corpus
+from groundwork.evaluation.bridge import execution
+from groundwork.evaluation.bridge import harness
+from groundwork.evaluation.bridge import memo
+from groundwork.evaluation.bridge import solving
+from tests.evaluation import bridge
+
+SPENT = (
+    "SELECT SUM(o.amount) FROM orders AS o JOIN customers AS c"
+    " ON o.customer = c.id WHERE c.status = 1"
+)
+LATEST = "SELECT MAX(placed) FROM orders WHERE state = 'O'"
+
+
+class Solver:
+    """A stand-in model that answers well only when told the term.
+
+    Attributes:
+        name: The model's name.
+        prompts: Every prompt it was asked, in order.
+    """
+
+    name = "ollama/solver"
+
+    def __init__(self) -> None:
+        """Creates the solver with no prompts seen."""
+        self.prompts: list[str] = []
+
+    def write(
+        self, prompt: str, schema: Mapping[str, object] | None = None
+    ) -> str:
+        """Writes SQL for the question at the end of a prompt.
+
+        Args:
+            prompt: The prompt.
+            schema: Ignored.
+
+        Returns:
+            The right query for the spending question only when the
+            notes say what active means; a fixed query for the open
+            orders question; a broken query otherwise.
+
+        Raises:
+            groundwork.core.errors.Error: The question names every
+                customer, which this model cannot bear.
+        """
+        del schema
+        self.prompts.append(prompt)
+        if "every customer" in prompt:
+            raise errors.Error("the model is down")
+        if "spent by active" in prompt:
+            notes = prompt.split("Question:")[0]
+            if "status = 1" in notes:
+                return f"```sql\n{SPENT}\n```"
+            return "SELECT SUM(amount) FROM orders"
+        if "open order" in prompt:
+            return LATEST
+        return "SELECT nope"
+
+
+@pytest.fixture(name="folder")
+def fixture() -> Iterator[pathlib.Path]:
+    """Writes the tiny shop corpus in a fresh folder.
+
+    Yields:
+        A folder holding the corpus under "corpus", with room for
+        bundles and copies beside it.
+    """
+    with tempfile.TemporaryDirectory() as root:
+        bridge.make(pathlib.Path(root) / "corpus")
+        yield pathlib.Path(root)
+
+
+def outcomes(result: solving.Result) -> dict[tuple[str, ...], str]:
+    """Indexes a result's outcomes.
+
+    Args:
+        result: The result.
+
+    Returns:
+        Each trial's outcome by question, arm, condition and variant.
+    """
+    return {
+        (trial.name, trial.arm, trial.mode, trial.variant): trial.outcome
+        for trial in result.trials
+    }
+
+
+def test_run(folder: pathlib.Path) -> None:
+    """Every arm asks every sound question, once per condition.
+
+    Args:
+        folder: The corpus and room for bundles.
+    """
+    source = corpus.Corpus(folder / "corpus")
+    model = Solver()
+    told: list[solving.Trial] = []
+    result = solving.run(
+        source,
+        model,
+        solving.Options(renamed=True),
+        folder / "work",
+        told.append,
+    )
+    assert result.model == "ollama/solver"
+    assert result.noisy == 2
+    assert not result.unrenamed
+    assert len(result.trials) == len(told) == 3 * 6 + 3 * 4
+    found = outcomes(result)
+    assert found[("t1", "bridge", "full", "original")] == "correct"
+    assert found[("t1", "bridge", "none", "original")] == "correct"
+    assert found[("t1", "evidence", "none", "original")] == "correct"
+    assert found[("t1", "table", "none", "original")] == "wrong"
+    assert found[("t1", "bare", "none", "original")] == "wrong"
+    assert found[("t2", "bare", "none", "original")] == "correct"
+    assert found[("t2", "bare", "none", "renamed")] == "error"
+    assert found[("t1", "bridge", "full", "renamed")] == "error"
+    failed = [trial for trial in result.trials if trial.name == "t5"]
+    assert {trial.outcome for trial in failed} == {execution.ERROR}
+    assert all(trial.detail.startswith("model:") for trial in failed)
+    arms = collections.Counter(trial.arm for trial in result.trials)
+    assert arms == {"bridge": 18, "table": 3, "evidence": 3, "bare": 6}
+    renamed = [trial for trial in result.trials if trial.variant == "renamed"]
+    assert {trial.arm for trial in renamed} == {"bare", "bridge"}
+    for prompt in model.prompts:
+        if "Notes:" in prompt and bridge.CANARY in prompt:
+            assert "means nothing" in prompt
+    schemas = [
+        prompt.split("Schema:")[1].split("Question:")[0].split("Notes:")[0]
+        for prompt in model.prompts
+    ]
+    shown = [text for text in schemas if "TABLE t1" in text]
+    assert shown and not any("customers" in text for text in shown)
+
+
+def test_novelty(folder: pathlib.Path) -> None:
+    """Only a bundle built from a near past query makes a trial near.
+
+    Args:
+        folder: The corpus and room for bundles.
+    """
+    source = corpus.Corpus(folder / "corpus")
+    result = solving.run(
+        source, Solver(), solving.Options(databases=("shop",)), folder / "w"
+    )
+    for trial in result.trials:
+        if trial.arm != context.BRIDGE or trial.mode != harness.FULL:
+            assert trial.novelty == harness.NOVEL
+        if trial.mode == harness.FULL and trial.intrinsic == harness.NEAR:
+            assert trial.novelty == harness.NEAR
+    assert any(trial.intrinsic == harness.NEAR for trial in result.trials)
+
+
+def test_resume(folder: pathlib.Path) -> None:
+    """A rerun through a memo asks the model nothing new.
+
+    Args:
+        folder: The corpus and room for bundles.
+    """
+    source = corpus.Corpus(folder / "corpus")
+    model = Solver()
+    options = solving.Options(
+        arms=(context.BARE,), limit=1, budget=50, deadline=5.0
+    )
+    first = memo.Memo(model, folder / "cache", {"temperature": 0.0})
+    one = solving.run(source, first, options, folder / "w")
+    assert len(one.trials) == 1
+    asked = len(model.prompts)
+    second = memo.Memo(model, folder / "cache", {"temperature": 0.0})
+    two = solving.run(source, second, options, folder / "w")
+    assert len(model.prompts) == asked
+    assert second.hits == 1 and not second.misses
+    assert one.trials == two.trials
+
+
+def test_unrenamed(folder: pathlib.Path) -> None:
+    """A gold the rewrite changes is left out of the renamed runs.
+
+    Args:
+        folder: The corpus and room for bundles.
+    """
+    source = corpus.Corpus(folder / "corpus")
+    scene = harness.stage(source, "shop")
+    setting = solving.original(scene, solving.Options())
+    case = setting.cases[0]
+    odd = (
+        solving.Case(
+            case.settled,
+            "SELECT 1 FROM nowhere",
+            case.rows,
+            False,
+            case.overlap,
+        ),
+        solving.Case(case.settled, case.sql, ((0,),), case.sort, case.overlap),
+    )
+    bent = solving.Setting(
+        setting.database,
+        setting.variant,
+        setting.file,
+        setting.schema,
+        setting.history
+        + (corpus.Record("hx", "shop", "?", sql="SELECT nope FROM orders"),),
+        odd,
+    )
+    copy, dropped = solving.renamed(bent, folder / "r", solving.Options())
+    assert not copy.cases
+    assert len(copy.history) == len(setting.history)
+    assert [reason for _, _, reason in dropped][1] == "other rows"
+    assert "nowhere" in dropped[0][2]
+
+
+def test_invalid(folder: pathlib.Path) -> None:
+    """Unknown arms or conditions are refused before anything runs.
+
+    Args:
+        folder: The corpus and room for bundles.
+    """
+    source = corpus.Corpus(folder / "corpus")
+    for options in (
+        solving.Options(arms=("oracle",)),
+        solving.Options(modes=("some",)),
+    ):
+        with pytest.raises(errors.Invalid, match="unknown"):
+            solving.run(source, Solver(), options, folder / "w")
+    solving.ignore(
+        solving.Trial("d", "q", "bare", "none", "original", "", "", "", "", "")
+    )
