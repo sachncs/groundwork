@@ -85,6 +85,8 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `oracle` | where a gold answer comes from |
 | `gold` | the correct answer |
 | `arm` | one variant compared in evaluation |
+| `corpus` | a folder of databases with past and held-out questions, for evaluation |
+| `bridge` | the link from a business term to the columns that hold it |
 | `trial` | one question × arm × run |
 | `judge` | the deterministic scorer of a trial |
 | `verdict` | a judge's result |
