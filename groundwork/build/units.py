@@ -165,11 +165,14 @@ def refer(table: str) -> exp.Table:
         table: The table's fully qualified name.
 
     Returns:
-        The reference, each part quoted only when it must be.
+        The reference, each part quoted when it must be or when a
+        keyword spells it.
     """
     *outer, name = table.split(".")
     catalog, db = ([None, None] + outer)[-2:]
-    return exp.table_(name, db=db, catalog=catalog)
+    written = lineage.guard(exp.table_(name, db=db, catalog=catalog))
+    assert isinstance(written, exp.Table)  # guard returns its node.
+    return written
 
 
 def spell(name: str) -> exp.Column:
@@ -179,10 +182,13 @@ def spell(name: str) -> exp.Column:
         name: The column, "<table>.<column>".
 
     Returns:
-        The reference, naming its table in full.
+        The reference, naming its table in full, a part a keyword
+        spells quoted.
     """
     table, field = name.rsplit(".", 1)
-    return exp.column(field, *reversed(table.split(".")))
+    written = lineage.guard(exp.column(field, *reversed(table.split("."))))
+    assert isinstance(written, exp.Column)  # guard returns its node.
+    return written
 
 
 def condition(pairs: Iterable[tuple[str, str]]) -> exp.Expr:

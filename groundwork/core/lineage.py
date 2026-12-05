@@ -39,6 +39,7 @@ import sqlglot
 from sqlglot import errors as sqlerrors
 from sqlglot import exp
 from sqlglot import schema as sqlschema
+from sqlglot import tokens
 from sqlglot.optimizer import qualify
 from sqlglot.optimizer import scope as sqlscope
 
@@ -47,6 +48,11 @@ from groundwork.core import errors
 DIALECT = "bigquery"
 UNKNOWN = "UNKNOWN"
 DEPTH = 3
+# Every word of an SQL keyword. A name spelled like one is quoted when
+# written, so the text parses again in any dialect.
+RESERVED = frozenset(
+    word.lower() for key in tokens.Tokenizer.KEYWORDS for word in key.split()
+)
 ROLES = (
     "projected",
     "filtered",
@@ -209,6 +215,21 @@ class Catalog:
         if spelled is None:
             raise errors.Invalid(f"column {column} is not in {table}")
         return f"{table}.{spelled}"
+
+
+def guard(node: exp.Expr) -> exp.Expr:
+    """Quotes every name in an expression that a keyword spells.
+
+    Args:
+        node: The expression; changed in place.
+
+    Returns:
+        The same expression, its unquoted keyword names quoted.
+    """
+    for identifier in node.find_all(exp.Identifier):
+        if not identifier.quoted and identifier.name.lower() in RESERVED:
+            identifier.set("quoted", True)
+    return node
 
 
 def parse(sql: str, dialect: str) -> exp.Query:
@@ -630,7 +651,9 @@ class Trace:
             if reads[table] > 1:
                 continue
             named = self.catalog.column(table, original.name)
-            full = exp.column(named.split(".")[-1], *table.split(".")[::-1])
+            full = guard(
+                exp.column(named.split(".")[-1], *table.split(".")[::-1])
+            )
             if twin is copy:
                 copy = full
             else:

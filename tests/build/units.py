@@ -248,6 +248,27 @@ def test_quoted() -> None:
     ]
 
 
+def test_keywords() -> None:
+    """Names a keyword spells are quoted, so the SQL runs."""
+    schema = {"lines": ("order", "line"), "notes": ("order", "line")}
+    found = units.extract(
+        'SELECT n.line FROM notes n JOIN lines l ON n."order" = l."order"'
+        ' AND n.line = l.line WHERE l."order" > 1',
+        schema,
+        "sqlite",
+    )
+    assert [unit.text for unit in found] == [
+        'lines."order" > 1',
+        'lines.line = notes.line AND lines."order" = notes."order"',
+    ]
+    connection = sqlite3.connect(":memory:")
+    for table, columns in schema.items():
+        listed = ", ".join(f'"{column}"' for column in columns)
+        connection.execute(f"CREATE TABLE {table} ({listed})")
+    for unit in found:
+        connection.execute(unit.sql).fetchall()
+
+
 def test_parse() -> None:
     """Text that does not parse reads as nothing."""
     assert units.parse("SELECT (", "sqlite") is None

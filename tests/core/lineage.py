@@ -312,6 +312,21 @@ def test_spelling() -> None:
     assert found.columns == ("Orders.OrderId",)
 
 
+def test_keywords() -> None:
+    """Names a keyword spells are quoted, so the text parses again."""
+    found = lineage.trace(
+        'SELECT "order" FROM "select" WHERE "order" > 1',
+        {"select": ["order"]},
+        "sqlite",
+    )
+    assert found.filters == ('"select"."order" > 1',)
+    assert found.outputs == ('"select"."order"',)
+    table = '(SELECT 2 AS "order") AS "select"'
+    sqlite3.connect(":memory:").execute(
+        f"SELECT 1 FROM {table} WHERE {found.filters[0]}"
+    )
+
+
 @pytest.mark.parametrize(
     "sql",
     [
