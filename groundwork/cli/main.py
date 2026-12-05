@@ -1,5 +1,5 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
-"""Main: the groundwork command and its eleven sub-commands.
+"""Main: the groundwork command and its twelve sub-commands.
 
 Each command reads groundwork.yaml, asks the wiring for what it needs
 and tells one part of the story: init writes the configuration,
@@ -9,7 +9,9 @@ extract reads statements from Cloud Storage, serve answers over MCP,
 evaluate runs the harness and its self-test, evolve explains the
 failures and deploy ships what the gate admits. bridge needs no
 configuration: it scores, with no model, whether definitions help
-retrieval find the columns a corpus's held-out questions read.
+retrieval find the columns a corpus's held-out questions read. solve
+has the configured agent model write SQL for those questions through
+each arm and rules on the rows it returns.
 
 Exit codes: 0 when the command succeeded, 1 when a check failed, and
 2 for a usage or configuration error. A Groundwork error is printed
@@ -49,10 +51,15 @@ from groundwork.evaluation import plan as plans
 from groundwork.evaluation import report
 from groundwork.evaluation import sensitivity
 from groundwork.evaluation.agents import paraphrase
+from groundwork.evaluation.bridge import accuracy
+from groundwork.evaluation.bridge import context
 from groundwork.evaluation.bridge import corpus as corpora
+from groundwork.evaluation.bridge import execution
 from groundwork.evaluation.bridge import harness as bridging
+from groundwork.evaluation.bridge import memo
 from groundwork.evaluation.bridge import report as tables
 from groundwork.evaluation.bridge import shelves
+from groundwork.evaluation.bridge import solving
 from groundwork.evaluation.families import generator
 from groundwork.evolve import report as lessons
 from groundwork.packs import pack
@@ -65,6 +72,8 @@ from groundwork.watch import watcher
 
 CONFIG = "groundwork.yaml"
 RUNS = pathlib.Path("runs")
+REPLIES = pathlib.Path(".groundwork/cache/replies")
+EVERY = 20
 STAMP = "%Y%m%dT%H%M%SZ"
 WRITE = "DELETE FROM `{}` WHERE FALSE"
 USAGE = 2
@@ -82,6 +91,7 @@ HELP = (
     ("evolve", "explain a run's development failures"),
     ("deploy", "ship a release the gate admits"),
     ("bridge", "score definitions against a corpus's held-out questions"),
+    ("solve", "have the agent model write SQL for held-out questions"),
 )
 
 Command = Callable[[argparse.Namespace, wiring.Overrides], int]
@@ -128,7 +138,67 @@ def parser() -> argparse.ArgumentParser:
     mode.add_argument("--apply", action="store_true", help="run them")
     mode.add_argument("--dry", action="store_true", help="only print")
     span(commands.choices["bridge"])
+    reach(commands.choices["solve"])
     return top
+
+
+def reach(command: argparse.ArgumentParser) -> None:
+    """Describes the solve command's arguments.
+
+    Args:
+        command: The solve sub-parser; arguments are added to it.
+    """
+    command.add_argument("corpus", help="the corpus folder")
+    command.add_argument(
+        "--arm",
+        action="append",
+        choices=context.ARMS,
+        help="an arm to ask through; all four by default",
+    )
+    command.add_argument(
+        "--history",
+        action="append",
+        choices=bridging.MODES,
+        help="a history condition of the bridge arm; all by default",
+    )
+    command.add_argument(
+        "--database", action="append", help="a database; all by default"
+    )
+    command.add_argument(
+        "--renamed",
+        action="store_true",
+        help="also ask the bare and bridge arms on renamed copies",
+    )
+    command.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="the most questions per database; all by default",
+    )
+    command.add_argument(
+        "--budget",
+        type=int,
+        default=context.BUDGET,
+        help="the notes tokens every arm shares",
+    )
+    command.add_argument(
+        "--deadline",
+        type=float,
+        default=execution.DEADLINE,
+        help="the most seconds a query may run",
+    )
+    command.add_argument("--seed", type=int, default=7, help="the seed")
+    command.add_argument(
+        "--resamples", type=int, default=2000, help="bootstrap resamples"
+    )
+    command.add_argument(
+        "--cache",
+        default=str(REPLIES),
+        help="where model replies are kept, so a rerun resumes",
+    )
+    command.add_argument(
+        "--out", help="the output folder; runs/solve-<time> by default"
+    )
 
 
 def span(command: argparse.ArgumentParser) -> None:
@@ -1064,6 +1134,88 @@ def bridge(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     return 0
 
 
+def solve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
+    """Has the agent model write SQL for a corpus's held-out questions.
+
+    The model is models.agent, at models.temperature, under the
+    configuration's egress rule. Every reply is kept under the cache
+    folder, so a rerun asks the model only what it has not answered.
+    Writes solve.json and solve.md to the output folder, with the
+    bundles and renamed copies it built under work/ beside them.
+
+    Args:
+        arguments: The parsed command line.
+        parts: The overrides; the clock, and models for the writer.
+
+    Returns:
+        Zero once the report is written.
+
+    Raises:
+        groundwork.core.errors.Invalid: The configuration or corpus
+            is invalid, or names no such database.
+    """
+    settings = settle(arguments)
+    chosen = settings.models.agent
+    model = (
+        parts.models(chosen)
+        if parts.models is not None
+        else wiring.compose(settings, chosen)
+    )
+    writer = memo.Memo(
+        model,
+        pathlib.Path(arguments.cache),
+        {
+            "provider": chosen.provider,
+            "temperature": settings.models.temperature,
+            "thinking": chosen.thinking,
+        },
+    )
+    options = solving.Options(
+        arms=tuple(dict.fromkeys(arguments.arm or context.ARMS)),
+        modes=tuple(dict.fromkeys(arguments.history or bridging.MODES)),
+        databases=tuple(dict.fromkeys(arguments.database or ())),
+        renamed=arguments.renamed,
+        budget=arguments.budget,
+        deadline=arguments.deadline,
+        limit=arguments.limit,
+        seed=arguments.seed,
+        resamples=arguments.resamples,
+    )
+    stamp = clock(parts)().strftime(STAMP)
+    folder = pathlib.Path(arguments.out or RUNS / f"solve-{stamp}")
+    source = corpora.Corpus(pathlib.Path(arguments.corpus))
+    done: list[solving.Trial] = []
+
+    def tell(trial: solving.Trial) -> None:
+        """Prints progress every EVERY trials.
+
+        Args:
+            trial: The trial just ruled on.
+        """
+        done.append(trial)
+        if len(done) % EVERY == 0:
+            print(
+                f"  {len(done)} asked: {trial.database} {trial.arm}"
+                f" {trial.mode} {trial.variant}; {writer.hits} from the"
+                f" cache, {writer.misses} from the model",
+                flush=True,
+            )
+
+    result = solving.run(source, writer, options, folder / "work", tell)
+    saved, text = accuracy.write(result, folder)
+    print(
+        f"{len(result.trials)} trials by {result.model}: {writer.hits}"
+        f" replies from the cache, {writer.misses} from the model;"
+        f" wrote {saved} and {text}"
+    )
+    for row in accuracy.rows(result):
+        if row["group"] == accuracy.ALL:
+            variant, arm, mode = row["variant"], row["arm"], row["mode"]
+            share = row["accuracy"]
+            print(f"  {variant} {arm} {mode}: accuracy {share}")
+    return 0
+
+
 COMMANDS: Mapping[str, Command] = {
     "init": init,
     "preflight": preflight,
@@ -1076,6 +1228,7 @@ COMMANDS: Mapping[str, Command] = {
     "evolve": evolve,
     "deploy": deploy,
     "bridge": bridge,
+    "solve": solve,
 }
 
 

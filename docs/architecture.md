@@ -45,10 +45,10 @@ Each package under `groundwork/` is a chapter.
 | `build` | The builder: survey, draft, prove joins, publish, validate. Also `verify`, query-history shapes, and the ADK model that writes text. |
 | `watch` | The watcher: classify changes, find dependents, route each change to the fact lane or the review lane, renew leases; and the publisher that pushes a reconcile's edits on a dated branch. |
 | `server` | The six MCP tools, the access model, metric parameters, the grounding rule, the authenticators that name each caller (bearer token, IAP assertion with directory groups, or development), and the OAuth facade with its tokens. |
-| `evaluation` | The harness, arms, judges, runners, question families, mutations, adversaries, statistics, the audits dual gold must pass, and the report. Also the bridge evaluation (`bridge`): with no model, whether definitions help retrieval find the columns a corpus's held-out questions read. |
+| `evaluation` | The harness, arms, judges, runners, question families, mutations, adversaries, statistics, the audits dual gold must pass, and the report. Also the bridge evaluation (`bridge`): with no model, whether definitions help retrieval find the columns a corpus's held-out questions read; and, with the agent model, whether the SQL it then writes through each arm returns the gold rows (`bridge.solving`, with the shared context, read-only execution, renamed copies, the reply memo and the accuracy report beside it). |
 | `evolve` | Classifies failed development trials and proposes the kind of bundle edit that would fix each. |
 | `release` | The gate that admits a release, the plan of exact deploy commands, the deployer, and the archive that keeps evaluation runs in Cloud Storage. |
-| `cli` | The composition root: the `groundwork` command and its eleven sub-commands (`main`), the factories that choose every implementation (`wiring`), the mutation self-test's local servers over a copy of the bundle (`selftest`), and the evidence file the gate reads (`evidence`). |
+| `cli` | The composition root: the `groundwork` command and its twelve sub-commands (`main`), the factories that choose every implementation (`wiring`), the mutation self-test's local servers over a copy of the bundle (`selftest`), and the evidence file the gate reads (`evidence`). |
 
 ## Layers
 

@@ -30,6 +30,7 @@ from tests.documents import fakes as documents
 from tests.documents import pipeline as statements
 from tests.evaluation import agents as selling
 from tests.evaluation import bridge
+from tests.evaluation.bridge import solving as solved
 from tests.server import fakes as serving
 from tests.watch import fakes as watching
 
@@ -1271,3 +1272,71 @@ def test_bridge(
         ["bridge", "c", "--history", "full", "--history", "ablated"]
     )
     assert parsed.history == ["full", "ablated"] and parsed.arm is None
+
+
+def test_solve(
+    folder: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Solve asks the agent model and resumes from its kept replies.
+
+    Args:
+        folder: The working folder.
+        capsys: Captures the output.
+    """
+    root = bridge.make(folder / "corpus")
+    (folder / "groundwork.yaml").write_text(
+        "version: '0.5'\n"
+        "models:\n"
+        "  agent: {provider: litellm, model: ollama/solver,"
+        " thinking: false}\n",
+        "utf-8",
+    )
+    moment = datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
+    seen: list[config.Model] = []
+
+    def made(chosen: config.Model) -> seams.Writer:
+        """Builds the stand-in solver for the configured model.
+
+        Args:
+            chosen: The configured agent model.
+
+        Returns:
+            The solver.
+        """
+        seen.append(chosen)
+        return solved.Solver()
+
+    parts = wiring.Overrides(clock=lambda: moment, models=made)
+    argv = [
+        "solve",
+        str(root),
+        "--arm",
+        "bare",
+        "--arm",
+        "bridge",
+        "--history",
+        "none",
+        "--renamed",
+        "--resamples",
+        "20",
+    ]
+    assert run(folder, *argv, parts=parts) == 0
+    assert seen[0].thinking is False
+    out = folder / "runs" / f"solve-{STAMP}"
+    loaded = json.loads((out / "solve.json").read_text(encoding="utf-8"))
+    assert loaded["options"]["arms"] == ["bare", "bridge"]
+    assert len(loaded["trials"]) == 3 * 2 * 2
+    assert (
+        (out / "solve.md")
+        .read_text(encoding="utf-8")
+        .startswith("# Execution accuracy")
+    )
+    printed = capsys.readouterr().out
+    assert "original bridge none: accuracy" in printed
+    assert "0 replies from the cache" in printed
+    assert run(folder, *argv, "--out", "again", parts=parts) == 0
+    printed = capsys.readouterr().out
+    assert "from the cache, 0 from the model" in printed
+    assert "replies from the cache, 0 from the model" in printed
+    assert (folder / ".groundwork" / "cache" / "replies").is_dir()
+    assert run(folder, "solve", str(folder / "absent")) == 2

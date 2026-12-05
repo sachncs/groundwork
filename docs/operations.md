@@ -19,6 +19,7 @@ Every command takes `--config` (default `groundwork.yaml`). Exit codes: `0` on s
 | 9 | `groundwork evolve --run <folder>` | Classifies a run's development failures and proposes the kind of edit that would fix each. | Prints a Markdown summary; never edits the bundle |
 | 10 | `groundwork deploy <run> [--previous P] [--dry\|--apply]` | Runs the gate on a run's evidence, then prints the release commands, or runs them with `--apply`. | With `--apply`: an image, a Cloud Run service and job, grants and Scheduler triggers |
 | 11 | `groundwork bridge <corpus> [--arm A] [--history H] [--database D] [--haystack] [--replay]` | Scores, with no model, whether definitions help retrieval find the columns a corpus's held-out questions read ([evaluation](evaluation.md#the-bridge-evaluation)). Needs no configuration. | `runs/bridge-<UTC timestamp>/bridge.json` and `bridge.md`, or under `--out`; the bundles and database copies it built under `work/` |
+| 12 | `groundwork solve <corpus> [--arm A] [--history H] [--database D] [--renamed] [--limit N]` | Has `models.agent` write one SQLite query per held-out question through each arm, runs it read-only and rules on its rows ([evaluation](evaluation.md#execution-accuracy)). Needs only a `models` block. | `runs/solve-<UTC timestamp>/solve.json` and `solve.md`, or under `--out`; bundles and renamed copies under `work/`; every model reply under `--cache` (`.groundwork/cache/replies`) |
 
 ### Notes on each
 

@@ -166,6 +166,53 @@ groundwork bridge path/to/corpus --database shop --haystack --replay --out runs/
 
 It writes `bridge.json`, holding every trial, and `bridge.md`, the same as tables.
 
+## Execution accuracy
+
+`groundwork solve <corpus>` asks the next question on the same corpus: once retrieval has found something, does a model write SQL that returns the right rows? It uses `models.agent` at `models.temperature`, under the configuration's egress rule, so a model served on this machine needs nothing to leave it (see [configuration](configuration.md#models)). For each sound held-out question, the model sees the question and one arm's context and writes one SQLite query; the query runs read-only, with a deadline, and its rows are compared with the gold SQL's rows.
+
+### Arms and the shared budget
+
+Every arm shows the same schema, written as `CREATE TABLE` statements with types, primary keys and declared foreign keys but no descriptions. What follows is the arm's notes, and every arm's notes share one budget of whitespace tokens (`--budget`, 1000 by default), taken in rank order and stopping at the first that would not fit:
+
+| Arm | Notes |
+|---|---|
+| `table` | The concepts retrieved for the question from the bundle of one concept per table, with the dictionary's words. |
+| `bridge` | The concepts retrieved from the bundle that also holds definitions, under each history condition (`none`, `full`, `ablated`), built exactly as the bridge evaluation builds it. |
+| `evidence` | The suite's own hint for the question. **A ceiling only**: it shows how far a perfect hint would go, the product never has it, and it is labelled "evidence (ceiling)" in every table. |
+| `bare` | None: the schema alone. |
+
+A concept is shown by its body: title, description, columns or SQL, and the questions it answers.
+
+### Ruling on a query
+
+The query is taken from the reply (the first fenced block, or else the whole reply) and run under the same read-only source as any caller's SQL, interrupted at `--deadline` seconds (30 by default). Its rows match the gold when there are as many, each as wide, and every cell matches: numbers within a relative tolerance of one in a million, whether integer or float, and anything else exactly. Rows are compared as a multiset, unless the gold SQL has `ORDER BY` at the top level, when order counts too. A reply with no query, a query that fails and one that runs past the deadline all count as wrong; errors and timeouts are tallied apart.
+
+### Memorisation check
+
+`--renamed` copies each database and renames every table to `t1`, `t2`, … and every column to `c1`, `c2`, …, numbered across the database, in place, so keys, foreign keys and indexes follow. The gold SQL and the history are rewritten with it by their syntax trees, aliases that spell an old name become neutral words, and the data dictionary travels with its columns. A gold whose rewrite does not return the same rows is left out of the renamed runs and listed. The `bare` and `bridge` arms then run again on the copy. A large drop from the original to the copy says the model answered from memory of the public suite; part of any drop is also the meaning names carry and tokens do not, so the bridge arm, which keeps the dictionary's words, gives the cleaner reading. Evidence in the history is rewritten approximately: quoted names, `table.column`, and bare words that name exactly one table or column; text in single quotes is a value and is kept.
+
+### What it reports
+
+Accuracy for every arm, history condition and variant, for all, novel and near questions by their own novelty, with counts and the errors and timeouts; the bridge rows also count the questions novel against the history their bundle was built from, which under `ablated` is every question. Accuracy by database, difficulty and shape. Paired comparisons, bridge against table and bridge against bare under each condition, with the count, effect, 95% interval, minimum detectable effect and verdict, read as in the bridge evaluation: before reading a fail, read the count. The share of the gap to the ceiling the bridge arm closes, `(bridge - table) / (evidence - table)`, on the questions all three answered. And the renamed drop per arm, paired by question.
+
+### Resuming and cost
+
+Every reply is kept on disk, under `--cache`, in a file named by the SHA-256 of the model, the provider, temperature and thinking switch, and the prompt. Each model keeps its own folder and a kept reply is used only for the model it records, so replies are never shared between models. A failed call keeps nothing. A run can so be stopped at any point and started again, and `--limit N` asks only the first N sound questions per database, so a long run can grow in chunks: each rerun asks the model only what it has not answered.
+
+```sh
+# groundwork.yaml
+version: "0.5"
+models:
+  agent: {provider: litellm, model: ollama_chat/qwen3.5:9b, thinking: false}
+  temperature: 0
+
+groundwork solve path/to/corpus --limit 5            # a first chunk
+groundwork solve path/to/corpus --renamed            # everything, resuming
+groundwork solve path/to/corpus --arm bridge --arm table --history ablated
+```
+
+It writes `solve.json`, holding every trial with the SQL the model wrote, and `solve.md`, the same as tables.
+
 ## Agent roles
 
 Agents write words; code decides. Each role runs on the model block of the same name under `models` in `groundwork.yaml`, every prompt passes through the packs' redaction, and a role with no model is skipped. No reply becomes gold, a judge's input or a gate input without a deterministic check.

@@ -21,6 +21,7 @@ Sources are **surveyed**. Concepts are **drafted**, **verified** and **published
 | `groundwork evolve` | classifies evaluation failures |
 | `groundwork deploy` | ships a release that passed the gate |
 | `groundwork bridge` | scores whether definitions help retrieval, on a corpus of databases and questions |
+| `groundwork solve` | has the agent model write SQL for the same questions through each arm, and measures execution accuracy |
 
 ## Documentation
 
