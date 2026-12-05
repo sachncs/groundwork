@@ -62,6 +62,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `bundle` | the OKF folder in Git |
 | `draft` | a concept not yet human-reviewed |
 | `trust` | the OKF tier of a concept |
+| `definition` | a concept whose computation SQL defines a term over one or more tables |
 | `metric` | a certified, attested computation |
 | `attester` | the check that proves a metric's result |
 | `binding` | the link from a concept to its asset |
