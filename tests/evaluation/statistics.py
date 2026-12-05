@@ -121,3 +121,48 @@ def test_health() -> None:
     assert statistics.health(trials, verdicts) == 0.5
     assert statistics.health([], verdicts) == 0.0
     assert statistics.CEILING == 0.05
+
+
+def test_paired() -> None:
+    """Paired scores give the mean difference, wider at 95% than 90%."""
+    first = [1.0, 0.5, 1.0, 0.0, 1.0, 0.5] * 5
+    second = [0.5, 0.5, 0.0, 0.0, 1.0, 0.0] * 5
+    wide = statistics.paired(first, second, seed=3, resamples=500)
+    narrow = statistics.paired(
+        first, second, seed=3, resamples=500, confidence=0.5
+    )
+    assert wide.estimate == pytest.approx(1 / 3)
+    assert wide.low <= narrow.low <= narrow.high <= wide.high
+    with pytest.raises(errors.Invalid):
+        statistics.paired([1.0], [1.0], seed=0, confidence=1.0)
+    with pytest.raises(errors.Invalid):
+        statistics.paired([1.0], [], seed=0)
+
+
+@given(PAIRS, strategies.integers(min_value=0, max_value=1000))
+def test_agrees(pairs: list[tuple[bool, bool]], seed: int) -> None:
+    """Lift is the paired difference of outcomes at 90% confidence.
+
+    Args:
+        pairs: Each question's outcome for the two arms.
+        seed: The resampling seed.
+    """
+    first, second = zip(*pairs)
+    assert statistics.lift(
+        first, second, seed, resamples=100
+    ) == statistics.paired(first, second, seed, 100, statistics.CONFIDENCE)
+
+
+def test_detectable() -> None:
+    """Fewer questions or noisier ones raise the detectable effect."""
+    few = statistics.detectable([1.0, -1.0, 0.0, 0.0] * 5)
+    many = statistics.detectable([1.0, -1.0, 0.0, 0.0] * 50)
+    assert many < few
+    assert many == pytest.approx(
+        (statistics.BOUND + statistics.POWER) * (0.5 * 200 / 199 / 200) ** 0.5
+    )
+    agreeing = statistics.detectable([0.0] * 4)
+    assert agreeing == pytest.approx(
+        (statistics.BOUND + statistics.POWER) * 0.25
+    )
+    assert statistics.detectable([0.5]) == float("inf")
