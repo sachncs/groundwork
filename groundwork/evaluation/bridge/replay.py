@@ -13,7 +13,10 @@ What watch flags is decided the way watch decides it: the changed
 copy is surveyed against the bundle built from the original, each
 change it finds is classified, and impact lists the definitions and
 questions it reaches. Comparing the two gives the precision and
-recall of watch's impact for each kind of change.
+recall of watch's impact for each kind of change, and the spurious
+items: flagged, though what they return did not change. A remap
+keeps every name and type, so watch sees it only when the bundle
+recorded sketches of its columns' values.
 
 The column changed is the one the most sound gold statements read,
 skipping key columns, and the next one when SQLite refuses the

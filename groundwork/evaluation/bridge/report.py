@@ -429,6 +429,7 @@ def replays(result: harness.Result) -> dict[str, object]:
         hits = sum(outcome.hits() for outcome in chosen)
         truth = sum(len(outcome.truth) for outcome in chosen)
         flagged = sum(len(outcome.flagged) for outcome in chosen)
+        # A spurious item is flagged though its results did not change.
         kinds.append(
             {
                 "kind": kind,
@@ -437,6 +438,7 @@ def replays(result: harness.Result) -> dict[str, object]:
                 "truth": truth,
                 "flagged": flagged,
                 "hits": hits,
+                "spurious": flagged - hits,
                 "precision": ratio(hits, flagged),
                 "recall": ratio(hits, truth),
             }
@@ -751,13 +753,15 @@ def extras(summary: Mapping[str, object]) -> list[str]:
             "truth",
             "flagged",
             "hits",
+            "spurious",
             "precision",
             "recall",
         )
         parts += [
             "## Change replay\n",
             "Truth runs every statement before and after the change;"
-            " flagged is what watch's impact reports.\n",
+            " flagged is what watch's impact reports; spurious is"
+            " flagged though its results did not change.\n",
             markdown(
                 (
                     "change",
@@ -766,6 +770,7 @@ def extras(summary: Mapping[str, object]) -> list[str]:
                     "truth",
                     "flagged",
                     "hits",
+                    "spurious",
                     "precision",
                     "recall",
                 ),
