@@ -7,9 +7,10 @@ JSON can hold, and render writes the same as Markdown:
 * execution accuracy for every arm and history condition, on the
   original and renamed databases, for all questions and for the
   novel and near ones by their own novelty, each with its count and
-  its errors and timeouts tallied apart; the bridge rows also count
-  the questions novel against the history their bundle was built
-  from, which under the ablated condition is every question;
+  its errors, timeouts and unanswered questions tallied apart; the
+  bridge rows also count the questions novel against the history
+  their bundle was built from, which under the ablated condition is
+  every question;
 * accuracy by database, difficulty and shape;
 * paired comparisons, bridge against table and bridge against bare
   under each condition, each with its count, effect, 95% interval,
@@ -39,7 +40,6 @@ import pathlib
 from collections.abc import Iterable, Mapping, Sequence
 
 from groundwork.evaluation.bridge import context
-from groundwork.evaluation.bridge import execution
 from groundwork.evaluation.bridge import harness
 from groundwork.evaluation.bridge import power
 from groundwork.evaluation.bridge import report
@@ -128,7 +128,7 @@ def tally(trials: Sequence[solving.Trial]) -> dict[str, object]:
     spent = report.mean([float(trial.spent) for trial in trials])
     return {
         "count": len(trials),
-        **{outcome: counted[outcome] for outcome in execution.OUTCOMES},
+        **{outcome: counted[outcome] for outcome in solving.OUTCOMES},
         "accuracy": report.number(rate(trials)),
         "spent": report.number(spent),
         "built": {"count": len(built), "accuracy": report.number(rate(built))},
@@ -480,7 +480,7 @@ def accuracies(summary: Mapping[str, object]) -> str:
         "group",
         "n",
         "accuracy",
-        "correct/wrong/error/timeout",
+        "correct/wrong/error/timeout/unanswered",
         "notes tokens",
         "novel vs bundle n (accuracy)",
     )
@@ -492,7 +492,7 @@ def accuracies(summary: Mapping[str, object]) -> str:
             row["group"],
             row["count"],
             row["accuracy"],
-            "/".join(str(row[outcome]) for outcome in execution.OUTCOMES),
+            "/".join(str(row[outcome]) for outcome in solving.OUTCOMES),
             row["spent"],
             fresh(row),
         )
@@ -552,8 +552,9 @@ def render(summary: Mapping[str, object]) -> str:
         " the renamed runs.\n",
         "Every arm shows the same schema and its notes within the same"
         " token budget. The evidence arm shows the suite's own hint: it"
-        " is a ceiling, never something the product has. Errors and"
-        " timeouts count as wrong.\n",
+        " is a ceiling, never something the product has. Errors,"
+        " timeouts and questions the model left unanswered count as"
+        " wrong.\n",
         "## Accuracy\n",
         accuracies(summary),
         "## Comparisons\n",

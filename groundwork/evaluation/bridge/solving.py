@@ -19,10 +19,13 @@ rewritten to match, and the bare and bridge arms run again on the
 copy. A gold whose rewrite does not return the same rows is left out
 of the renamed runs, and listed.
 
-Every reply comes from the writer it is handed. Wrapped in a Memo,
-a run can be stopped and started again, and a limit on the questions
-per database lets it grow in chunks: each rerun asks the model only
-what it has not answered before.
+Every reply comes from the writer it is handed. A model that fails
+on one question, or runs past its deadline, leaves that question
+unanswered: the trial is recorded with the reason, counts as wrong,
+and the run goes on to the next. Wrapped in a Memo, a run can be
+stopped and started again, and a limit on the questions per database
+lets it grow in chunks: each rerun asks the model only what it has
+not answered before, the unanswered questions among them.
 
 Typical use:
 
@@ -50,6 +53,8 @@ ORIGINAL = "original"
 RENAMED = "renamed"
 VARIANTS = (ORIGINAL, RENAMED)
 RENAMES = (context.BARE, context.BRIDGE)
+UNANSWERED = "unanswered"
+OUTCOMES = (*execution.OUTCOMES, UNANSWERED)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -100,7 +105,9 @@ class Trial:
             history.
         shape: The shape of its gold SQL.
         difficulty: The suite's difficulty label.
-        outcome: "correct", "wrong", "error" or "timeout".
+        outcome: "correct", "wrong", "error" or "timeout" as
+            execution rules; "unanswered" when the model gave no
+            reply.
         spent: The whitespace tokens the arm's notes took.
         sql: The query the model wrote.
         detail: Why it failed, for people.
@@ -127,6 +134,15 @@ class Trial:
             True when the outcome is "correct".
         """
         return self.outcome == execution.CORRECT
+
+    def unanswered(self) -> bool:
+        """Reports whether the model gave no reply to be ruled on.
+
+        Returns:
+            True when the model failed or ran past its deadline, so
+            a rerun asks it again.
+        """
+        return self.outcome == UNANSWERED
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -335,7 +351,8 @@ def ask(
         options: What to run; its budget and deadline apply.
 
     Returns:
-        The trial. A model that fails counts as an error.
+        The trial. A model that fails, or runs past its deadline,
+        leaves it unanswered, with the reason as its detail.
     """
     arm, mode = pair
     record = case.settled.record
@@ -353,7 +370,7 @@ def ask(
     try:
         reply = writer.write(shown.prompt(record.question))
     except errors.Error as failure:
-        tried = execution.Attempt("", execution.ERROR, f"model: {failure}")
+        tried = execution.Attempt("", UNANSWERED, f"model: {failure}")
     else:
         tried = execution.attempt(
             setting.file, reply, case.rows, case.sort, options.deadline
