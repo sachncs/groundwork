@@ -25,7 +25,8 @@ class Bench:
 
     Attributes:
         table: The table arm's shelf, from full history.
-        span: The bridge arm's shelf, from full history.
+        span: The bridge arm's shelf, from full history, its loop
+            of steps readied for the harness arm.
         golds: Each held-out question's gold, by id.
     """
 
@@ -46,7 +47,7 @@ def fixture() -> Iterator[Bench]:
         store = shelves.Shelves(pathlib.Path(root) / "shelves")
         file = found.file("shop")
         table = store.shelf(file, "table")
-        span = store.shelf(file, "bridge", found.history("shop"))
+        span = store.shelf(file, "harness", found.history("shop"))
         source = sqlite.Sqlite("shop", file)
         yield Bench(
             table,

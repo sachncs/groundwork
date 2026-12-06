@@ -101,9 +101,14 @@ def test_cached(folder: pathlib.Path) -> None:
     first = store.shelf(file, "bridge", past)
     assert store.shelf(file, "bridge", list(past)) is first
     assert store.shelf(file, "bridge", past[:2]) is not first
-    assert store.shelf(file, "harness", past) is first
-    assert first.harness is not None and len(store.lookups) == 1
-    assert len(store.built) == 3
+    assert first.harness is None and not store.lookups
+    looped = store.shelf(file, "harness", past)
+    assert looped.root == first.root and looped.concepts is first.concepts
+    assert looped.harness is not None and len(store.lookups) == 1
+    assert store.shelf(file, "bridge", past) is looped
+    assert store.shelf(file, "harness", past) is looped
+    assert store.shelf(file, "harness", past[:2]).harness is not None
+    assert len(store.built) == 3 and len(store.lookups) == 1
     again = shelves.Shelves(folder / "shelves")
     rebuilt = again.shelf(file, "bridge", past)
     assert written(rebuilt.root) == written(first.root)

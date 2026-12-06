@@ -65,13 +65,14 @@ def test_arms(shop: tuple[corpus.Corpus, shelves.Shelves]) -> None:
     text = context.schema(sqlite.Sqlite("shop", file).survey())
     table = store.shelf(file, shelves.TABLE)
     linked = store.shelf(file, shelves.BRIDGE, source.history("shop"))
+    looped = store.shelf(file, shelves.HARNESS, source.history("shop"))
     hint = "active customers refers to status = 1"
     found = {
         arm: context.gather(arm, QUESTION, text, shelf, hint)
         for arm, shelf in (
             (context.TABLE, table),
             (context.BRIDGE, linked),
-            (context.HARNESS, linked),
+            (context.HARNESS, looped),
             (context.EVIDENCE, None),
             (context.BARE, None),
         )
