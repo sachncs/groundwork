@@ -5,7 +5,8 @@ The Sqlite source binds one SQLite file. A survey reads its tables and
 views, their columns, primary keys and declared foreign keys, and the
 data dictionary beside the file: descriptions/<table>.csv, with the
 columns column, description and values, when it exists. A profile
-re-checks the data facts a bundle asserts with small queries, and a
+re-checks the data facts a bundle asserts with small queries, a
+sketch summarizes the values each column of a table holds, and a
 query answers a caller's SQL with at most limits.rows rows.
 
 Nothing can write. Every connection opens the file through a mode=ro
@@ -26,11 +27,12 @@ Typical use:
 import contextlib
 import csv
 import datetime
+import hashlib
 import os
 import pathlib
 import sqlite3
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 
 from groundwork.core import errors
 from groundwork.core import values
@@ -62,6 +64,11 @@ CONTAINED = (
     " AS p ON p.value = c.value"
 )
 NEWEST = "SELECT MAX({column}) FROM {table}"
+SKETCH = "SELECT {column}, COUNT(*) FROM {table} GROUP BY 1 ORDER BY 1"
+# A column with at most this many distinct values is coded: its sketch
+# keeps each value's short hash with its count.
+CODES = 20
+SHORT = 12
 # The actions a caller's statement may take: read rows and columns,
 # call functions and recurse through a common table expression.
 READS = frozenset(
@@ -175,6 +182,53 @@ def dictionary(file: pathlib.Path) -> dict[str, str]:
             if column and described:
                 found[column.lower()] = described
     return found
+
+
+def summarize(
+    column: str, groups: Iterable[tuple[object, int]]
+) -> values.Sketch:
+    """Sketches one column from its values and their counts.
+
+    Args:
+        column: The column's name.
+        groups: Each distinct value with how many rows hold it, None
+            for the rows that hold none, in a stable order.
+
+    Returns:
+        The sketch. Values are hashed by their Python form, so the
+        number 1 and the text "1" differ, as they do in SQLite.
+    """
+    rows = nulls = distinct = 0
+    digest = hashlib.sha256()
+    codes: list[tuple[str, int]] = []
+    numbers: list[float] = []
+    numeric = True
+    for value, count in groups:
+        rows += count
+        if value is None:
+            nulls += count
+            continue
+        distinct += 1
+        text = repr(value)
+        digest.update(f"{text}\t{count}\n".encode())
+        if distinct <= CODES:
+            short = hashlib.sha256(text.encode()).hexdigest()[:SHORT]
+            codes.append((short, count))
+        if isinstance(value, (int, float)) and numeric:
+            numbers.append(float(value))
+        else:
+            numeric = False
+    bounded = numeric and bool(numbers)
+    return values.Sketch(
+        column=column,
+        rows=rows,
+        nulls=nulls,
+        distinct=distinct,
+        digest=digest.hexdigest(),
+        low=min(numbers) if bounded else None,
+        high=max(numbers) if bounded else None,
+        codes=tuple(codes) if distinct <= CODES else (),
+    )
 
 
 class Sqlite:
@@ -401,6 +455,42 @@ class Sqlite:
         return values.Profile(
             rows=int(count), modified=modified, broken=broken
         )
+
+    def sketch(self, asset: values.Asset) -> list[values.Sketch]:
+        """Summarizes the values of each column of a table.
+
+        Each column is read once, grouped by value. Sensitive columns
+        are skipped, and so are views and restricted tables.
+
+        Args:
+            asset: The table to sketch.
+
+        Returns:
+            One sketch per column sketched, in column order; none for
+            a view or a restricted table.
+
+        Raises:
+            errors.Breach: SQLite refused a read as a write.
+            errors.Drift: The table no longer exists.
+            errors.Invalid: SQLite could not read a column.
+        """
+        if asset.kind != "table" or asset.restricted:
+            return []
+        table = quote(asset.name)
+        found = []
+        with self.connect() as connection:
+            for column in asset.columns:
+                if column.sensitive:
+                    continue
+                statement = SKETCH.format(
+                    column=quote(column.name), table=table
+                )
+                try:
+                    groups = connection.execute(statement)
+                    found.append(summarize(column.name, groups))
+                except sqlite3.Error as error:
+                    raise fault(error) from error
+        return found
 
     def holds(
         self,

@@ -105,6 +105,33 @@ class Source(Protocol):
 
 
 @runtime_checkable
+class Sketcher(Protocol):
+    """A source that can summarize the values its columns hold.
+
+    It is a second seam beside Source, so a source opts in to it by
+    having a sketch method; one that cannot summarize its values
+    cheaply, such as a log, does not.
+
+    Contract:
+        sketch reads values only and is deterministic for an
+        unchanged asset. It sketches each column of a table at most
+        once, by name, and never a sensitive column or a restricted
+        asset.
+    """
+
+    def sketch(self, asset: values.Asset) -> Sequence[values.Sketch]:
+        """Summarizes the values of each column of a table.
+
+        Args:
+            asset: An asset returned by survey.
+
+        Returns:
+            One sketch per column it summarizes, in column order.
+        """
+        ...
+
+
+@runtime_checkable
 class Writer(Protocol):
     """A language model that writes text for build, evolve and agents.
 
