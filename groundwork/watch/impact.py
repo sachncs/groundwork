@@ -10,10 +10,14 @@ targeted evaluation.
 
 SQL is read by its lineage, traced against the columns the bundle
 records for the change's source, in the dialect a definition's
-runtime names. A change to some columns, such as a dropped or retyped
-column, a broken claim or a redefined column, reaches only statements
-that read one of them; any other change reaches every statement that
-reads the asset. When a definition's computation cannot be traced,
+runtime names. A change to some columns, such as a dropped, renamed
+or retyped column, a column whose declared description moved, a
+broken claim or a redefined column, reaches only statements that
+read one of them, and a renamed column only those that name it, not
+a star that still reads its values. A change that leaves every
+column as recorded moved only keys or references, so it reaches no
+statement; any other change reaches every statement that reads the
+asset. When a definition's computation cannot be traced,
 because it does not parse, names a table the bundle does not
 describe, or its file cannot be read, the lineage its file records
 stands in, so a column change still finds every definition over many
@@ -64,7 +68,8 @@ class Impact:
         questions: The names of the questions whose gold SQL reads
             what changed, in the order given.
         columns: The qualified columns the change alters, sorted;
-            empty when it reaches the whole asset.
+            empty when it reaches the whole asset or alters no
+            column.
     """
 
     change: changes.Change
@@ -80,8 +85,17 @@ class Reach:
         source: The configured name of the changed asset's source.
         names: The changed asset's names, lowercase; both for a
             rename.
-        columns: The qualified columns the change alters, sorted, or
-            none when it reaches the whole asset.
+        whole: Whether the change reaches the whole asset rather
+            than some of its columns.
+        columns: The qualified columns the change alters, sorted;
+            none when it reaches the whole asset or alters no
+            column.
+        renamed: The altered columns that kept their values under
+            a new name, qualified and lowercase.
+        added: The columns the change adds, when it is told by the
+            columns it alters, lowercase: a statement naming one
+            bare may now read it instead of a column of another
+            table.
         catalog: The columns the bundle records for each table of
             the change's source, by the table's name.
         dialect: The SQL dialect statements are written in.
@@ -115,8 +129,17 @@ class Reach:
             recorded = schema.columns(concept.body)
             if recorded is not None:
                 self.catalog[binding.name] = tuple(recorded)
+        told = altered(change, changed)
+        self.whole = told is None
         self.columns = tuple(
-            f"{change.asset}.{column}" for column in altered(change, changed)
+            f"{change.asset}.{column}" for column in told or ()
+        )
+        self.renamed = frozenset(
+            f"{change.asset}.{column}".lower()
+            for column in renamed(change, changed)
+        )
+        self.added = frozenset(
+            column.lower() for column in added(change, changed)
         )
 
     def touches(
@@ -135,31 +158,48 @@ class Reach:
 
         Returns:
             Whether its lineage, or the known one when it cannot be
-            traced, reaches the change. With neither, True when the
-            SQL names the asset at all.
+            traced, reaches the change, or it names an added column
+            bare. With neither lineage, True when the SQL names the
+            asset at all. Never, when the change alters no column.
         """
+        if not self.whole:
+            if not self.columns:
+                return False
+            if any(mentions(sql, name) for name in self.added):
+                return True
         try:
             found = lineage.trace(sql, self.catalog, dialect or self.dialect)
         except errors.Invalid:
             if known is None:
                 return any(mentions(sql, name) for name in self.names)
             found = known
-        return self.within(found)
+        return self.within(found, sql)
 
-    def within(self, found: lineage.Lineage) -> bool:
+    def within(self, found: lineage.Lineage, sql: str | None = None) -> bool:
         """Reports whether a lineage reaches what the change alters.
 
         Args:
             found: The lineage of a statement.
+            sql: The statement's text, when it is at hand: a renamed
+                column reaches it only when the text names that
+                column, not when a star reads it.
 
         Returns:
             True when it reads an altered column, or reads the asset
             when the whole asset is reached.
         """
-        if self.columns:
-            wanted = {column.lower() for column in self.columns}
-            return any(column.lower() in wanted for column in found.columns)
-        return any(table.lower() in self.names for table in found.tables)
+        if self.whole:
+            return any(table.lower() in self.names for table in found.tables)
+        wanted = {column.lower() for column in self.columns}
+        for column in found.columns:
+            read = column.lower()
+            if read not in wanted:
+                continue
+            if read in self.renamed and sql is not None:
+                if not named(sql, read.rsplit(".", 1)[1]):
+                    continue
+            return True
+        return False
 
     def reads(
         self, concept: values.Concept, root: pathlib.Path | None
@@ -194,45 +234,179 @@ class Reach:
 
 def altered(
     change: changes.Change, concept: values.Concept | None
-) -> tuple[str, ...]:
-    """Lists the columns a change alters, when only some are.
+) -> tuple[str, ...] | None:
+    """Lists the columns a change alters, when it is told by columns.
 
     A broken change alters the columns of its claims, and a
-    redefinition the columns whose values moved. A structure
-    change alters the columns it drops or retypes, compared with the
-    schema table the concept records, but only when it adds none:
-    an added column can change what a star selects or make a bare
-    column name ambiguous, so it reaches the whole asset.
+    redefinition the columns whose values moved. A structure change
+    alters the columns it drops or retypes, compared with the schema
+    table the concept records, and a meaning change the columns
+    whose declared description is gone or no longer what the table
+    records. A structure change that only adds columns or moves
+    them reaches the whole asset, since what a star selects changes;
+    once a column is dropped or retyped, every star over the asset
+    reads that column, so the change is told by its columns. One
+    whose columns all stand as recorded changed only keys or
+    references, which no statement's result depends on, so it
+    alters none.
 
     Args:
         change: The change.
         concept: The changed concept, or None when none is bound.
 
     Returns:
-        The altered column names, sorted; none when the change
-        reaches the whole asset or the columns cannot be told.
+        The altered column names, sorted, or None when the change
+        reaches the whole asset or its columns cannot be told.
     """
     if change.kind is changes.Kind.BROKEN:
-        return tuple(sorted({claim.column for claim in change.claims}))
+        return tuple(sorted({claim.column for claim in change.claims})) or None
     if change.kind is changes.Kind.REDEFINED:
-        return tuple(sorted(set(change.columns)))
-    if change.kind is not changes.Kind.STRUCTURE:
-        return ()
-    if change.surveyed is None or concept is None:
-        return ()
-    recorded = schema.columns(concept.body)
-    if recorded is None:
-        return ()
-    surveyed = {column.name: column.kind for column in change.surveyed.columns}
-    if set(surveyed) - set(recorded):
+        return tuple(sorted(set(change.columns))) or None
+    recorded = rows(change, concept)
+    if recorded is None or change.surveyed is None:
+        return None
+    surveyed = {column.name: column for column in change.surveyed.columns}
+    gone = {name for name in recorded if name not in surveyed}
+    if change.kind is changes.Kind.MEANING:
+        moved = {
+            name
+            for name, (_, text) in recorded.items()
+            if name in surveyed
+            and redescribed(text, surveyed[name].description)
+        }
+        return tuple(sorted(gone | moved)) or None
+    moved = {
+        name
+        for name, (kind, _) in recorded.items()
+        if name in surveyed and surveyed[name].kind != kind
+    }
+    if gone or moved:
+        return tuple(sorted(gone | moved))
+    if list(recorded) != list(surveyed):
+        return None
+    return ()
+
+
+def rows(
+    change: changes.Change, concept: values.Concept | None
+) -> dict[str, tuple[str, str]] | None:
+    """Reads the schema table a structure or meaning change is told by.
+
+    Args:
+        change: The change.
+        concept: The changed concept, or None when none is bound.
+
+    Returns:
+        Each recorded column's type and description, by name, in
+        table order, or None when the change is of another kind, has
+        no survey, or no schema table is recorded.
+    """
+    kinds = (changes.Kind.STRUCTURE, changes.Kind.MEANING)
+    if change.kind not in kinds or concept is None:
+        return None
+    if change.surveyed is None:
+        return None
+    return schema.rows(concept.body)
+
+
+def added(
+    change: changes.Change, concept: values.Concept | None
+) -> tuple[str, ...]:
+    """Lists the columns a structure or meaning change adds.
+
+    Args:
+        change: The change.
+        concept: The changed concept, or None when none is bound.
+
+    Returns:
+        The names of the surveyed columns the schema table does not
+        record, sorted; none when the change cannot be told by
+        columns.
+    """
+    recorded = rows(change, concept)
+    if recorded is None or change.surveyed is None:
         return ()
     return tuple(
         sorted(
-            name
-            for name, kind in recorded.items()
-            if surveyed.get(name) != kind
+            column.name
+            for column in change.surveyed.columns
+            if column.name not in recorded
         )
     )
+
+
+def renamed(
+    change: changes.Change, concept: values.Concept | None
+) -> tuple[str, ...]:
+    """Lists the columns a structure or meaning change renames.
+
+    A column is renamed when it is gone and the survey holds, in its
+    place, a column of the same type the schema table does not
+    record. Its values are still there under the new name, so only
+    a statement that names it breaks; one that reads it through a
+    star reads it still.
+
+    Args:
+        change: The change.
+        concept: The changed concept, or None when none is bound.
+
+    Returns:
+        The recorded names of the renamed columns, sorted.
+    """
+    recorded = rows(change, concept)
+    if recorded is None or change.surveyed is None:
+        return ()
+    surveyed = change.surveyed.columns
+    present = {column.name for column in surveyed}
+    return tuple(
+        sorted(
+            name
+            for (name, (kind, _)), column in zip(recorded.items(), surveyed)
+            if name not in present
+            and column.name not in recorded
+            and column.kind == kind
+        )
+    )
+
+
+def redescribed(recorded: str, declared: str) -> bool:
+    """Reports whether a column's declared description moved.
+
+    The schema table holds the declared description on one line, or
+    a drafted one when none was declared, and may cut a long one
+    short, so a declared description that begins with the recorded
+    text is unchanged. A column that declares none now is never
+    counted: what the table holds may have been drafted.
+
+    Args:
+        recorded: The description the schema table records.
+        declared: The description the source declares now.
+
+    Returns:
+        True when the source declares a description the table does
+        not hold.
+    """
+    said = " ".join(declared.split())
+    if not said:
+        return False
+    return not recorded or not said.startswith(recorded)
+
+
+def named(sql: str, column: str) -> bool:
+    """Reports whether SQL names a column, by its text alone.
+
+    Case does not matter, and a qualified or quoted name counts,
+    but never as part of a longer identifier.
+
+    Args:
+        sql: The SQL text.
+        column: The column's bare name.
+
+    Returns:
+        True when the SQL names the column.
+    """
+    pattern = r"(?<!\w)" + re.escape(column.lower()) + r"(?!\w)"
+    return re.search(pattern, sql.lower()) is not None
 
 
 def mentions(sql: str, name: str) -> bool:
