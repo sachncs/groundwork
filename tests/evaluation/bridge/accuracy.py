@@ -1,11 +1,13 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 """Tests: execution accuracy written as JSON and Markdown."""
 
+import dataclasses
 import json
 import pathlib
 import tempfile
 
 from groundwork.evaluation.bridge import accuracy
+from groundwork.evaluation.bridge import determinism
 from groundwork.evaluation.bridge import report
 from groundwork.evaluation.bridge import solving
 
@@ -208,3 +210,22 @@ def test_write() -> None:
         assert title in written
     assert "12 sound held-out questions" in written
     assert report.cell(None) in written
+    assert loaded["determinism"] is None
+    assert "Determinism" not in written
+
+
+def test_determinism() -> None:
+    """A determinism check is written when it ran."""
+    found = determinism.Determinism(asked=4, identical=2, failed=1)
+    checked = dataclasses.replace(result(), repeated=found)
+    summary = accuracy.summarize(checked)
+    assert summary["determinism"] == {
+        "asked": 4,
+        "identical": 2,
+        "failed": 1,
+        "fraction": 0.6667,
+    }
+    written = accuracy.render(summary)
+    assert "## Determinism" in written
+    assert "2 of 4 sampled prompts" in written
+    assert "(0.667 of those answered); 1 failed" in written

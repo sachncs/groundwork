@@ -1353,6 +1353,15 @@ def test_solve(
         assert ("replies from the cache, 0 from the model" in printed) is (
             not fresh
         )
+    steady = ("--out", "steady", "--repeat", "3")
+    assert run(folder, *argv, *steady, parts=parts) == 0
+    printed = capsys.readouterr().out
+    assert "determinism: 3 of 3 replies identical when asked again" in printed
+    loaded = json.loads(
+        (folder / "steady" / "solve.json").read_text(encoding="utf-8")
+    )
+    assert loaded["determinism"]["fraction"] == 1.0
+    assert run(folder, *argv, "--repeat", "-1", parts=parts) == 2
     assert run(folder, "solve", str(folder / "absent")) == 2
 
 

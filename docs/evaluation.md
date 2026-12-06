@@ -215,9 +215,14 @@ models:
 groundwork solve path/to/corpus --limit 5            # a first chunk
 groundwork solve path/to/corpus --renamed            # everything, resuming
 groundwork solve path/to/corpus --arm bridge --arm table --history ablated
+groundwork solve path/to/corpus --limit 5 --repeat 20  # how steady are replies?
 ```
 
 It writes `solve.json`, holding every trial with the SQL the model wrote, and `solve.md`, the same as tables.
+
+### Determinism
+
+A kept reply stands for the reply the model would give again; `--repeat N` checks that it does. A fair random sample of N distinct prompts the run asked, drawn with `--seed`, is asked of the model again after the run, past the cache, and each reply is compared, character for character, with the first. The report gives how many were asked again, how many replies were identical, how many failed, and the identical share of those answered. Nothing asked again is kept, so the check never changes a later run. A share well below one at temperature 0 says the cache is pinning one draw of a model that varies, and differences between arms smaller than that variation are noise.
 
 ## Product smoke
 
