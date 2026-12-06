@@ -34,10 +34,12 @@ most tokens one reply may hold, sent as the request's maximum output
 tokens, which litellm hands Ollama as "num_predict", so a runaway
 generation stops instead of running on. The deadline is the most
 seconds one turn may take: litellm is given it as its own timeout,
-and the turn is abandoned when it passes. Whatever stops a turn, a
-deadline or the provider failing, is raised as a
-groundwork.core.errors.Error, so a caller that catches the family
-sees every failure of the model and nothing else escapes.
+and the turn is abandoned when it passes. A deadline that passes,
+or an exception of the provider's client or of its transport, is
+raised as a groundwork.core.errors.Error naming the exception's
+kind, so a caller that catches the family sees every failure of the
+model. Any other exception is a bug in the code, never the model's
+failure, and is raised as it is.
 
 The runner that executes a turn is injected. The default, Adk,
 imports google-adk only when it runs, so the library is needed only
@@ -76,6 +78,21 @@ import pydantic
 from groundwork.core import errors
 
 PROVIDERS = frozenset({"gemini", "claude", "anthropic", "litellm"})
+CLIENTS = frozenset(
+    {
+        "aiohttp",
+        "anthropic",
+        "google",
+        "grpc",
+        "httpcore",
+        "httpx",
+        "litellm",
+        "ollama",
+        "openai",
+        "requests",
+        "urllib3",
+    }
+)
 VERTEX = frozenset({"gemini", "claude"})
 EGRESS = frozenset({"deny", "allow"})
 LOCAL = ("ollama/", "ollama_chat/")
@@ -194,6 +211,38 @@ class Serving:
             True when thinking or window is set.
         """
         return self.thinking is not None or self.window is not None
+
+
+def external(error: BaseException) -> bool:
+    """Reports whether an exception is a provider's or its transport's.
+
+    Args:
+        error: The exception.
+
+    Returns:
+        True for an operating system or network error, or one whose
+        class, or any class it derives from, is defined in a
+        provider's client or transport package (CLIENTS); False for
+        anything else, such as a bug in the code.
+    """
+    if isinstance(error, OSError):
+        return True
+    return any(
+        kind.__module__.split(".", 1)[0] in CLIENTS
+        for kind in type(error).__mro__
+    )
+
+
+def fault(error: Exception) -> errors.Error:
+    """Turns a provider's or its transport's exception into an Error.
+
+    Args:
+        error: The exception, one external reports as such.
+
+    Returns:
+        The groundwork error, naming the exception's kind.
+    """
+    return errors.Error(f"the model failed: {type(error).__name__}: {error}")
 
 
 def loopback(endpoint: str) -> bool:
@@ -541,8 +590,9 @@ class Adk:
             groundwork.core.errors.Invalid: The provider's package is
                 missing.
             groundwork.core.errors.Error: The turn ran past the
-                request's deadline, or the provider failed in any
-                other way.
+                request's deadline, or the provider's client or its
+                transport failed.
+            Exception: Any other exception, a bug, raised as it is.
         """
         turn = asyncio.wait_for(self.turn(request), request.deadline)
         try:
@@ -554,7 +604,9 @@ class Adk:
         except errors.Error:
             raise
         except Exception as error:
-            raise errors.Error(f"the model failed: {error!r}") from error
+            if not external(error):
+                raise
+            raise fault(error) from error
 
     def resolve(self, request: Request) -> Any:
         """Chooses the model value an LlmAgent takes.

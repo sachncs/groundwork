@@ -20,10 +20,12 @@ The loop is held to what binds every arm:
   the database holds; nothing derived from a held-out question's SQL
   or hint reaches them;
 * the same failures: a model that fails or runs past its deadline,
-  or a tool that breaks, ends the conversation as a failed trial,
-  never the run. A tool that refuses, such as for a concept that
-  does not exist, answers the model with its reason, as the server's
-  tools do.
+  or a tool whose source or transport fails, ends the conversation
+  as a failed trial, never the run, with the kind of error. A tool
+  that refuses, such as for a concept that does not exist or
+  arguments it does not take, answers the model with its reason, as
+  the server's tools do. Any other exception is a bug in the code,
+  not the model's failure, and stops the run.
 
 Every call is recorded in the trace: the tool, its arguments, the
 tokens charged and whether it was refused or failed. Cached keeps
@@ -44,6 +46,7 @@ import json
 import pathlib
 from collections.abc import Sequence
 
+from groundwork.build import model as models
 from groundwork.core import errors
 from groundwork.evaluation.bridge import context
 from groundwork.evaluation.bridge import memo as memos
@@ -222,6 +225,10 @@ class Tools:
             The answer, and True when the tool refused: an unknown
             tool, arguments it does not take, or a reason of its own,
             such as a concept that does not exist.
+
+        Raises:
+            Exception: The tool raised anything but a groundwork
+                error, which is a bug, not a refusal.
         """
         self.left = min(left, stepping.LIMIT)
         chosen = {tool.__name__: tool for tool in self.functions()}.get(
@@ -234,10 +241,25 @@ class Tools:
         if isinstance(arguments.get("tables"), str):
             arguments["tables"] = [arguments["tables"]]
         try:
+            inspect.signature(chosen).bind(**arguments)
+        except TypeError as failure:
+            return self.refuse(call.name, failure), True
+        try:
             return chosen(**arguments), False
-        except (errors.Error, TypeError) as failure:
-            refusal = f"error: {failure}"
-            return stepping.bound(call.name, [refusal], self.left).text, True
+        except errors.Error as failure:
+            return self.refuse(call.name, failure), True
+
+    def refuse(self, name: str, failure: Exception) -> str:
+        """Writes a tool's refusal, as its answer to the model.
+
+        Args:
+            name: The tool.
+            failure: Why it refused.
+
+        Returns:
+            The excerpt that gives the reason, within what is left.
+        """
+        return stepping.bound(name, [f"error: {failure}"], self.left).text
 
     def search(self, query: str) -> str:
         """Finds the notes whose words best match a query.
@@ -453,6 +475,11 @@ class Agent:
         Returns:
             The model's last text, each call, the tokens charged, and
             why the conversation broke off when it did.
+
+        Raises:
+            Exception: A tool raised what is neither a groundwork
+                error nor a source's or transport's failure: a bug,
+                raised as it is.
         """
         turns = [speakers.Turn(speakers.USER, self.opening(question, schema))]
         trace: list[Step] = []
@@ -479,11 +506,14 @@ class Agent:
                     continue
                 try:
                     text, refused = tools.run(call, self.budget - spent)
-                # A tool that breaks, for any reason, fails this trial
-                # alone; the run goes on.
+                # A source or transport that fails ends this trial
+                # alone; anything else is a bug and stops the run.
                 # pylint: disable-next=broad-exception-caught
                 except Exception as failure:
-                    broke = f"tool {call.name}: {failure!r}"
+                    if not models.external(failure):
+                        raise
+                    kind = type(failure).__name__
+                    broke = f"tool {call.name}: {kind}: {failure}"
                     return Talk("", tuple(trace), spent, broke)
                 tokens = notes.size(text)
                 spent += tokens

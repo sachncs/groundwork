@@ -244,28 +244,43 @@ def test_refusals(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
     assert [step.note for step in talk.steps] == [agent.FAILED] * 3
     answers = [turn.text for turn in script.seen[-1][0] if turn.role == "tool"]
     assert "concept 'shop/ghosts' not found" in answers[0]
-    assert "unexpected keyword" in answers[1]
+    assert "missing a required argument: 'query'" in answers[1]
     assert "no tool named 'guess'" in answers[2]
     assert talk.reply == SQL
 
 
 class Brittle(agent.Tools):
-    """Tools whose search breaks."""
+    """Tools whose search loses its connection."""
 
     def search(self, query: str) -> str:
-        """Breaks.
+        """Fails the way a transport does.
 
         Args:
             query: Ignored.
 
         Raises:
-            RuntimeError: Always.
+            ConnectionError: Always.
         """
-        raise RuntimeError(f"index lost for {query}")
+        raise ConnectionError(f"index lost for {query}")
+
+
+class Buggy(agent.Tools):
+    """Tools whose search has a bug."""
+
+    def search(self, query: str) -> str:
+        """Breaks the way code with a bug does.
+
+        Args:
+            query: Ignored.
+
+        Raises:
+            TypeError: Always.
+        """
+        raise TypeError(f"bad index for {query}")
 
 
 def test_failures(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
-    """A model or a tool that fails ends the talk, never raises.
+    """A failing model or transport ends the talk; a bug is raised.
 
     Args:
         shop: The bundle and the database.
@@ -280,9 +295,13 @@ def test_failures(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
         calls(("values", {"text": QUESTION}), ("search", {"query": "x"}))
     )
     broke = agent.Agent(script).talk(QUESTION, "", brittle)
-    assert broke.failure.startswith("tool search: RuntimeError")
+    assert broke.failure == "tool search: ConnectionError: index lost for x"
     assert [step.name for step in broke.steps] == ["values"]
     assert broke.spent == broke.steps[0].tokens
+    buggy = Buggy(tools.steps, tools.checker)
+    again = Script(calls(("search", {"query": "x"})))
+    with pytest.raises(TypeError, match="bad index"):
+        agent.Agent(again).talk(QUESTION, "", buggy)
 
 
 def test_cached(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:

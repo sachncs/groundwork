@@ -631,13 +631,52 @@ def test_deadline() -> None:
         adk(request)
 
 
+class Buggy(Runner):
+    """A runner with a bug of its own, not the provider's."""
+
+    async def run_async(  # pylint: disable=invalid-name
+        self, **options: Any
+    ) -> AsyncIterator[Any]:
+        """Fails the way code with a bug does.
+
+        Args:
+            **options: The user, session and message.
+
+        Yields:
+            Nothing; it raises first.
+
+        Raises:
+            AttributeError: Always.
+        """
+        del options
+        if self.agent is not None:
+            raise AttributeError("no attribute 'parts'")
+        yield event(True, [])
+
+
+def test_external() -> None:
+    """Only a provider's or a transport's exception is the model's."""
+    outside = type("APIError", (Exception,), {"__module__": "httpx._types"})
+    assert model.external(outside("down"))
+    assert model.external(TimeoutError("late"))
+    assert not model.external(KeyError("parts"))
+    assert str(model.fault(outside("down"))) == (
+        "the model failed: APIError: down"
+    )
+
+
 def test_failed() -> None:
     """A provider's own exception becomes a groundwork error."""
     broken = model.Model(
         "gemini-x", runner=model.Adk(modules(kind=Broken).__getitem__)
     )
-    with pytest.raises(errors.Error, match="connection refused"):
+    with pytest.raises(errors.Error, match="ConnectionError: connection"):
         broken.write("Hi.")
+    buggy = model.Model(
+        "gemini-x", runner=model.Adk(modules(kind=Buggy).__getitem__)
+    )
+    with pytest.raises(AttributeError, match="parts"):
+        buggy.write("Hi.")
     found = modules()
 
     def bare(name: str) -> Any:
