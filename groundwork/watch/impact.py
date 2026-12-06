@@ -11,12 +11,13 @@ targeted evaluation.
 SQL is read by its lineage, traced against the columns the bundle
 records for the change's source, in the dialect a definition's
 runtime names. A change to some columns, such as a dropped or retyped
-column or a broken claim, reaches only statements that read one of
-them; any other change reaches every statement that reads the asset.
-When a definition's computation cannot be traced, because it does not
-parse, names a table the bundle does not describe, or its file cannot
-be read, the lineage its file records stands in, so a column change
-still finds every definition over many tables that reads the column.
+column, a broken claim or a redefined column, reaches only statements
+that read one of them; any other change reaches every statement that
+reads the asset. When a definition's computation cannot be traced,
+because it does not parse, names a table the bundle does not
+describe, or its file cannot be read, the lineage its file records
+stands in, so a column change still finds every definition over many
+tables that reads the column.
 Other SQL that cannot be traced is matched by name instead, so it is
 never silently passed over.
 
@@ -196,7 +197,8 @@ def altered(
 ) -> tuple[str, ...]:
     """Lists the columns a change alters, when only some are.
 
-    A broken change alters the columns of its claims. A structure
+    A broken change alters the columns of its claims, and a
+    redefinition the columns whose values moved. A structure
     change alters the columns it drops or retypes, compared with the
     schema table the concept records, but only when it adds none:
     an added column can change what a star selects or make a bare
@@ -212,6 +214,8 @@ def altered(
     """
     if change.kind is changes.Kind.BROKEN:
         return tuple(sorted({claim.column for claim in change.claims}))
+    if change.kind is changes.Kind.REDEFINED:
+        return tuple(sorted(set(change.columns)))
     if change.kind is not changes.Kind.STRUCTURE:
         return ()
     if change.surveyed is None or concept is None:

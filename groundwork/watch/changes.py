@@ -37,6 +37,8 @@ class Kind(enum.Enum):
         RENAMED: A drop and an add in one run share a structure. It
             is only ever proposed, never applied.
         BROKEN: A data fact the bundle asserts no longer holds.
+        REDEFINED: A column kept its name but its values moved, as
+            when codes are reassigned or units change.
     """
 
     ADDED = "added"
@@ -46,6 +48,7 @@ class Kind(enum.Enum):
     MEANING = "meaning"
     RENAMED = "renamed"
     BROKEN = "broken"
+    REDEFINED = "redefined"
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -65,6 +68,7 @@ class Change:
         fingerprint: The asset's fingerprint now, or None when gone.
         target: For a rename, the asset's proposed new name.
         claims: For a broken change, the claims that no longer hold.
+        columns: For a redefinition, the columns whose values moved.
     """
 
     kind: Kind
@@ -76,3 +80,4 @@ class Change:
     fingerprint: values.Fingerprint | None = None
     target: str | None = None
     claims: tuple[values.Claim, ...] = ()
+    columns: tuple[str, ...] = ()
