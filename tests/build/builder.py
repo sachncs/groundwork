@@ -519,9 +519,17 @@ PAST = (
         "active customers refers to region = 1",
     ),
     mining.Entry(
+        "Count the customers of region 1",
+        "SELECT COUNT(*) FROM customers WHERE region = 1",
+    ),
+    mining.Entry(
         "What is the gross value of each order?",
         "SELECT amount + tax FROM orders",
         "gross value = amount + tax",
+    ),
+    mining.Entry(
+        "List each order with its gross value",
+        "SELECT id, amount + tax FROM orders",
     ),
     mining.Entry(
         "Orders of the customer with card ABCDE1234F",
@@ -617,6 +625,10 @@ def test_discovered() -> None:
         assert set(report.written) >= found
         shelf = bundle.Bundle(root)
         concepts = {concept.path: concept for concept in shelf.load()}
+        assert not any(
+            "North" in str(concepts[path].extensions["computation"])
+            for path in found
+        )
         first = concepts["definitions/shop/active-customers"]
         second = concepts["definitions/shop/active-customers-2"]
         assert first.extensions[discovery.ALTERNATIVES] == [second.path]

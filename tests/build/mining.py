@@ -83,6 +83,49 @@ def test_support() -> None:
     assert (active.uses, active.support) == (2, 1)
 
 
+def test_admit() -> None:
+    """One query alone admits a unit only when the dictionary agrees."""
+    mined = found(
+        Entry(
+            "How many dormant customers are there?",
+            "SELECT COUNT(*) FROM customers WHERE status = 0",
+            "dormant customers refers to status = 0",
+        ),
+        Entry(
+            "Which customers live in Paris?",
+            "SELECT name FROM customers WHERE city = 'Paris'",
+        ),
+        Entry(
+            "Customers in segment 3",
+            "SELECT name FROM customers WHERE segment = 3",
+        ),
+        Entry(
+            "How many customers are in segment 3?",
+            "SELECT COUNT(*) FROM customers WHERE segment = 3",
+        ),
+    )
+    described = {
+        "customers.status": "0 = dormant, 1 = active",
+        "customers.city": "The city of the customer",
+    }
+    admitted, held = mining.admit(mined.values(), described)
+    assert [finding.unit.text for finding in admitted] == [
+        "customers.status = 0",
+        "customers.segment = 3",
+    ]
+    assert [finding.unit.text for finding in held] == [
+        "customers.city = 'Paris'"
+    ]
+    assert not mining.confirmed(mined["customers.status = 0"], {})
+
+
+def test_stem() -> None:
+    """Plurals match their singular; short words and -ss are kept."""
+    assert mining.stem("customers") == "customer"
+    assert mining.stem("bus") == "bus"
+    assert mining.stem("class") == "class"
+
+
 def test_focus() -> None:
     """Each unit of one query is named by its own words."""
     mined = found(

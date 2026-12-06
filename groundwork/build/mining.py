@@ -17,6 +17,14 @@ A phrase that many groups share says little about any of them, so
 the weights are scaled by how rare each phrase is across groups,
 and a longer phrase is preferred to a shorter one it contains.
 
+One past query is one person's choice, and a definition mined from
+it alone is as likely noise as knowledge. admit lets a finding stand
+as a definition only when at least two distinct past queries use it,
+or when the data dictionary confirms it: the description of a column
+it reads names a word of its terms or title that the column's and
+table's own names do not. A finding not admitted is held back, not
+thrown away.
+
 read takes the past questions from a file of JSON objects, one per
 line, with the keys question, sql and evidence. A line whose split
 is anything but "history" is held out and never read, and a line
@@ -52,6 +60,7 @@ from groundwork.core import errors
 from groundwork.core import lineage
 
 HISTORY = "history"
+SUPPORT = 2
 LONGEST = 3
 PHRASES = 9
 ANCHORED = 4.0
@@ -513,3 +522,71 @@ def mine(
             ]
         )
     )
+
+
+def stem(word: str) -> str:
+    """Drops a plural ending, so "customers" matches "customer".
+
+    Args:
+        word: A lowercase word.
+
+    Returns:
+        The word without a trailing "s" when it is longer than three
+        letters and does not end in "ss"; else the word.
+    """
+    if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+        return word[:-1]
+    return word
+
+
+def confirmed(
+    finding: discovery.Finding, described: Mapping[str, str]
+) -> bool:
+    """Reports whether the data dictionary names what a finding defines.
+
+    Args:
+        finding: The finding.
+        described: The description of each qualified column, its
+            documented values included.
+
+    Returns:
+        True when a word of its terms or title, other than a common
+        word or a word of its tables' and columns' names, is a word
+        of the description of a column it reads.
+    """
+    names, _ = vocabulary(finding.unit)
+    spoken = set()
+    for name in (*finding.terms, *finding.phrases[:1]):
+        spoken.update(WORD.findall(name.lower()))
+    wanted = {stem(word) for word in spoken - STOP - names}
+    told = {
+        stem(word)
+        for column in finding.unit.columns
+        for word in WORD.findall(described.get(column, "").lower())
+    }
+    return bool(wanted & told)
+
+
+def admit(
+    found: Iterable[discovery.Finding], described: Mapping[str, str]
+) -> tuple[tuple[discovery.Finding, ...], tuple[discovery.Finding, ...]]:
+    """Separates the findings that stand as definitions from the rest.
+
+    Args:
+        found: The findings mined from past queries.
+        described: The description of each qualified column, its
+            documented values included.
+
+    Returns:
+        The findings admitted, those at least two distinct past
+        queries support or the dictionary confirms, then those held
+        back, each in the order given.
+    """
+    admitted = []
+    held = []
+    for finding in found:
+        if finding.support >= SUPPORT or confirmed(finding, described):
+            admitted.append(finding)
+        else:
+            held.append(finding)
+    return tuple(admitted), tuple(held)

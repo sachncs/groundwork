@@ -707,10 +707,13 @@ class Builder:
         to them; a failure in one does not stop the other. Both see
         the columns the packs' rules mark sensitive, and neither
         drafts a definition that reads one or reads a restricted
-        asset. The packs' redaction patterns are applied to the past
-        questions, their evidence and the column descriptions before
-        any phrase is taken from them, and a definition whose SQL
-        holds text a pattern matches is not drafted.
+        asset. A mined definition is drafted only when mining admits
+        it: enough distinct past queries support it, or the data
+        dictionary confirms it. The packs' redaction patterns are
+        applied to the past questions, their evidence and the column
+        descriptions before any phrase is taken from them, and a
+        definition whose SQL holds text a pattern matches is not
+        drafted.
 
         Args:
             source: The source.
@@ -737,7 +740,9 @@ class Builder:
                     )
                     for entry in steps.past()
                 ]
-                found += mining.mine(entries, tables, spoken, keys, hidden)
+                mined = mining.mine(entries, tables, spoken, keys, hidden)
+                admitted, _ = mining.admit(mined, described(marked))
+                found += admitted
             except Exception as failure:
                 tally.failures.append(
                     Failure(source.name, "", "discovery", describe(failure))
@@ -989,6 +994,25 @@ def scrub(asset: values.Asset, clean: Callable[[str], str]) -> values.Asset:
         for column in asset.columns
     )
     return dataclasses.replace(asset, columns=columns)
+
+
+def described(assets: Sequence[values.Asset]) -> dict[str, str]:
+    """Lists what the data dictionary says of each column.
+
+    Args:
+        assets: A source's assets, marked by the packs' rules and
+            with their descriptions redacted.
+
+    Returns:
+        The description of each qualified column that has one, its
+        documented values included; none of a sensitive column.
+    """
+    return {
+        f"{asset.name}.{column.name}": column.description
+        for asset in assets
+        for column in asset.columns
+        if column.description and not column.sensitive
+    }
 
 
 def guarded(
