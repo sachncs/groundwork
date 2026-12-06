@@ -127,10 +127,13 @@ def tally(trials: Sequence[harness.Trial]) -> dict[str, object]:
 
     Returns:
         The count and each metric's mean, with evidence recovery
-        broken down by outcome.
+        broken down by outcome and the unscored by reason.
     """
     scores = [trial.score for trial in trials]
     outcomes = collections.Counter(score.evidence for score in scores)
+    reasons = collections.Counter(
+        score.reason for score in scores if score.evidence == scoring.UNSCORED
+    )
     scored = outcomes[scoring.HIT] + outcomes[scoring.MISS]
     bridged = [score.bridged for score in scores if score.bridged is not None]
     return {
@@ -150,6 +153,7 @@ def tally(trials: Sequence[harness.Trial]) -> dict[str, object]:
             "unscored": outcomes[scoring.UNSCORED],
             "none": outcomes[scoring.NONE],
             "rate": number(outcomes[scoring.HIT] / scored if scored else None),
+            "reasons": dict(sorted(reasons.items())),
         },
         "bridged": {"count": len(bridged), "recall": number(mean(bridged))},
     }
