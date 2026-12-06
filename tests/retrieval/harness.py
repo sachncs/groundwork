@@ -148,3 +148,16 @@ def test_quiet() -> None:
     alone = harness.Harness(CONCEPTS[:1], ASSETS[1:2])
     assert alone.lookup.index == {}
     assert alone.covers("nowhere") == frozenset()
+
+
+def test_dangling() -> None:
+    """A join through a table no concept binds never breaks the loop."""
+    store = [{"column": "customer", "target": "stores", "field": "id"}]
+    loop = harness.Harness(
+        (table("orders", store), table("customers", store)), ASSETS
+    )
+    gathering = loop.gather("total amount of customers by city", 400)
+    steps = {step.name: step for step in gathering.steps}
+    assert steps["joins"].given == "customers, orders"
+    assert not steps["joins"].found
+    assert gathering.notes
