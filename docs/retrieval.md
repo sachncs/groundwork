@@ -35,7 +35,7 @@ A note is a concept as a reader is shown it, with the columns its text covers. A
 5. **joins** connects the best tables by their shortest path and weighs the tables it passes through and its key columns.
 6. **fill** spends the budget greedily: at each turn it takes a new concept's smallest form, or grows a taken one, whichever adds the most uncovered weight per token, skipping a move that does not fit. Leftover tokens grow the notes taken to fuller forms.
 
-Every table weighs a little, so tokens nothing better claims still show the schema's tables. Every step is recorded with what it was handed, what it found and the tokens its candidates would take. The same question always gathers the same notes.
+The fill shows only the concepts the steps reached: a table no step reached is never shown, however much budget is left, so the loop is scored on what it found, as a ranked list is. Every step is recorded with what it was handed, what it found and the tokens its candidates would take. The same question always gathers the same notes.
 
 ## The external harness
 

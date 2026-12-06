@@ -17,9 +17,10 @@ concepts, then fills the token budget from that tally:
    already overfill the budget;
 5. joins: the shortest join path that connects the best tables, its
    tables and key columns weighed in;
-6. fill: the notes that cover the most weight per token. Every
-   table weighs at least LEAST, so tokens nothing better claims go
-   to the tables no step reached.
+6. fill: the notes that cover the most weight per token, from the
+   concepts the steps reached and nothing else: a table no step
+   reached is never shown, so the loop is held to what it found,
+   as a ranked list is.
 
 Every step is recorded: what it was handed, what it found, and the
 tokens the candidates it leaves would take. No model takes part; the
@@ -56,7 +57,6 @@ DESCRIBED = 0.5
 VALUE = 1.0
 TABLES = 3
 NEAR = 0.5
-LEAST = 0.01
 BACKGROUND = 0.1
 
 
@@ -235,8 +235,6 @@ class Harness:
             if not self.expand(tally) or self.spent(tally) >= budget:
                 break
         self.join(tally)
-        for table in self.graph.tables:
-            tally.lift(f"{table}.{notes.EVERY}", LEAST)
         return self.fill(tally, budget)
 
     def find(self, question: str, read: terms.Terms, tally: Tally) -> None:

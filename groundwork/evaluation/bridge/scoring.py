@@ -20,7 +20,8 @@ its table; any other concept covers none. A table counts as covered,
   larger concepts. Every arm fills the budget the same way (see
   retrieval.budget): the notes that cover the most weight per token,
   each concept weighed by its rank, a table shown as a brief of its
-  columns when its body does not fit. A note covers what its text
+  columns when its body does not fit. No arm pads its budget with
+  tables its retrieval did not reach. A note covers what its text
   shows: a table's columns, or the columns a definition's SQL
   names.
 * Evidence recovery asks whether the first five recover what the
@@ -36,9 +37,9 @@ its table; any other concept covers none. A table counts as covered,
 
 The harness arm retrieves from the bridge arm's own shelf, by
 retrieval's loop of steps rather than one search: its ranked
-concepts are scored like any arm's, and the notes it gathers within
-each budget are scored as the budget recall. It sees the question's
-words and nothing else.
+concepts, those its steps reached, are scored like any arm's, and
+the notes it gathers within each budget are scored as the budget
+recall. It sees the question's words and nothing else.
 
 For example:
 
