@@ -2,6 +2,7 @@
 """Tests: a model writing SQL for each held-out question, per arm."""
 
 import collections
+import dataclasses
 import pathlib
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
@@ -14,11 +15,14 @@ from groundwork.evaluation.bridge import context
 from groundwork.evaluation.bridge import corpus
 from groundwork.evaluation.bridge import harness
 from groundwork.evaluation.bridge import memo
+from groundwork.evaluation.bridge import novelty
+from groundwork.evaluation.bridge import scoring
 from groundwork.evaluation.bridge import shelves
 from groundwork.evaluation.bridge import solving
 from groundwork.evaluation.bridge import speaker
 from tests.build import model as fakes
 from tests.evaluation import bridge
+from tests.evaluation.bridge import agent as agents
 
 SPENT = (
     "SELECT SUM(o.amount) FROM orders AS o JOIN customers AS c"
@@ -475,3 +479,85 @@ def test_agent(folder: pathlib.Path) -> None:
         solving.converse(
             setting, setting.cases[0], None, solving.Models(Solver()), options
         )
+
+
+def probed(source: corpus.Corpus, folder: pathlib.Path) -> str:
+    """Has the reader drive the agent arm through a whole run, ablated.
+
+    Args:
+        source: The corpus.
+        folder: Room for bundles.
+
+    Returns:
+        The text of every turn the reader was shown, of every step
+        of each trace, and of each trial's detail.
+    """
+    reader = agents.Reader()
+    options = solving.Options(
+        arms=(solving.AGENT,),
+        modes=(harness.ABLATED,),
+        budget=100_000,
+        steps=60,
+    )
+    result = solving.run(source, Solver(), options, folder / "w", speak=reader)
+    assert {trial.mode for trial in result.trials} == {harness.ABLATED}
+    traced = [
+        f"{step.name} {step.given} {step.note}"
+        for trial in result.trials
+        for step in trial.trace
+    ]
+    return "\n".join(
+        reader.seen + traced + [trial.detail for trial in result.trials]
+    )
+
+
+def test_sealed(folder: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No held-out SQL or hint reaches the agent arm under ablation.
+
+    A whole run asks the agent arm every question, as solve does,
+    from the bundle built without the question's near past queries.
+    The reader searches, reads every note it finds in full and
+    follows every link. The marker that held-out SQL and hints carry
+    appears in no turn it was shown and in no step of any trace, and
+    neither does any held-out SQL or hint; handed to a build as
+    history, the marker would.
+
+    Args:
+        folder: The corpus and room for bundles.
+        monkeypatch: Hands every build a held-out question, last.
+    """
+    source = corpus.Corpus(folder / "corpus")
+    revealed = scoring.held(source, "shop")
+    shown = probed(source, folder / "sealed")
+    assert "[concept:" in shown and "concept {" in shown
+    assert bridge.CANARY not in shown
+    for record in revealed:
+        assert record.sql not in shown
+        if record.evidence:
+            assert record.evidence not in shown
+    (leaked,) = [
+        dataclasses.replace(record, split=corpus.HISTORY)
+        for record in revealed
+        if bridge.CANARY in record.sql
+    ]
+    subset = harness.subset
+
+    def leaking(
+        mode: str,
+        history: Sequence[corpus.Record],
+        overlap: novelty.Overlap,
+    ) -> tuple[corpus.Record, ...]:
+        """Picks the history as a run does, then adds the leak.
+
+        Args:
+            mode: The condition.
+            history: The past questions.
+            overlap: The question's overlap with them.
+
+        Returns:
+            The history the condition reads, and the leaked question.
+        """
+        return (*subset(mode, history, overlap), leaked)
+
+    monkeypatch.setattr(harness, "subset", leaking)
+    assert bridge.CANARY in probed(source, folder / "leaked")
