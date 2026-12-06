@@ -143,7 +143,7 @@ Each sound question is compared with every past query of its database: the large
 | Link recall @1, @5, @10 | The share of gold columns the first *k* retrieved concepts cover. A definition covers the columns its lineage reads; a table's concept covers every column of its table. |
 | Exact cover @5 | Whether the first five cover every gold column. |
 | Recall at 1000 and 2000 tokens | The same share for the concepts that fit, in rank order, in a budget of whitespace tokens of concept text, equal for every arm, so no arm wins by returning more or larger concepts. |
-| Evidence recovery | Whether a definition among the first five computes the formula the question's evidence states, compared after normalising both. Evidence with no formula that traces is counted as unscored, never guessed. |
+| Evidence recovery | Whether the first five recover what the question's evidence (its hint) names. The hint is read clause by clause: formulas, word functions such as RATIO or DIFF, comparisons inside prose, values the gold SQL compares a column with, and names of columns or tables are resolved over the gold SQL's tables. When it states a formula, a definition among the five must compute one of its normalised predicates, expressions or the comparisons inside them; when it names only columns, the five must cover them. A hint that names nothing is counted as unscored, with the reason (`prose` or `unresolved`), never guessed. |
 | Bridge recall @5 | Link recall over the gold mappings' columns, for questions that name one. |
 
 ### Comparisons and power
