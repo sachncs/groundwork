@@ -62,6 +62,9 @@ def test_summarize(result: harness.Result) -> None:
     assert full[("bridge", "novel")]["count"] == 1
     assert report.dig(full[("bridge", "all")], "evidence", "hit") == 2
     assert report.dig(full[("table", "all")], "evidence", "rate") == 0.0
+    assert report.dig(full[("bridge", "all")], "evidence", "reasons") == {
+        "prose": 1
+    }
     json.dumps(summary)
 
 
