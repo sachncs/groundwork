@@ -154,7 +154,10 @@ class Index:
 
         Returns:
             Each matching concept path with its BM25 score, highest
-            first, ties broken by path.
+            first, ties broken by path. Each score is the correctly
+            rounded sum of its terms' shares, so it never depends on
+            the order the shared terms are met in, and two concepts
+            whose shares are equal tie exactly.
         """
         terms = set(tokenize(query))
         scores = []
@@ -162,15 +165,13 @@ class Index:
             shared = terms & count.keys()
             if not shared:
                 continue
-            total = 0.0
             norm = 1 - LENGTH + LENGTH * self.lengths[path] / self.average
-            for term in shared:
-                hits = count[term]
-                total += (
-                    self.weight(term)
-                    * hits
-                    * (SATURATION + 1)
-                    / (hits + SATURATION * norm)
-                )
+            total = math.fsum(
+                self.weight(term)
+                * count[term]
+                * (SATURATION + 1)
+                / (count[term] + SATURATION * norm)
+                for term in shared
+            )
             scores.append((path, total))
         return sorted(scores, key=lambda pair: (-pair[1], pair[0]))

@@ -1,6 +1,12 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 """Tests: retrieval's own loop, step by step, within a budget."""
 
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
 from groundwork.bundle import definition
 from groundwork.core import values
 from groundwork.retrieval import graph
@@ -85,6 +91,15 @@ CONCEPTS = (
     ),
 )
 QUESTION = "What is the total spend of retail customers in Lisbon?"
+SIDES = {
+    "orchards": ("apple", "blossom", "cider", "pruning", "ladder"),
+    "vineyards": ("grape", "trellis", "wine", "cellar", "barrel"),
+    "pastures": ("cattle", "fence", "hay", "trough", "clover"),
+    "apiaries": ("bee", "hive", "honey", "smoker", "wax"),
+}
+SEEDS = ("0", "1")
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+SCRIPT = "from tests.retrieval import harness; print(harness.ranking())"
 
 
 def made() -> harness.Harness:
@@ -175,3 +190,98 @@ def test_dangling() -> None:
     assert steps["joins"].given == "customers, orders"
     assert not steps["joins"].found
     assert gathering.notes
+
+
+def farm() -> harness.Harness:
+    """Readies the loop over a farm whose sides mirror one another.
+
+    Each side is a table and five definitions over it, titled by
+    ever fewer of the side's five words, so the words weigh apart.
+    Every side's words are spread alike, so the sides tie exactly
+    and only their IDs may order them.
+
+    Returns:
+        The harness.
+    """
+    assets = []
+    concepts = []
+    for name, words in SIDES.items():
+        assets.append(
+            values.Asset(
+                source="farm",
+                name=name,
+                kind="table",
+                columns=(
+                    values.Column("id", "INTEGER", key=True),
+                    values.Column("tonnes", "REAL", "Weight picked."),
+                ),
+            )
+        )
+        concepts.append(
+            values.Concept(
+                path=f"farm/{name}",
+                kind="SQLite Table",
+                title=name,
+                body=f"# {name}",
+                binding=values.Binding("farm", "table", name),
+            )
+        )
+        for place in range(len(words)):
+            concepts.append(
+                values.Concept(
+                    path=f"terms/{name}/{place}",
+                    kind="Attested Computation",
+                    title=" ".join(words[place:]),
+                    extensions={
+                        definition.COMPUTATION: (
+                            f"SELECT SUM(tonnes) FROM {name}"
+                        ),
+                        definition.KEY: {
+                            "source": "farm",
+                            "tables": [name],
+                            "columns": [f"{name}.tonnes"],
+                        },
+                    },
+                )
+            )
+    return harness.Harness(concepts, assets)
+
+
+def ranking() -> str:
+    """Gathers every side's words on the farm, at a few budgets.
+
+    Returns:
+        The ranked candidates, the notes taken and each step's
+        findings at each budget, as JSON.
+    """
+    loop = farm()
+    question = " ".join(word for words in SIDES.values() for word in words)
+    found = []
+    for budget in (40, 200, 2000):
+        gathering = loop.gather(question, budget)
+        found.append(
+            {
+                "ranked": gathering.ranked,
+                "notes": [note.path for note in gathering.notes],
+                "steps": [step.found for step in gathering.steps],
+            }
+        )
+    return json.dumps(found)
+
+
+def test_seeds() -> None:
+    """The same question ranks and fills alike under any hash seed."""
+    runs = [
+        subprocess.run(
+            [sys.executable, "-c", SCRIPT],
+            cwd=ROOT,
+            env={**os.environ, "PYTHONHASHSEED": seed},
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        for seed in SEEDS
+    ]
+    assert runs[0] == runs[1]
+    first = json.loads(runs[0])[-1]["ranked"]
+    assert first[:2] == ["terms/apiaries/0", "farm/apiaries"]
