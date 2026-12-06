@@ -175,6 +175,37 @@ class Fake:
         raise errors.Breach(statement)
 
 
+class Sketching(Fake):
+    """A fake source that also sketches its tables' columns.
+
+    Attributes:
+        sketches: The sketches each asset's next sketch returns.
+        sketched: The asset names sketched so far, in order.
+    """
+
+    def __init__(self, *assets: values.Asset) -> None:
+        """Prepares the source.
+
+        Args:
+            *assets: The assets it holds.
+        """
+        super().__init__(*assets)
+        self.sketches: dict[str, tuple[values.Sketch, ...]] = {}
+        self.sketched: list[str] = []
+
+    def sketch(self, asset: values.Asset) -> Sequence[values.Sketch]:
+        """Returns the sketches set for the asset.
+
+        Args:
+            asset: The asset.
+
+        Returns:
+            Its sketches; none when none are set.
+        """
+        self.sketched.append(asset.name)
+        return self.sketches.get(asset.name, ())
+
+
 def line(asset: str, at: datetime.datetime, source: str = SOURCE) -> str:
     """Writes one drift line as the server logs it.
 

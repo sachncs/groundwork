@@ -9,6 +9,15 @@ identity under an old name a recreation, and a changed hash a change
 of structure or meaning. A removal and an addition that share a
 structure are proposed as a rename instead.
 
+A column can also keep its name and type while its values change
+meaning. When the concept records sketches of its columns' values,
+each is compared with a fresh sketch: with the row count unchanged,
+any change to the values means they were rewritten in place; once
+rows were added or removed, only a move a table's growth would not
+make counts, such as a code vanishing, a code's or the nulls' share
+of rows moving by more than a tenth, or numbers' range changing
+tenfold. Either way the column is redefined.
+
 Typical use:
 
     >>> from groundwork.core import values
@@ -25,8 +34,12 @@ Typical use:
 import dataclasses
 from collections.abc import Mapping, Sequence
 
+from groundwork.bundle import sketches
 from groundwork.core import values
 from groundwork.watch import changes
+
+TOLERANCE = 0.1
+SCALE = 10.0
 
 
 def compare(
@@ -34,6 +47,7 @@ def compare(
     assets: Sequence[values.Asset],
     fingerprints: Mapping[str, values.Fingerprint],
     profiles: Mapping[str, values.Profile],
+    sketched: Mapping[str, Sequence[values.Sketch]] | None = None,
 ) -> tuple[changes.Change, ...]:
     """Classifies every difference between one source and the bundle.
 
@@ -43,6 +57,8 @@ def compare(
         fingerprints: Each surveyed asset's fingerprint, by name.
         profiles: The profile of each asset whose claims were due,
             by name.
+        sketched: The fresh sketches of each asset whose concept
+            records sketches and was due, by name; none by default.
 
     Returns:
         The changes, ordered by asset name and then by kind. Concepts
@@ -80,6 +96,7 @@ def compare(
                     present[name],
                     fingerprints.get(name),
                     profiles.get(name),
+                    (sketched or {}).get(name, ()),
                 )
             )
     order = list(changes.Kind)
@@ -184,6 +201,7 @@ def differences(
     asset: values.Asset,
     fingerprint: values.Fingerprint | None,
     profile: values.Profile | None,
+    fresh: Sequence[values.Sketch] = (),
 ) -> list[changes.Change]:
     """Compares one bound concept with the asset it describes.
 
@@ -192,11 +210,13 @@ def differences(
         asset: The asset as surveyed now.
         fingerprint: The asset's fingerprint now, if computed.
         profile: The profile of its due claims, if any were due.
+        fresh: The asset's columns sketched now, if it was due.
 
     Returns:
         A recreation alone when the identity changed; otherwise any
-        structure and meaning changes; then a broken change when the
-        profile lists claims that no longer hold.
+        structure and meaning changes, then a redefinition when a
+        column it sketched before moved; then a broken change when
+        the profile lists claims that no longer hold.
     """
     found: list[changes.Change] = []
     recorded = concept.binding.fingerprint if concept.binding else None
@@ -233,8 +253,116 @@ def differences(
                 )
             if recorded.meaning != fingerprint.meaning:
                 found.append(change(changes.Kind.MEANING, "meaning changed"))
+    recreated = any(entry.kind is changes.Kind.RECREATED for entry in found)
+    moves = redefinitions(sketches.recorded(concept), fresh)
+    if moves and not recreated:
+        said = ", ".join(f"{column} {why}" for column, why in moves)
+        redefined = change(changes.Kind.REDEFINED, f"values moved: {said}")
+        named = tuple(column for column, _ in moves)
+        found.append(dataclasses.replace(redefined, columns=named))
     if profile is not None and profile.broken:
         columns = ", ".join(claim.column for claim in profile.broken)
         broken = change(changes.Kind.BROKEN, f"claims broken on {columns}")
         found.append(dataclasses.replace(broken, claims=profile.broken))
+    return found
+
+
+def share(part: int, whole: int) -> float:
+    """Divides a count by the rows it is part of.
+
+    Args:
+        part: The count.
+        whole: The rows.
+
+    Returns:
+        The share, or zero when there are no rows.
+    """
+    return part / whole if whole else 0.0
+
+
+def recoded(recorded: values.Sketch, now: values.Sketch) -> bool:
+    """Reports whether a coded column's codes moved.
+
+    Args:
+        recorded: The column's sketch the concept records, with codes.
+        now: Its fresh sketch.
+
+    Returns:
+        True when a recorded code is gone, the column is no longer
+        coded, or a code's share of rows moved by more than the
+        tolerance.
+    """
+    after = dict(now.codes)
+    for code, count in recorded.codes:
+        if code not in after:
+            return True
+        gap = share(after[code], now.rows) - share(count, recorded.rows)
+        if abs(gap) > TOLERANCE:
+            return True
+    return False
+
+
+def rescaled(recorded: values.Sketch, now: values.Sketch) -> bool:
+    """Reports whether a numeric column's range changed scale.
+
+    Args:
+        recorded: The column's sketch the concept records.
+        now: Its fresh sketch.
+
+    Returns:
+        True when both hold numbers and the width of their range grew
+        or shrank by the scale factor or more, as a change of units
+        would make it.
+    """
+    if None in (recorded.low, recorded.high, now.low, now.high):
+        return False
+    before = float(recorded.high or 0) - float(recorded.low or 0)
+    after = float(now.high or 0) - float(now.low or 0)
+    if before <= 0 or after <= 0:
+        return False
+    return after >= before * SCALE or before >= after * SCALE
+
+
+def weigh(recorded: values.Sketch, now: values.Sketch) -> str:
+    """Weighs whether one column's values moved enough to be redefined.
+
+    Args:
+        recorded: The column's sketch the concept records.
+        now: Its fresh sketch.
+
+    Returns:
+        Why the column is redefined, for people, or an empty string
+        when its values did not move materially.
+    """
+    if now.rows == recorded.rows:
+        return "" if now.digest == recorded.digest else "rewritten in place"
+    nulls = share(now.nulls, now.rows) - share(recorded.nulls, recorded.rows)
+    if abs(nulls) > TOLERANCE:
+        return "nulls moved"
+    if recorded.codes and recoded(recorded, now):
+        return "codes moved"
+    if rescaled(recorded, now):
+        return "scale changed"
+    return ""
+
+
+def redefinitions(
+    recorded: Mapping[str, values.Sketch], fresh: Sequence[values.Sketch]
+) -> list[tuple[str, str]]:
+    """Lists the columns whose values moved under an unchanged name.
+
+    Args:
+        recorded: The sketches the concept records, by column.
+        fresh: The columns sketched now.
+
+    Returns:
+        Each redefined column with why, in the fresh sketches' order.
+        A column sketched only once, as after a rename, is skipped.
+    """
+    found = []
+    for now in fresh:
+        before = recorded.get(now.column)
+        why = weigh(before, now) if before is not None else ""
+        if why:
+            found.append((now.column, why))
     return found
