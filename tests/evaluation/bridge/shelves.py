@@ -14,6 +14,7 @@ from groundwork.core import values
 from groundwork.evaluation.bridge import corpus
 from groundwork.evaluation.bridge import scoring
 from groundwork.evaluation.bridge import shelves
+from groundwork.retrieval import lookup
 from tests.evaluation import bridge
 
 
@@ -109,6 +110,9 @@ def test_cached(folder: pathlib.Path) -> None:
     assert store.shelf(file, "harness", past) is looped
     assert store.shelf(file, "harness", past[:2]).harness is not None
     assert len(store.built) == 3 and len(store.lookups) == 1
+    assert not store.skipped()
+    store.lookups[file] = lookup.Lookup(skipped={"t.c": "Timeout: slow"})
+    assert store.skipped() == ("shop t.c: Timeout: slow",)
     again = shelves.Shelves(folder / "shelves")
     rebuilt = again.shelf(file, "bridge", past)
     assert written(rebuilt.root) == written(first.root)

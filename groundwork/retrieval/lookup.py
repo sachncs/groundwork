@@ -10,7 +10,9 @@ value. It reads two places, and nothing else:
 * the data dictionary's listed values, after "Values:" in a
   column's description;
 * a sample of the distinct short text values each column holds,
-  read from the source once, when the lookup is made.
+  read from the source once, when the lookup is made. A column the
+  source refuses or fails to read is skipped and recorded with the
+  reason, so two runs can tell whether they read the same columns.
 
 No vector store and no model: an exact match of folded text.
 
@@ -33,7 +35,7 @@ Typical use:
 
 import dataclasses
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from groundwork.core import errors
 from groundwork.core import seams
@@ -154,12 +156,13 @@ def listings(
 
 def samples(
     source: seams.Source, assets: Iterable[values.Asset], limit: int
-) -> list[tuple[str, list[str], str]]:
+) -> tuple[list[tuple[str, list[str], str]], dict[str, str]]:
     """Reads a sample of the distinct short values of each text column.
 
     Each text column is read once, for at most limit distinct values
     of at most LONGEST characters. A sensitive column is never read,
-    and a column the source refuses to read is skipped.
+    and a column the source refuses, fails or runs out of time to
+    read is skipped.
 
     Args:
         source: The source, read-only.
@@ -167,10 +170,13 @@ def samples(
         limit: The most distinct values read per column.
 
     Returns:
-        Each column read, with its values and the origin "database".
+        Each column read, with its values and the origin "database";
+        and each column skipped, as "<table>.<column>", with the
+        kind of error and its message.
     """
     bounds = values.Limits(rows=limit)
     found = []
+    skipped = {}
     for asset in assets:
         for column in asset.columns:
             if column.sensitive or not textual(column):
@@ -180,13 +186,15 @@ def samples(
                 table=quote(asset.name),
                 longest=LONGEST,
             )
+            name = f"{asset.name}.{column.name}"
             try:
                 receipt = source.query(statement, None, bounds)
-            except errors.Error:
+            except errors.Error as failure:
+                skipped[name] = f"{type(failure).__name__}: {failure}"
                 continue
             read = [str(row[0]) for row in receipt.rows]
-            found.append((f"{asset.name}.{column.name}", read, DATABASE))
-    return found
+            found.append((name, read, DATABASE))
+    return found, skipped
 
 
 class Lookup:
@@ -195,18 +203,25 @@ class Lookup:
     Attributes:
         index: Each folded value with the columns that hold it and
             where each was read, in the order they were added.
+        skipped: Each column that could not be read, as
+            "<table>.<column>", with the reason.
     """
 
     def __init__(
-        self, found: Iterable[tuple[str, Iterable[str], str]] = ()
+        self,
+        found: Iterable[tuple[str, Iterable[str], str]] = (),
+        skipped: Mapping[str, str] | None = None,
     ) -> None:
         """Indexes values columns hold.
 
         Args:
             found: Each column, as "<table>.<column>", with its values
                 and where they were read.
+            skipped: Each column that could not be read, with the
+                reason.
         """
         self.index: dict[str, dict[str, str]] = {}
+        self.skipped = dict(skipped or {})
         for column, held, origin in found:
             self.add(column, held, origin)
 
@@ -240,10 +255,13 @@ class Lookup:
             limit: The most distinct values read per column.
 
         Returns:
-            The lookup; a listed value keeps its dictionary origin.
+            The lookup; a listed value keeps its dictionary origin,
+            and each column the source could not read is recorded
+            as skipped.
         """
         chosen = [asset for asset in assets if not asset.restricted]
-        return cls(listings(chosen) + samples(source, chosen, limit))
+        found, skipped = samples(source, chosen, limit)
+        return cls(listings(chosen) + found, skipped)
 
     def add(
         self, column: str, found: Iterable[str], origin: str = DATABASE

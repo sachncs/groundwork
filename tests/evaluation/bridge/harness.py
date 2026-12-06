@@ -66,6 +66,7 @@ def test_trials(result: harness.Result) -> None:
         ("shop", "t5"),
     }
     assert not result.failures
+    assert not result.skipped
 
 
 def test_novelty(result: harness.Result) -> None:

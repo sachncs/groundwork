@@ -332,6 +332,20 @@ class Shelves:
             self.built[name] = looped(self.built[name], self.lookup(file))
         return self.built[name]
 
+    def skipped(self) -> tuple[str, ...]:
+        """Lists the columns no lookup could read, across the run.
+
+        Returns:
+            Each as "<database> <table>.<column>: <reason>", sorted.
+        """
+        return tuple(
+            sorted(
+                f"{file.stem} {column}: {reason}"
+                for file, lookup in self.lookups.items()
+                for column, reason in lookup.skipped.items()
+            )
+        )
+
     def lookup(self, file: pathlib.Path) -> lookups.Lookup:
         """Reads the values a database's columns hold, once per file.
 

@@ -235,6 +235,8 @@ class Result:
         unrenamed: Each question left out of the renamed runs, as
             its database, id and the reason.
         failures: What any build reported failing, for people.
+        skipped: Each column the value lookup could not read, with
+            its database and the reason.
         repeated: What asking a sample of prompts again found, when
             the determinism check was asked for.
     """
@@ -245,6 +247,7 @@ class Result:
     noisy: int = 0
     unrenamed: tuple[tuple[str, str, str], ...] = ()
     failures: tuple[str, ...] = ()
+    skipped: tuple[str, ...] = ()
     repeated: determinism.Determinism | None = None
 
 
@@ -626,4 +629,5 @@ def run(
                 }
             )
         ),
+        skipped=store.skipped(),
     )

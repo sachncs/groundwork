@@ -123,6 +123,15 @@ def test_gather() -> None:
     } <= shown
     assert gathering.ranked[0] in {"shop/customers", "terms/spend"}
     assert made().gather(QUESTION, 400) == gathering
+    assert steps["values"].given == QUESTION
+
+
+def test_unread() -> None:
+    """The values step records how many columns went unread."""
+    found = lookup.Lookup(skipped={"orders.note": "Timeout: slow"})
+    gathering = harness.Harness(CONCEPTS, ASSETS, found).gather(QUESTION, 400)
+    steps = {step.name: step for step in gathering.steps}
+    assert steps["values"].given == f"{QUESTION} [1 columns unread]"
 
 
 def test_budget() -> None:

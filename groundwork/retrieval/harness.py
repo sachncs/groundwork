@@ -11,7 +11,8 @@ concepts, then fills the token budget from that tally:
    of its rank to itself, to its tables and to the columns a
    definition's SQL names; and the columns whose names or
    dictionary words share the question's words;
-3. values: the columns that hold a value the question names;
+3. values: the columns that hold a value the question names; its
+   record counts the columns the lookup could not read;
 4. expand: the concepts the best ones link to, at half their weight,
    round after round until a round adds nothing or the candidates
    already overfill the budget;
@@ -324,10 +325,12 @@ class Harness:
             table = match.column.split(".", 1)[0]
             tally.lift(match.column, weight)
             tally.lift(f"{table}.{notes.EVERY}", weight)
+        unread = len(self.lookup.skipped)
+        given = f"{question} [{unread} columns unread]" if unread else question
         tally.steps.append(
             Step(
                 "values",
-                question,
+                given,
                 tuple(f"{match.text} -> {match.column}" for match in found),
                 self.spent(tally),
             )

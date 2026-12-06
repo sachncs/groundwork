@@ -171,7 +171,7 @@ groundwork bridge path/to/corpus --history none      # cold start only
 groundwork bridge path/to/corpus --database shop --haystack --replay --out runs/shop
 ```
 
-It writes `bridge.json`, holding every trial, and `bridge.md`, the same as tables.
+It writes `bridge.json`, holding every trial, and `bridge.md`, the same as tables. `bridge.json` also lists under `skipped`, with their count, the columns whose values the lookup could not sample, each with its database and the reason, so two runs can tell whether they read the same columns.
 
 ## Execution accuracy
 
@@ -241,7 +241,7 @@ groundwork solve path/to/corpus --arm bridge --arm table --history ablated
 groundwork solve path/to/corpus --limit 5 --repeat 20  # how steady are replies?
 ```
 
-It writes `solve.json`, holding every trial with the SQL the model wrote, and `solve.md`, the same as tables.
+It writes `solve.json`, holding every trial with the SQL the model wrote, and `solve.md`, the same as tables. Like `bridge.json`, it lists under `skipped` the columns the lookup could not sample.
 
 ### Determinism
 
