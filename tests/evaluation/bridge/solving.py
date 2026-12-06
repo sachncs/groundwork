@@ -256,3 +256,71 @@ def test_unanswered(folder: pathlib.Path) -> None:
     assert len(result.trials) == 2 * 3
     assert all(trial.unanswered() for trial in result.trials)
     assert all("connection refused" in trial.detail for trial in result.trials)
+
+
+class Killed(BaseException):
+    """The run was stopped from outside, as by an interrupt."""
+
+
+class Fragile(Solver):
+    """A solver whose run is killed after a number of replies.
+
+    Attributes:
+        left: How many more replies it writes before the run dies.
+    """
+
+    def __init__(self, left: int) -> None:
+        """Creates the solver.
+
+        Args:
+            left: How many replies it writes before the run dies.
+        """
+        super().__init__()
+        self.left = left
+
+    def write(
+        self, prompt: str, schema: Mapping[str, object] | None = None
+    ) -> str:
+        """Writes like the solver until the run is killed.
+
+        Args:
+            prompt: The prompt.
+            schema: Ignored.
+
+        Returns:
+            What the solver writes.
+
+        Raises:
+            Killed: Its replies are spent.
+        """
+        if not self.left:
+            raise Killed()
+        self.left -= 1
+        return super().write(prompt, schema)
+
+
+def test_killed(folder: pathlib.Path) -> None:
+    """A killed run, started again, asks only what it had not kept.
+
+    The rerun builds its bundles in a new folder, as a rerun of the
+    command does, so the prompts must not depend on where they are.
+
+    Args:
+        folder: The corpus and room for bundles.
+    """
+    source = corpus.Corpus(folder / "corpus")
+    options = solving.Options(renamed=True)
+    clean = Solver()
+    whole = memo.Memo(clean, folder / "whole", {})
+    solving.run(source, whole, options, folder / "clean")
+    fragile = Fragile(7)
+    first = memo.Memo(fragile, folder / "cache", {})
+    with pytest.raises(Killed):
+        solving.run(source, first, options, folder / "first")
+    kept = [text for text in fragile.prompts if "every customer" not in text]
+    again = Solver()
+    second = memo.Memo(again, folder / "cache", {})
+    solving.run(source, second, options, folder / "second")
+    assert 0 < len(kept) == first.misses < whole.misses
+    assert sorted(again.prompts + kept) == sorted(clean.prompts)
+    assert second.misses == whole.misses - first.misses
