@@ -199,14 +199,18 @@ def tables(concepts: Iterable[values.Concept]) -> list[values.Asset]:
         concepts: The bundle's concepts.
 
     Returns:
-        One asset per bound concept, in order; the first concept of
-        an asset wins.
+        One asset per table, in the order first bound; when several
+        concepts bind a table, the first that lists the most columns
+        wins.
     """
     found: dict[str, values.Asset] = {}
     for concept in concepts:
         asset = table(concept)
-        if asset is not None:
-            found.setdefault(asset.name, asset)
+        if asset is None:
+            continue
+        held = found.get(asset.name)
+        if held is None or len(asset.columns) > len(held.columns):
+            found[asset.name] = asset
     return list(found.values())
 
 
@@ -260,6 +264,7 @@ class Steps:
     Attributes:
         harness: The loop whose search, links, forms and lookup the
             steps share.
+        binders: The concepts that bind each table, by its name.
     """
 
     def __init__(self, harness: harnesses.Harness) -> None:
@@ -269,6 +274,12 @@ class Steps:
             harness: Retrieval's loop over the bundle.
         """
         self.harness = harness
+        self.binders: dict[str, list[values.Concept]] = {}
+        for concept in harness.search.concepts.values():
+            if concept.binding is not None:
+                self.binders.setdefault(concept.binding.name, []).append(
+                    concept
+                )
 
     def find(self, path: str, view: View) -> values.Concept:
         """Looks up a concept the caller may see.
@@ -292,18 +303,19 @@ class Steps:
         return concept
 
     def shown(self, name: str, view: View) -> bool:
-        """Reports whether a table's concept is one the caller sees.
+        """Reports whether the caller may see a table's columns.
 
         Args:
             name: The table's name.
             view: Reports whether the caller may see a concept.
 
         Returns:
-            True when a concept binds the table and the caller may
-            see it.
+            True when some concept binds the table and the caller
+            may see every concept that does, so no column is shown
+            from a concept the caller may not see.
         """
-        path = self.harness.graph.tables.get(name)
-        return path is not None and view(self.harness.graph.concepts[path])
+        found = self.binders.get(name, [])
+        return bool(found) and all(view(concept) for concept in found)
 
     def search(
         self,
@@ -333,7 +345,7 @@ class Steps:
         scores = {
             column: self.harness.relevance(column, words)
             for column in self.harness.columns
-            if self.shown(column.split(".", 1)[0], view)
+            if self.shown(column.rsplit(".", 1)[0], view)
         }
         top = max(scores.values(), default=0.0)
         matched = sorted(
@@ -346,7 +358,7 @@ class Steps:
         )[:most]
         assets = self.harness.scribe.assets
         for column in matched:
-            owner, name = column.split(".", 1)
+            owner, name = column.rsplit(".", 1)
             described = {
                 each.name: each.description for each in assets[owner].columns
             }
@@ -476,6 +488,6 @@ class Steps:
         found = [
             f"- {match.text!r} -> {match.column} ({match.origin})"
             for match in self.harness.lookup.find(text)
-            if self.shown(match.column.split(".", 1)[0], view)
+            if self.shown(match.column.rsplit(".", 1)[0], view)
         ]
         return bound("values", found, limit)

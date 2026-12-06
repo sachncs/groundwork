@@ -10,8 +10,12 @@ import pytest
 
 from groundwork.core import errors
 from groundwork.core import values
+from groundwork.retrieval import graph
+from groundwork.retrieval import search
 from groundwork.server import parameters
 from groundwork.server import tools
+from groundwork.sources import sqlite
+from tests.retrieval import checker as checked
 from tests.server import fakes
 
 ADA = fakes.ADA
@@ -312,3 +316,119 @@ def test_drifted() -> None:
             fakes.ORDERS,
             "metrics/pat",
         )
+
+
+def schema(*rows: tuple[str, str, str, str]) -> str:
+    """Writes a table concept's body with a Schema section.
+
+    Args:
+        *rows: Each column's name, type, notes and description.
+
+    Returns:
+        The body, as a build writes it.
+    """
+    lines = "\n".join(
+        f"| `{name}` | {kind} | {notes} | {said} |"
+        for name, kind, notes, said in rows
+    )
+    return (
+        "# Schema\n\n| Column | Type | Notes | Description |\n"
+        f"|---|---|---|---|\n{lines}\n"
+    )
+
+
+def stepped(root: pathlib.Path) -> tools.Tools:
+    """Builds tools whose tables list their columns, over the fakes.
+
+    Ada may read the orders table, not the salaries table. Orders
+    lists salaries, the PAT term and the bonus term as alternatives,
+    and joins salaries; a SQLite source named shop sits beside the
+    warehouse.
+
+    Args:
+        root: An empty folder.
+
+    Returns:
+        The tools.
+    """
+    kit, _, _ = fakes.toolbox(root / "bundle")
+    orders = values.Concept(
+        path="bigquery/acme/sales/orders",
+        kind="BigQuery Table",
+        title="Orders",
+        body=schema(
+            ("id", "INT64", "key", "Order number."),
+            ("state", "STRING", "", "Values: open, shipped"),
+            ("payee", "STRING", "", "Who is paid."),
+        ),
+        binding=fakes.binding(fakes.ORDERS),
+        extensions={
+            graph.ALTERNATIVES: [
+                "bigquery/acme/hr/salaries",
+                "glossary/pat",
+                "glossary/bonus",
+            ],
+            graph.JOINS: [
+                {"column": "payee", "target": fakes.SALARIES, "field": "id"}
+            ],
+        },
+    )
+    salaries = values.Concept(
+        path="bigquery/acme/hr/salaries",
+        kind="BigQuery Table",
+        title="Salaries",
+        body=schema(
+            ("id", "STRING", "key", "Who."),
+            ("grade", "STRING", "", "Values: senior"),
+        ),
+        binding=fakes.binding(fakes.SALARIES),
+    )
+    concepts = [
+        concept
+        for concept in fakes.concepts()
+        if concept.path not in (orders.path, salaries.path)
+    ] + [orders, salaries]
+    shop = checked.source(root)
+    return tools.Tools(
+        search.Search(concepts, fakes.clock),
+        kit.shelf,
+        {**kit.sources, "shop": shop},
+        kit.credentials,
+        kit.limits,
+        kit.visibility,
+    )
+
+
+def test_steps() -> None:
+    """Retrieval's steps show only what the caller may see."""
+    with tempfile.TemporaryDirectory() as folder:
+        kit = stepped(pathlib.Path(folder))
+        reached = kit.expand(ADA, "bigquery/acme/sales/orders").text
+        assert "- glossary/pat (Reference) Profit after tax" in reached
+        assert "salaries" not in reached and "bonus" not in reached
+        for path in ("bigquery/acme/hr/salaries", "nope"):
+            with pytest.raises(errors.Denial, match="not found"):
+                kit.expand(ADA, path)
+        found = kit.values(ADA, "open orders by senior staff").text
+        assert "- 'open' -> acme.sales.orders.state (dictionary)" in found
+        assert "senior" not in found
+        path = kit.joins(ADA, [fakes.ORDERS, fakes.SALARIES, "ghosts"]).text
+        assert "not found: acme.hr.salaries, ghosts" in path
+        assert kit.joins(ADA, [fakes.ORDERS]).text.startswith("nothing")
+        compiled = kit.check(ADA, "shop", "SELECT nme FROM customers")
+        assert "unknown: nme" in compiled.text
+        assert compiled.tokens == len(compiled.text.split())
+        for source, reason in (("warehouse", "cannot compile"), ("x", "no")):
+            with pytest.raises(errors.Invalid, match=reason):
+                kit.check(ADA, source, "SELECT 1")
+        closed = tools.Tools(
+            kit.engine,
+            kit.shelf,
+            kit.sources,
+            None,
+            kit.limits,
+            kit.visibility,
+        )
+        with pytest.raises(errors.Denial, match="credentials"):
+            closed.check(ADA, "shop", "SELECT 1")
+        assert isinstance(kit.sources["shop"], sqlite.Sqlite)
