@@ -1,0 +1,481 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+"""Steps: retrieval's steps, one call at a time, for an outside agent.
+
+The harness drives retrieval's steps in a fixed loop. An outside
+agent, a person's assistant over the server's tools or the solving
+model in the evaluation, drives the very same steps itself: one call
+at a time, in its own order, until it decides it has read enough.
+Each call answers with an Excerpt, compact text whose last line
+states the tokens it takes, so an agent that spends a budget can
+count what it has read:
+
+* search: the concepts a query finds, best first, and the columns
+  whose names or dictionary words share its words;
+* concept: one concept as a note: a brief of a table's columns or
+  of a definition, or its full body;
+* expand: the concepts one concept links to;
+* values: the columns that hold a value a text names;
+* joins: the shortest join path that connects some tables;
+* check: whether a candidate query compiles, reading no row.
+
+Every step that reads the bundle is handed the caller's view of it,
+and shows nothing the view hides: a hidden concept, a column or a
+value of a hidden table, a join path through a hidden table. Asking
+for a hidden concept, or naming a hidden table, reads exactly as
+asking for one that does not exist. No excerpt holds more than its
+limit of tokens; a longer one is cut at a line, saying how many
+lines were left out.
+
+The server holds no survey of its sources, so it reads each table's
+columns back from the Schema section of the table's concept
+(tables); the dictionary's listed values are then the only values
+its lookup holds, and nothing is read from a source but by check, as
+the caller.
+
+Typical use:
+
+    >>> from groundwork.retrieval import steps
+    >>> found = steps.bound("values", ["- 'Lisbon' -> customers.city"])
+    >>> print(found.text)
+    - 'Lisbon' -> customers.city
+    [values: 7 tokens]
+    >>> found.tokens
+    7
+"""
+
+import dataclasses
+import re
+from collections.abc import Callable, Iterable, Sequence
+
+from groundwork.core import errors
+from groundwork.core import values
+from groundwork.retrieval import checker as checkers
+from groundwork.retrieval import harness as harnesses
+from groundwork.retrieval import notes
+from groundwork.retrieval import terms
+
+LIMIT = 400
+SHOWN = 10
+HITS = 50
+WORDS = 12
+CLOSING = 3
+CUT = 6
+SCHEMA = "# Schema"
+CELL = re.compile(r"(?<!\\)\|")
+NOTHING = "nothing found"
+
+View = Callable[[values.Concept], bool]
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Excerpt:
+    """What one step shows an outside agent.
+
+    Attributes:
+        step: The step that answered: "search", "concept", "expand",
+            "values", "joins" or "check".
+        text: The compact text, its last line stating its tokens.
+        tokens: The whitespace tokens the text takes, that line
+            included.
+    """
+
+    step: str
+    text: str
+    tokens: int
+
+
+def everyone(concept: values.Concept) -> bool:
+    """Lets every concept be seen; the view when no caller is named.
+
+    Args:
+        concept: Any concept.
+
+    Returns:
+        True, always.
+    """
+    del concept
+    return True
+
+
+def bound(step: str, lines: Sequence[str], limit: int = LIMIT) -> Excerpt:
+    """Writes a step's lines as an excerpt of at most limit tokens.
+
+    Args:
+        step: The step's name.
+        lines: What it found, one line each, best first.
+        limit: The most whitespace tokens the excerpt may take.
+
+    Returns:
+        The lines that fit, then a line saying how many were left
+        out when any were, then "[<step>: <n> tokens]". A first line
+        too long to fit alone is cut at a word.
+    """
+    room = max(limit - CLOSING - CUT, 1)
+    kept: list[str] = []
+    used = 0
+    for line in lines:
+        cost = notes.size(line)
+        if used + cost > room:
+            if not kept:
+                kept.append(notes.shorten(line, room - 1))
+            left = len(lines) - len(kept)
+            if left:
+                kept.append(f"... {left} more lines left out")
+            break
+        kept.append(line)
+        used += cost
+    body = "\n".join(kept) or NOTHING
+    tokens = notes.size(body) + CLOSING
+    return Excerpt(step, f"{body}\n[{step}: {tokens} tokens]", tokens)
+
+
+def cells(line: str) -> list[str]:
+    """Splits one row of a Markdown table into its cells.
+
+    Args:
+        line: The row, such as "| `id` | INTEGER | key | ... |".
+
+    Returns:
+        Each cell, trimmed, its escaped pipes restored; nothing for
+        a line that is not a row.
+    """
+    text = line.strip()
+    if not text.startswith("|") or not text.endswith("|"):
+        return []
+    return [
+        cell.strip().replace("\\|", "|") for cell in CELL.split(text)[1:-1]
+    ]
+
+
+def table(concept: values.Concept) -> values.Asset | None:
+    """Reads a table's columns back from its concept.
+
+    A built table's concept lists its columns in a Schema section, as
+    a table of name, type, notes and description; the notes mark a
+    key or a sensitive column, and a sensitive column's description
+    is never written.
+
+    Args:
+        concept: Any concept.
+
+    Returns:
+        The asset the concept binds, with the columns its Schema
+        section lists; None for a concept bound to nothing.
+    """
+    binding = concept.binding
+    if binding is None:
+        return None
+    columns = []
+    inside = False
+    for line in concept.body.splitlines():
+        if line.startswith("#"):
+            inside = line.strip() == SCHEMA
+            continue
+        row = cells(line) if inside else []
+        if len(row) != 4 or not row[0].startswith("`"):
+            continue
+        marks = {mark.strip() for mark in row[2].split(",")}
+        columns.append(
+            values.Column(
+                row[0].strip("`"),
+                row[1],
+                row[3],
+                key="key" in marks,
+                sensitive="sensitive" in marks,
+            )
+        )
+    return values.Asset(
+        source=binding.source,
+        name=binding.name,
+        kind=binding.kind,
+        columns=tuple(columns),
+    )
+
+
+def tables(concepts: Iterable[values.Concept]) -> list[values.Asset]:
+    """Reads every bound concept's table back from the bundle.
+
+    Args:
+        concepts: The bundle's concepts.
+
+    Returns:
+        One asset per bound concept, in order; the first concept of
+        an asset wins.
+    """
+    found: dict[str, values.Asset] = {}
+    for concept in concepts:
+        asset = table(concept)
+        if asset is not None:
+            found.setdefault(asset.name, asset)
+    return list(found.values())
+
+
+def heading(concept: values.Concept) -> str:
+    """Writes one line naming a concept for an agent.
+
+    Args:
+        concept: The concept.
+
+    Returns:
+        "- <path> (<kind>) <title>: <description>", the description
+        cut to its first WORDS words.
+    """
+    said = notes.shorten(concept.description, WORDS)
+    head = f"- {concept.path} ({concept.kind}) {concept.title}".rstrip()
+    return f"{head}: {said}" if said else head
+
+
+def check(
+    checker: checkers.Checker,
+    statement: str,
+    credentials: object = None,
+    limit: int = LIMIT,
+) -> Excerpt:
+    """Runs the check step: whether a candidate query compiles.
+
+    Args:
+        checker: Compiles queries against the source, reading no
+            row.
+        statement: The query.
+        credentials: The caller's credentials, which the source
+            compiles it with.
+        limit: The most tokens the excerpt may take.
+
+    Returns:
+        "compiles", or the engine's message and the names it does
+        not know.
+    """
+    outcome = checker.check(statement, credentials)
+    if outcome.valid:
+        return bound("check", ["compiles"], limit)
+    found = [f"does not compile: {outcome.message}"]
+    if outcome.unknown:
+        found.append("unknown: " + ", ".join(outcome.unknown))
+    return bound("check", found, limit)
+
+
+class Steps:
+    """Retrieval's steps over one bundle, for an agent to call.
+
+    Attributes:
+        harness: The loop whose search, links, forms and lookup the
+            steps share.
+    """
+
+    def __init__(self, harness: harnesses.Harness) -> None:
+        """Binds the steps to a harness.
+
+        Args:
+            harness: Retrieval's loop over the bundle.
+        """
+        self.harness = harness
+
+    def find(self, path: str, view: View) -> values.Concept:
+        """Looks up a concept the caller may see.
+
+        Args:
+            path: The concept ID, optionally with a leading "/" or a
+                trailing ".md".
+            view: Reports whether the caller may see a concept.
+
+        Returns:
+            The concept.
+
+        Raises:
+            groundwork.core.errors.Denial: The concept is missing or
+                hidden; the two are worded alike.
+        """
+        clean = path.strip().lstrip("/").removesuffix(".md")
+        concept = self.harness.search.concepts.get(clean)
+        if concept is None or not view(concept):
+            raise errors.Denial(f"concept {clean!r} not found")
+        return concept
+
+    def shown(self, name: str, view: View) -> bool:
+        """Reports whether a table's concept is one the caller sees.
+
+        Args:
+            name: The table's name.
+            view: Reports whether the caller may see a concept.
+
+        Returns:
+            True when a concept binds the table and the caller may
+            see it.
+        """
+        path = self.harness.graph.tables.get(name)
+        return path is not None and view(self.harness.graph.concepts[path])
+
+    def search(
+        self,
+        query: str,
+        view: View = everyone,
+        limit: int = LIMIT,
+        count: int = SHOWN,
+    ) -> Excerpt:
+        """Runs the search step: concepts and columns by their words.
+
+        Args:
+            query: Free text, a concept ID or an asset name.
+            view: Reports whether the caller may see a concept.
+            limit: The most tokens the excerpt may take.
+            count: The most concepts, and the most columns, shown;
+                from 1 to 50.
+
+        Returns:
+            A line for each concept found, best first, then one for
+            each column whose words best meet the query's.
+        """
+        most = min(max(count, 1), HITS)
+        concepts = self.harness.search.concepts
+        hits = self.harness.search.find(query, limit=most, visible=view)
+        found = [heading(concepts[hit.path]) for hit in hits]
+        words = terms.extract(query).words
+        scores = {
+            column: self.harness.relevance(column, words)
+            for column in self.harness.columns
+            if self.shown(column.split(".", 1)[0], view)
+        }
+        top = max(scores.values(), default=0.0)
+        matched = sorted(
+            (
+                column
+                for column, score in scores.items()
+                if top and score / top >= harnesses.FLOOR
+            ),
+            key=lambda column: (-scores[column], column),
+        )[:most]
+        assets = self.harness.scribe.assets
+        for column in matched:
+            owner, name = column.split(".", 1)
+            described = {
+                each.name: each.description for each in assets[owner].columns
+            }
+            said = notes.shorten(described.get(name, ""), WORDS)
+            found.append(f"- column {column}: {said}".rstrip(": "))
+        return bound("search", found, limit)
+
+    def concept(
+        self,
+        path: str,
+        view: View = everyone,
+        full: bool = False,
+        limit: int = LIMIT,
+    ) -> Excerpt:
+        """Runs the concept step: one concept as a note.
+
+        Args:
+            path: The concept ID.
+            view: Reports whether the caller may see a concept.
+            full: True for its full body; else its smallest form: a
+                brief of a table's columns, or a definition's title,
+                description and SQL.
+            limit: The most tokens the excerpt may take.
+
+        Returns:
+            The note's text.
+
+        Raises:
+            groundwork.core.errors.Denial: The concept is missing or
+                hidden.
+        """
+        concept = self.find(path, view)
+        forms = self.harness.scribe.forms(concept)
+        if not forms:
+            return bound("concept", [], limit)
+        chosen = forms[-1] if full else forms[0]
+        return bound("concept", chosen.text.splitlines(), limit)
+
+    def expand(
+        self, path: str, view: View = everyone, limit: int = LIMIT
+    ) -> Excerpt:
+        """Runs the expand step: the concepts one concept links to.
+
+        Args:
+            path: The concept ID to start from.
+            view: Reports whether the caller may see a concept.
+            limit: The most tokens the excerpt may take.
+
+        Returns:
+            A line for each visible concept reached: the tables a
+            definition reads, the tables a table joins, then its
+            alternatives.
+
+        Raises:
+            groundwork.core.errors.Denial: The start is missing or
+                hidden.
+        """
+        concept = self.find(path, view)
+        concepts = self.harness.graph.concepts
+        found = [
+            heading(concepts[other])
+            for other in self.harness.graph.expand(concept.path)
+            if view(concepts[other])
+        ]
+        return bound("expand", found, limit)
+
+    def joins(
+        self,
+        names: Sequence[str],
+        view: View = everyone,
+        limit: int = LIMIT,
+    ) -> Excerpt:
+        """Runs the joins step: the path that connects some tables.
+
+        Args:
+            names: The tables to connect, the most wanted first, in
+                any case.
+            view: Reports whether the caller may see a concept; the
+                path passes only through tables the caller sees.
+            limit: The most tokens the excerpt may take.
+
+        Returns:
+            The tables the path passes through, each join's key
+            pair, the tables no join reaches and the names that are
+            no table the caller sees.
+        """
+        visible = {
+            name.casefold(): name
+            for name in self.harness.graph.tables
+            if self.shown(name, view)
+        }
+        wanted = [
+            visible[name.casefold()]
+            for name in names
+            if name.casefold() in visible
+        ]
+        unknown = [name for name in names if name.casefold() not in visible]
+        route = self.harness.graph.route(wanted, set(visible.values()))
+        found = []
+        if len(route.tables) > 1:
+            found.append("path: " + " -> ".join(route.tables))
+        found += [f"- {left} = {right}" for left, right in route.keys]
+        if route.missing:
+            found.append("no join reaches: " + ", ".join(route.missing))
+        if unknown:
+            found.append("not found: " + ", ".join(unknown))
+        return bound("joins", found, limit)
+
+    # The method is named values, as the step is, so it comes last:
+    # the annotations of any method after it would read it, not the
+    # values module.
+    def values(
+        self, text: str, view: View = everyone, limit: int = LIMIT
+    ) -> Excerpt:
+        """Runs the values step: the columns that hold named values.
+
+        Args:
+            text: A question or a phrase that names values.
+            view: Reports whether the caller may see a concept.
+            limit: The most tokens the excerpt may take.
+
+        Returns:
+            A line for each run of the text's words that a visible
+            table's column holds, with the column and where the
+            value was read: the dictionary or the database.
+        """
+        found = [
+            f"- {match.text!r} -> {match.column} ({match.origin})"
+            for match in self.harness.lookup.find(text)
+            if self.shown(match.column.split(".", 1)[0], view)
+        ]
+        return bound("values", found, limit)

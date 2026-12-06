@@ -5,6 +5,7 @@ import pathlib
 import sqlite3
 import tempfile
 
+from groundwork.core import values
 from groundwork.retrieval import checker
 from groundwork.sources import sqlite
 
@@ -48,6 +49,46 @@ def outcomes(found: checker.Checker) -> None:
     assert found.check("  ") == checker.Outcome(
         False, (), "the query is empty"
     )
+
+
+class Recorder:
+    """A source that compiles everything and keeps who asked.
+
+    Attributes:
+        name: The source's name.
+        asked: Each statement with the credentials it came with.
+    """
+
+    name = "recorder"
+
+    def __init__(self) -> None:
+        """Starts with nothing asked."""
+        self.asked: list[tuple[str, object]] = []
+
+    def query(
+        self, statement: str, credentials: object, limits: values.Limits
+    ) -> values.Receipt:
+        """Records one statement and returns no rows.
+
+        Args:
+            statement: The statement.
+            credentials: The caller's credentials.
+            limits: Ignored.
+
+        Returns:
+            An empty receipt.
+        """
+        del limits
+        self.asked.append((statement, credentials))
+        return values.Receipt(source=self.name, statement=statement)
+
+
+def test_credentials() -> None:
+    """The source compiles a query with the caller's credentials."""
+    recorder = Recorder()
+    found = checker.Checker(recorder)  # type: ignore[arg-type]
+    assert found.check("SELECT 1", "ada").valid
+    assert recorder.asked == [("EXPLAIN SELECT 1", "ada")]
 
 
 def test_unknown() -> None:

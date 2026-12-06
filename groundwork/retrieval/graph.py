@@ -41,7 +41,7 @@ Typical use:
 
 import collections
 import dataclasses
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 
 from groundwork.bundle import definition
 from groundwork.core import values
@@ -193,7 +193,9 @@ class Graph:
             ]
         return [other for other in dict.fromkeys(reached) if other != path]
 
-    def route(self, tables: Sequence[str]) -> Route:
+    def route(
+        self, tables: Sequence[str], within: Collection[str] | None = None
+    ) -> Route:
         """Finds the shortest join path that connects some tables.
 
         The first table starts the path; each next table is joined
@@ -201,6 +203,8 @@ class Graph:
 
         Args:
             tables: The tables to connect, the most wanted first.
+            within: The only tables the path may pass through, such
+                as those a caller may see; None for any table.
 
         Returns:
             The route; a table no join reaches is listed as missing.
@@ -214,7 +218,7 @@ class Graph:
         for table in wanted[1:]:
             if table in reached:
                 continue
-            steps = self.walk(reached, table)
+            steps = self.walk(reached, table, within)
             if steps is None:
                 missing.append(table)
                 continue
@@ -226,13 +230,18 @@ class Graph:
         return Route(tuple(reached), tuple(keys), tuple(missing))
 
     def walk(
-        self, start: Sequence[str], goal: str
+        self,
+        start: Sequence[str],
+        goal: str,
+        within: Collection[str] | None = None,
     ) -> list[tuple[str, str]] | None:
         """Finds the fewest joins from some tables to another.
 
         Args:
             start: The tables already on the path.
             goal: The table to reach.
+            within: The only tables the path may pass through; None
+                for any table.
 
         Returns:
             Each join's key pair, in order from the path to the goal;
@@ -247,6 +256,8 @@ class Graph:
             if table == goal:
                 break
             for other in sorted(self.edges.get(table, {})):
+                if within is not None and other not in within:
+                    continue
                 if other not in before:
                     before[other] = (table, self.edges[table][other])
                     frontier.append(other)

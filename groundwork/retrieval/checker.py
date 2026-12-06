@@ -4,7 +4,8 @@
 Before a query is run, or shown as an answer, the checker asks the
 source to compile it and nothing more: the statement is prefixed
 with EXPLAIN, so the engine plans it without reading a row, through
-the source's own read-only query path. A query that does not compile
+the source's own read-only query path, with the credentials of
+whoever asks. A query that does not compile
 comes back with the engine's message and the columns or tables it
 names that do not exist, so whoever wrote it can fix that name.
 
@@ -83,11 +84,13 @@ class Checker:
         self.source = source
         self.prefix = prefix
 
-    def check(self, statement: str) -> Outcome:
+    def check(self, statement: str, credentials: object = None) -> Outcome:
         """Asks the source to compile one query.
 
         Args:
             statement: The query, one statement.
+            credentials: The caller's credentials, which the source
+                compiles it with; None for a source that needs none.
 
         Returns:
             The outcome. A statement the source refuses, as a write
@@ -97,7 +100,9 @@ class Checker:
         if not text:
             return Outcome(False, (), "the query is empty")
         try:
-            self.source.query(self.prefix + text, None, values.Limits(rows=1))
+            self.source.query(
+                self.prefix + text, credentials, values.Limits(rows=1)
+            )
         except errors.Error as failure:
             message = str(failure)
             return Outcome(False, unknown(message), message)

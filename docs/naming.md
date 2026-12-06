@@ -106,6 +106,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `note` | one concept as a reader is shown it, in one of its forms, with the columns its text covers |
 | `brief` | a table's compact form: some or all of its columns, one short line each |
 | `tally` | the weights retrieval's steps have found for one question, over columns, tables and concepts |
+| `excerpt` | what one retrieval step shows an outside agent: compact text that states the tokens it takes |
 | `gate` | the deploy decision |
 | `report` | the evaluation output |
 | `release` | a deployed revision |

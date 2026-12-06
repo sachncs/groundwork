@@ -112,6 +112,18 @@ def test_route() -> None:
     assert found.route(["orders"]).tables == ("orders",)
 
 
+def test_within() -> None:
+    """A path passes only through the tables it is allowed."""
+    found = graph.Graph(concepts())
+    around = found.route(["orders", "regions"], {"orders", "regions"})
+    assert around.tables == ("orders",)
+    assert around.missing == ("regions",)
+    through = found.route(
+        ["orders", "regions"], {"orders", "customers", "regions"}
+    )
+    assert through.tables == ("orders", "customers", "regions")
+
+
 def test_paired() -> None:
     """Only one column on each of two tables makes a key pair."""
     assert graph.paired(["b.x", "a.y"]) == ("a.y", "b.x")
