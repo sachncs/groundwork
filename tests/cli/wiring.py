@@ -670,7 +670,7 @@ def test_history() -> None:
 
 
 def test_steps() -> None:
-    """Mining and the dictionary step are switched per source."""
+    """Mining, the dictionary and sketches are switched per source."""
     with tempfile.TemporaryDirectory() as folder:
         root = pathlib.Path(folder)
         history = root / "history.jsonl"
@@ -704,10 +704,18 @@ def test_steps() -> None:
                     "history": {"path": str(history), "database": "bank"},
                 },
                 {"name": "quiet", "kind": "sqlite", "path": "quiet.sqlite"},
+                {
+                    "name": "drawn",
+                    "kind": "sqlite",
+                    "path": "drawn.sqlite",
+                    "sketch": True,
+                },
             ]
         )
         chosen = wiring.steps(settings, {})
-        assert set(chosen) == {"shop", "bank", "named"}
+        assert set(chosen) == {"shop", "bank", "named", "drawn"}
+        assert chosen["drawn"].sketch and not chosen["drawn"].dictionary
+        assert not chosen["shop"].sketch
         shop, bank, named = chosen["shop"], chosen["bank"], chosen["named"]
         assert shop.past is not None and not shop.dictionary
         assert [entry.sql for entry in shop.past()] == ["SELECT 1"]

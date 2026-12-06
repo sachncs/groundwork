@@ -309,6 +309,9 @@ class Source(pydantic.BaseModel, extra="forbid", frozen=True):
             "history" mines past questions from history.path, and
             "dictionary" proposes them from the data dictionary,
             value profiles and keys. Each is switched alone.
+        sketch: True to record, at build, a sketch of every column's
+            values in each table's concept, so watch can tell when a
+            column keeps its name but changes what it holds.
         project: The project of a logs source.
         logs: Log names to survey.
         prefixes: Storage prefixes to survey.
@@ -330,6 +333,7 @@ class Source(pydantic.BaseModel, extra="forbid", frozen=True):
     datasets: tuple[str, ...] = ()
     history: History = History()
     discover: tuple[Literal["history", "dictionary"], ...] = ()
+    sketch: bool = False
     project: str | None = None
     logs: tuple[str, ...] = ()
     prefixes: tuple[str, ...] = ()
