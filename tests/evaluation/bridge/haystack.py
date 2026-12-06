@@ -66,6 +66,7 @@ def test_synonym(folder: pathlib.Path) -> None:
     row = connection.execute("SELECT * FROM customers WHERE id = 1").fetchone()
     connection.close()
     assert set(row[4:]) <= set(row[:4])
+    assert stack.file.stat().st_size < 2 * len(before) + 65536
     again = haystack.inject(file, folder / "two", "synonym", 2, seed=7)
     assert columns(again.file) == found
 

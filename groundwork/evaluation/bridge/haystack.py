@@ -15,8 +15,9 @@ Decoys come in two kinds, measured apart:
 * "stale" decoys are deprecated copies of real columns, named with an
   "_old" or "_v2" suffix and described as superseded.
 
-Each decoy holds a copy of a real column's values, so its data is
-plausible, and is described in the copy's data dictionary. A table
+Each decoy is a virtual generated column that reads a real column's
+values, so its data is plausible while the copy stores no more rows
+than the original, and it is described in the copy's data dictionary. A table
 takes decoys only up to SQLite's column limit; inject reports how
 many it actually added.
 
@@ -230,7 +231,7 @@ def inject(
 ) -> Stack:
     """Copies a database and injects decoy columns into the copy.
 
-    Decoys are spread over the tables in turn, each copying a real
+    Decoys are spread over the tables in turn, each reading a real
     column of its table chosen at random.
 
     Args:
@@ -287,14 +288,9 @@ def inject(
                 connection.execute(
                     f"ALTER TABLE {sqlite.quote(table)} ADD COLUMN"
                     f" {sqlite.quote(decoy)} {column.kind}"
+                    f" GENERATED ALWAYS AS ({sqlite.quote(column.name)})"
+                    " VIRTUAL"
                 )
-            assignments = ", ".join(
-                f"{sqlite.quote(decoy)} = {sqlite.quote(column.name)}"
-                for decoy, column, _ in decoys
-            )
-            connection.execute(
-                f"UPDATE {sqlite.quote(table)} SET {assignments}"
-            )
             note(
                 target.parent / sqlite.FOLDER,
                 table,
