@@ -1073,8 +1073,9 @@ def steps(
 
     Returns:
         The steps of every source that opted in to one: drafting
-        metrics from BigQuery history, mining past questions, and
-        proposing definitions from the data dictionary, by name.
+        metrics from BigQuery history, mining past questions,
+        proposing definitions from the data dictionary, and
+        sketching its columns' values, by name.
     """
     read = history(settings, found)
     chosen: dict[str, builders.Steps] = {}
@@ -1085,9 +1086,9 @@ def steps(
                 mining.read, pathlib.Path(entry.history.path), database(entry)
             )
         proposing = "dictionary" in entry.discover
-        if entry.name in read or past is not None or proposing:
+        if entry.name in read or past is not None or proposing or entry.sketch:
             chosen[entry.name] = builders.Steps(
-                read.get(entry.name), past, proposing
+                read.get(entry.name), past, proposing, entry.sketch
             )
     return chosen
 
