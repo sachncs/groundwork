@@ -197,7 +197,7 @@ Accuracy for every arm, history condition and variant, for all, novel and near q
 
 ### Resuming and cost
 
-Every reply is kept on disk, under `--cache`, in a file named by the SHA-256 of the model, the provider, temperature, thinking switch, window and reply cap (the cap only when it is set), and the prompt. The deadline is not part of the name: a reply that came in time is the same whatever the deadline was. Each model keeps its own folder and a kept reply is used only for the model it records, so replies are never shared between models. A failed call keeps nothing. A run can so be stopped at any point and started again, and `--limit N` asks only the first N sound questions per database, so a long run can grow in chunks: each rerun asks the model only what it has not answered.
+Every reply is kept on disk, under `--cache`, in a file named by the SHA-256 of the model, the provider, temperature, thinking switch, window and reply cap (the cap only when it is set), and the prompt. The deadline is not part of the name: a reply that came in time is the same whatever the deadline was. Each model keeps its own folder and a kept reply is used only for the model it records, so replies are never shared between models. A failed call keeps nothing. A run can so be stopped at any point and started again: the same command asks the model only the prompts it holds no reply for, the unanswered ones among them. A prompt does not depend on the output folder, so a rerun into a new `--out` resumes too. `--limit N` asks only the first N sound questions per database, so a long run can grow in chunks: each rerun asks the model only what it has not answered.
 
 ```sh
 # groundwork.yaml
