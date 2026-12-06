@@ -148,7 +148,7 @@ x-groundwork-alternatives:      # only when its words also name another unit
 - definitions/shop/active-customers-2
 ```
 
-A value a past query filtered on belongs to its column more than to a concept of its own. So every unit mining finds, admitted or not, is also listed under `# Past uses` in the concept of each table whose columns it reads, the best supported first and at most twelve, and its title phrase joins that concept's tags: a question that touches the column then finds the table with its values, whether or not the unit stands as a definition.
+A value a past query filtered on belongs to its column more than to a concept of its own. So every unit mining finds, admitted or not, is also listed under `# Past uses` in the concept of each table whose columns it reads, with its title phrase and its support in brackets, the best supported first and at most six so the table's concept stays small, and its title phrase joins that concept's tags: a question that touches the column then finds the table with its values, whether or not the unit stands as a definition.
 
 Units that read a sensitive column or a restricted asset are never written, and the packs' redaction patterns are applied to questions, evidence and descriptions before any phrase is taken from them.
 

@@ -230,9 +230,9 @@ def test_annotate() -> None:
     )
     assert noted.body == (
         "# Customers\n\n# Past uses\n\n"
-        '- `customers.status = 1`, as "active", in 2 past queries\n'
-        "- `customers.name = 'x'`, in 1 past query\n"
-        '- `customers.region = 3`, as "north", in 1 past query\n'
+        "- `customers.status = 1`: active (2)\n"
+        "- `customers.name = 'x'` (1)\n"
+        "- `customers.region = 3`: north (1)\n"
     )
     assert noted.tags == ("people", "active", "north")
     assert discovery.annotate(table, [discovery.Finding(PATH)]) is table

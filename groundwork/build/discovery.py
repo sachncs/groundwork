@@ -67,7 +67,7 @@ HISTORY = "history"
 DICTIONARY = "dictionary"
 QUESTIONS = 5
 TAGS = 8
-USES = 12
+USES = 6
 LENGTH = 60
 UNSAFE = re.compile(r"[^a-z0-9]+")
 NOUNS = {
@@ -414,9 +414,10 @@ def annotate(
     Returns:
         The concept with a "# Past uses" section, one bullet per
         unit other than a path that reads a column of the table, the
-        best supported first and at most twelve, and with the title
-        phrase of each added to its tags; the same concept when it is
-        bound to nothing or no unit reads its table.
+        best supported first and at most six, each with its title
+        phrase and its support in brackets, and with the title
+        phrase of each added to its tags; the same concept when it
+        is bound to nothing or no unit reads its table.
     """
     if concept.binding is None:
         return concept
@@ -437,12 +438,11 @@ def annotate(
     lines = ["# Past uses", ""]
     named = []
     for finding in chosen:
-        plural = "query" if finding.support == 1 else "queries"
         line = f"- `{finding.unit.text}`"
         if finding.phrases and finding.phrases[0] != label(finding.unit):
-            line += f', as "{finding.phrases[0]}"'
+            line += f": {finding.phrases[0]}"
             named.append(finding.phrases[0])
-        lines.append(f"{line}, in {finding.support} past {plural}")
+        lines.append(f"{line} ({finding.support})")
     return dataclasses.replace(
         concept,
         body=concept.body + "\n" + "\n".join(lines) + "\n",
