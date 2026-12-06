@@ -187,6 +187,39 @@ class Profile:
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
+class Sketch:
+    """A summary of one column's values, recorded to see them move.
+
+    A column can keep its name and type while what it holds changes
+    meaning: codes reassigned, units changed, values remapped. The
+    sketch is what the bundle remembers of the values themselves, so
+    a later sketch of the same column shows the change. It holds no
+    value in the clear but numbers' bounds.
+
+    Attributes:
+        column: The column's name.
+        rows: How many rows the table held.
+        nulls: How many of them held no value.
+        distinct: How many distinct values the column held.
+        digest: The hash of every distinct value with its count.
+        low: The smallest value, when every value is a number.
+        high: The largest value, when every value is a number.
+        codes: When the column held few distinct values, the short
+            hash of each with its count, in the source's order;
+            empty otherwise.
+    """
+
+    column: str
+    rows: int
+    nulls: int
+    distinct: int
+    digest: str
+    low: float | None = None
+    high: float | None = None
+    codes: tuple[tuple[str, int], ...] = ()
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
 class Binding:
     """The link from a concept to the asset it describes.
 
