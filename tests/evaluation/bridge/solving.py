@@ -4,7 +4,7 @@
 import collections
 import pathlib
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 
 import pytest
 
@@ -15,6 +15,7 @@ from groundwork.evaluation.bridge import corpus
 from groundwork.evaluation.bridge import harness
 from groundwork.evaluation.bridge import memo
 from groundwork.evaluation.bridge import solving
+from groundwork.evaluation.bridge import speaker
 from tests.build import model as fakes
 from tests.evaluation import bridge
 
@@ -331,3 +332,97 @@ def test_killed(folder: pathlib.Path) -> None:
     assert 0 < len(kept) == first.misses < whole.misses
     assert sorted(again.prompts + kept) == sorted(clean.prompts)
     assert second.misses == whole.misses - first.misses
+
+
+class Explorer:
+    """A stand-in model that searches first, then answers as Solver.
+
+    Attributes:
+        name: The model's name.
+        seen: The text of every turn it was shown.
+    """
+
+    name = "ollama/solver"
+
+    def __init__(self) -> None:
+        """Starts having seen nothing."""
+        self.seen: list[str] = []
+
+    def __call__(
+        self,
+        turns: Sequence[speaker.Turn],
+        tools: Sequence[speaker.Function],
+    ) -> speaker.Turn:
+        """Calls search and values once, then writes a query.
+
+        Args:
+            turns: The conversation so far.
+            tools: The tools offered.
+
+        Returns:
+            The calls, then the right query for the spending question
+            only when the tools said what active means, a fixed one
+            for the open orders question, a broken one otherwise.
+
+        Raises:
+            groundwork.core.errors.Error: The question names every
+                customer, which this model cannot bear.
+        """
+        self.seen += [turn.text for turn in turns]
+        question = turns[0].text.split("Question: ")[1].split("\n")[0]
+        if "every customer" in question:
+            raise errors.Error("the model is down")
+        answered = [turn.text for turn in turns if turn.role == speaker.TOOL]
+        if tools and not answered:
+            return speaker.Turn(
+                speaker.MODEL,
+                calls=(
+                    speaker.Call("search", {"query": question}),
+                    speaker.Call("values", {"text": question}),
+                ),
+            )
+        if "spent by active" in question:
+            if "status = 1" in "\n".join(answered):
+                return speaker.Turn(speaker.MODEL, f"```sql\n{SPENT}\n```")
+            return speaker.Turn(
+                speaker.MODEL, "SELECT SUM(amount) FROM orders"
+            )
+        if "open order" in question:
+            return speaker.Turn(speaker.MODEL, LATEST)
+        return speaker.Turn(speaker.MODEL, "SELECT nope")
+
+
+def test_agent(folder: pathlib.Path) -> None:
+    """The agent arm talks through each question once per condition.
+
+    Args:
+        folder: The corpus and room for bundles.
+    """
+    source = corpus.Corpus(folder / "corpus")
+    options = solving.Options(arms=(solving.AGENT,), budget=300, steps=4)
+    with pytest.raises(errors.Invalid, match="takes tools"):
+        solving.run(source, Solver(), options, folder / "w")
+    explorer = Explorer()
+    result = solving.run(
+        source, Solver(), options, folder / "w", speak=explorer
+    )
+    assert len(result.trials) == 3 * 3
+    assert {trial.arm for trial in result.trials} == {"agent"}
+    found = outcomes(result)
+    for mode in harness.MODES:
+        assert found[("t2", "agent", mode, "original")] == "correct"
+        assert found[("t5", "agent", mode, "original")] == "unanswered"
+    for trial in result.trials:
+        if trial.name == "t5":
+            assert trial.detail == "model: the model is down"
+            assert not trial.trace
+            continue
+        assert [step.name for step in trial.trace] == ["search", "values"]
+        assert 0 < trial.spent == sum(step.tokens for step in trial.trace)
+        assert trial.spent <= 300
+    assert bridge.CANARY not in "\n".join(explorer.seen)
+    setting = solving.original(harness.stage(source, "shop"), options)
+    with pytest.raises(errors.Invalid, match="bundle and a speaker"):
+        solving.converse(
+            setting, setting.cases[0], None, solving.Models(Solver()), options
+        )

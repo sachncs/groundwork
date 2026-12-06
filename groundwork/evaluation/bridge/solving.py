@@ -13,6 +13,13 @@ The bridge and harness arms run once per history condition, from the
 bundle the bridge harness builds: from no past query, from all of
 them, or from all but those near the question.
 
+The agent arm runs once per history condition too, over the same
+bundle: there the model is handed the schema and retrieval's steps as
+tools instead of notes, calls them in its own order within the same
+budget and a cap on its calls, and ends with its query (see agent).
+Each call is kept in the trial's trace. It needs a speaker, a model
+that takes turns with tools, and runs only when asked for.
+
 On request each database is also renamed (see rename): its tables
 and columns become tokens, its gold SQL, history and dictionary are
 rewritten to match, and the bare and bridge arms run again on the
@@ -39,6 +46,7 @@ from collections.abc import Callable, Sequence
 
 from groundwork.core import errors
 from groundwork.core import seams
+from groundwork.evaluation.bridge import agent
 from groundwork.evaluation.bridge import context
 from groundwork.evaluation.bridge import corpus as corpora
 from groundwork.evaluation.bridge import determinism
@@ -48,13 +56,16 @@ from groundwork.evaluation.bridge import harness
 from groundwork.evaluation.bridge import novelty
 from groundwork.evaluation.bridge import rename
 from groundwork.evaluation.bridge import shelves
+from groundwork.evaluation.bridge import speaker as speakers
 from groundwork.sources import sqlite
 
 ORIGINAL = "original"
 RENAMED = "renamed"
 VARIANTS = (ORIGINAL, RENAMED)
 RENAMES = (context.BARE, context.BRIDGE, context.HARNESS)
-MINES = shelves.MINES
+AGENT = agent.AGENT
+ARMS = (*context.ARMS, AGENT)
+MINES = (*shelves.MINES, AGENT)
 UNANSWERED = "unanswered"
 OUTCOMES = (*execution.OUTCOMES, UNANSWERED)
 
@@ -64,13 +75,17 @@ class Options:
     """What one solving run asks.
 
     Attributes:
-        arms: The arms, from context.ARMS.
-        modes: The bridge and harness arms' history conditions,
-            from harness.MODES.
+        arms: The arms, from ARMS; the agent arm only when asked
+            for.
+        modes: The bridge, harness and agent arms' history
+            conditions, from harness.MODES.
         databases: The databases to ask about; all when empty.
         renamed: True to run the bare, bridge and harness arms on a
             renamed copy as well.
-        budget: The whitespace tokens every arm's notes share.
+        budget: The whitespace tokens every arm's notes share; the
+            agent arm's tool answers share as many.
+        steps: The most tool calls the agent arm's model may make
+            for one question.
         deadline: The most seconds a query may run.
         limit: The most sound questions asked per database, in file
             order; zero for all.
@@ -84,6 +99,7 @@ class Options:
     databases: tuple[str, ...] = ()
     renamed: bool = False
     budget: int = context.BUDGET
+    steps: int = agent.STEPS
     deadline: float = execution.DEADLINE
     limit: int = 0
     seed: int = 7
@@ -110,9 +126,12 @@ class Trial:
         outcome: "correct", "wrong", "error" or "timeout" as
             execution rules; "unanswered" when the model gave no
             reply.
-        spent: The whitespace tokens the arm's notes took.
+        spent: The whitespace tokens the arm's notes took, or the
+            agent arm's tool answers.
         sql: The query the model wrote.
         detail: Why it failed, for people.
+        trace: Each tool call the agent arm's model made, in order;
+            empty for every other arm.
     """
 
     database: str
@@ -128,6 +147,7 @@ class Trial:
     spent: int = 0
     sql: str = ""
     detail: str = ""
+    trace: tuple[agent.Step, ...] = ()
 
     def correct(self) -> bool:
         """Reports whether the query returned the gold rows.
@@ -145,6 +165,21 @@ class Trial:
             a rerun asks it again.
         """
         return self.outcome == UNANSWERED
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Models:
+    """The models a run asks.
+
+    Attributes:
+        writer: Writes one query from a prompt, for every arm but
+            the agent.
+        speak: Takes the agent arm's turns with tools; None when no
+            agent arm runs.
+    """
+
+    writer: seams.Writer
+    speak: speakers.Speak | None = None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -341,7 +376,7 @@ def ask(
     case: Case,
     pair: tuple[str, str],
     shelf: shelves.Shelf | None,
-    writer: seams.Writer,
+    models: Models,
     options: Options,
 ) -> Trial:
     """Asks the model one question through one arm and rules on it.
@@ -352,34 +387,25 @@ def ask(
         pair: The arm and the history condition its bundle was
             built under.
         shelf: The arm's bundle; None for the evidence and bare arms.
-        writer: The model.
-        options: What to run; its budget and deadline apply.
+        models: The model, as a writer and as a speaker.
+        options: What to run; its budget, step cap and deadline
+            apply.
 
     Returns:
         The trial. A model that fails, or runs past its deadline,
-        leaves it unanswered, with the reason as its detail.
+        or a tool that breaks, leaves it unanswered, with the reason
+        as its detail.
     """
     arm, mode = pair
     record = case.settled.record
-    shown = context.gather(
-        arm,
-        record.question,
-        setting.schema,
-        shelf,
-        record.evidence,
-        options.budget,
-    )
     read = harness.subset(mode, setting.history, case.overlap)
     kept = {past.name for past in read} if arm in MINES else set()
     near = bool(set(case.overlap.near) & kept)
-    try:
-        reply = writer.write(shown.prompt(record.question))
-    except errors.Error as failure:
-        tried = execution.Attempt("", UNANSWERED, f"model: {failure}")
+    trace: tuple[agent.Step, ...] = ()
+    if arm == AGENT:
+        tried, spent, trace = converse(setting, case, shelf, models, options)
     else:
-        tried = execution.attempt(
-            setting.file, reply, case.rows, case.sort, options.deadline
-        )
+        tried, spent = write(setting, case, arm, shelf, models.writer, options)
     return Trial(
         database=setting.database,
         name=record.name,
@@ -391,16 +417,100 @@ def ask(
         shape=case.settled.shape,
         difficulty=record.difficulty,
         outcome=tried.outcome,
-        spent=shown.spent,
+        spent=spent,
         sql=tried.sql,
         detail=tried.detail,
+        trace=trace,
     )
+
+
+def write(
+    setting: Setting,
+    case: Case,
+    arm: str,
+    shelf: shelves.Shelf | None,
+    writer: seams.Writer,
+    options: Options,
+) -> tuple[execution.Attempt, int]:
+    """Has the model write its query from an arm's context.
+
+    Args:
+        setting: The database variant.
+        case: The question.
+        arm: Any arm but the agent.
+        shelf: The arm's bundle; None for the evidence and bare arms.
+        writer: The model.
+        options: What to run; its budget and deadline apply.
+
+    Returns:
+        The attempt, and the tokens the arm's notes took. A model
+        that fails leaves the question unanswered.
+    """
+    record = case.settled.record
+    shown = context.gather(
+        arm,
+        record.question,
+        setting.schema,
+        shelf,
+        record.evidence,
+        options.budget,
+    )
+    try:
+        reply = writer.write(shown.prompt(record.question))
+    except errors.Error as failure:
+        tried = execution.Attempt("", UNANSWERED, f"model: {failure}")
+    else:
+        tried = execution.attempt(
+            setting.file, reply, case.rows, case.sort, options.deadline
+        )
+    return tried, shown.spent
+
+
+def converse(
+    setting: Setting,
+    case: Case,
+    shelf: shelves.Shelf | None,
+    models: Models,
+    options: Options,
+) -> tuple[execution.Attempt, int, tuple[agent.Step, ...]]:
+    """Has the model drive retrieval's steps, then write its query.
+
+    Args:
+        setting: The database variant.
+        case: The question.
+        shelf: The bundle the bridge arm built under the condition.
+        models: The model; its speaker takes the turns.
+        options: What to run; its budget, step cap and deadline
+            apply.
+
+    Returns:
+        The attempt, the tokens the tools' answers took, and each
+        call. A model that fails, or a tool that breaks, leaves the
+        question unanswered.
+
+    Raises:
+        groundwork.core.errors.Invalid: There is no bundle or no
+            speaker.
+    """
+    if shelf is None or models.speak is None:
+        raise errors.Invalid("the agent arm needs a bundle and a speaker")
+    tools = agent.Tools.over(shelf, setting.file)
+    talker = agent.Agent(models.speak, options.budget, options.steps)
+    record = case.settled.record
+    talk = talker.talk(record.question, setting.schema, tools)
+    if talk.failure:
+        tried = execution.Attempt("", UNANSWERED, talk.failure)
+    else:
+        tried = execution.attempt(
+            setting.file, talk.reply, case.rows, case.sort, options.deadline
+        )
+    return tried, talk.spent, talk.steps
 
 
 def solve(
     setting: Setting,
     pairs: Sequence[tuple[str, str]],
-    writer: seams.Writer,
+    models: Models,
     store: shelves.Shelves,
     options: Options,
     tell: Callable[[Trial], None],
@@ -410,7 +520,7 @@ def solve(
     Args:
         setting: The database variant.
         pairs: Each arm with the history condition it runs under.
-        writer: The model.
+        models: The model, as a writer and as a speaker.
         store: Where bundles are built.
         options: What to run.
         tell: Called with each trial as it is ruled on.
@@ -422,11 +532,12 @@ def solve(
     for arm, mode in pairs:
         for case in setting.cases:
             shelf = None
-            if arm in shelves.ARMS:
+            if arm in shelves.ARMS or arm == AGENT:
                 records = harness.subset(mode, setting.history, case.overlap)
                 read = records if arm in MINES else ()
-                shelf = store.shelf(setting.file, arm, read)
-            trial = ask(setting, case, (arm, mode), shelf, writer, options)
+                built = shelves.HARNESS if arm == AGENT else arm
+                shelf = store.shelf(setting.file, built, read)
+            trial = ask(setting, case, (arm, mode), shelf, models, options)
             tell(trial)
             trials.append(trial)
     return trials
@@ -447,6 +558,7 @@ def run(
     options: Options,
     folder: pathlib.Path,
     tell: Callable[[Trial], None] = ignore,
+    speak: speakers.Speak | None = None,
 ) -> Result:
     """Asks a model every sound held-out question of a corpus.
 
@@ -457,21 +569,26 @@ def run(
         folder: A working folder for bundles and renamed copies.
         tell: Called with each trial as it is ruled on, to show
             progress.
+        speak: The same model, taking the agent arm's turns with
+            tools, best wrapped in an agent.Cached; only the agent
+            arm needs it.
 
     Returns:
         The result.
 
     Raises:
         groundwork.core.errors.Invalid: The corpus is malformed, a
-            database is missing or cannot be renamed, or an arm or
-            condition is unknown.
+            database is missing or cannot be renamed, an arm or
+            condition is unknown, or the agent arm has no speaker.
     """
     unknown = sorted(
-        set(options.arms) - set(context.ARMS)
-        | set(options.modes) - set(harness.MODES)
+        set(options.arms) - set(ARMS) | set(options.modes) - set(harness.MODES)
     )
     if unknown:
         raise errors.Invalid(f"unknown arms or conditions: {unknown}")
+    if AGENT in options.arms and speak is None:
+        raise errors.Invalid("the agent arm needs a model that takes tools")
+    models = Models(writer, speak)
     store = shelves.Shelves(folder / "shelves")
     pairs = runs(options.arms, options.modes)
     again = [pair for pair in pairs if pair[0] in RENAMES]
@@ -482,13 +599,13 @@ def run(
         scene = harness.stage(source, database)
         noisy += len(scene.noisy)
         setting = original(scene, options)
-        trials += solve(setting, pairs, writer, store, options, tell)
+        trials += solve(setting, pairs, models, store, options, tell)
         if options.renamed and again:
             copy, left = renamed(
                 setting, folder / "renamed" / database, options
             )
             dropped += left
-            trials += solve(copy, again, writer, store, options, tell)
+            trials += solve(copy, again, models, store, options, tell)
     return Result(
         options=options,
         model=writer.name,

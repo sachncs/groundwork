@@ -7,6 +7,7 @@ import pathlib
 import tempfile
 
 from groundwork.evaluation.bridge import accuracy
+from groundwork.evaluation.bridge import agent
 from groundwork.evaluation.bridge import determinism
 from groundwork.evaluation.bridge import report
 from groundwork.evaluation.bridge import solving
@@ -169,6 +170,46 @@ def test_comparisons() -> None:
     )
     assert near["count"] == COUNT // 2
     assert near["verdict"] == "underpowered"
+
+
+def test_agent() -> None:
+    """The agent arm is paired with the arms that share its bundle."""
+    step = agent.Step("search", '{"query":"x"}', 7)
+    agents = tuple(
+        dataclasses.replace(
+            trial(place, "agent", "full", "wrong" if place else "correct"),
+            trace=(step,),
+        )
+        for place in range(COUNT)
+    )
+    whole = result()
+    found = dataclasses.replace(whole, trials=whole.trials + agents)
+    summary = accuracy.summarize(found)
+    rival = find(
+        summary["comparisons"],
+        first="agent full",
+        second="bridge full",
+        group="all",
+    )
+    assert rival["count"] == COUNT and rival["verdict"] == "loss"
+    assert (
+        find(
+            summary["comparisons"],
+            first="agent full",
+            second="table",
+            group="all",
+        )["count"]
+        == COUNT
+    )
+    rows = summary["comparisons"]
+    assert isinstance(rows, list)
+    assert not [row for row in rows if row["second"] == "harness full"]
+    traced = find(summary["trials"], arm="agent", id="q0")
+    assert traced["trace"] == [
+        {"tool": "search", "given": '{"query":"x"}', "tokens": 7, "note": ""}
+    ]
+    options = summary["options"]
+    assert isinstance(options, dict) and options["steps"] == agent.STEPS
 
 
 def test_gaps() -> None:

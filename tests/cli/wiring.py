@@ -462,6 +462,42 @@ def test_writer() -> None:
     assert wiring.writer(settings, "agent").name == "b"
 
 
+def test_speaker() -> None:
+    """The agent arm speaks through the configured model's settings."""
+    plain = wiring.speaker(settle(models={"agent": {"model": "b"}}))
+    assert plain.model == "b" and plain.name == "b"
+    assert plain.reply is None and plain.deadline is None
+    served = {
+        "provider": "litellm",
+        "model": "ollama_chat/local",
+        "reply": 256,
+        "deadline": "45s",
+    }
+
+    def loader(name: str) -> Any:
+        """Imports a stand-in for ADK's litellm module.
+
+        Args:
+            name: The module's dotted name.
+
+        Returns:
+            A module whose LiteLlm records its arguments.
+        """
+        del name
+        return types.SimpleNamespace(LiteLlm=lambda **options: options)
+
+    settings = settle(models={"agent": served, "temperature": 0.2})
+    voice = wiring.speaker(settings, loader)
+    assert voice.model["model"] == "ollama_chat/local"
+    assert voice.model["timeout"] == 45.0
+    assert (voice.reply, voice.deadline, voice.temperature) == (
+        256,
+        45.0,
+        0.2,
+    )
+    assert voice.loader is loader
+
+
 def test_agency() -> None:
     """The subject agent runs on the configured provider and model."""
     subject = wiring.agency(settle(models={"agent": {"model": "b"}}))

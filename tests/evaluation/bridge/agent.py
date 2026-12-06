@@ -1,0 +1,426 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+"""Tests: the solving model driving retrieval's steps, scripted.
+
+No model is called. A Script plays the model: it answers each turn
+from a list of moves, or from a rule over what it has read, and
+keeps every turn it was shown, so a test can see what reached it.
+"""
+
+import dataclasses
+import pathlib
+import re
+import tempfile
+from collections.abc import Iterator, Mapping, Sequence
+
+import pytest
+
+from groundwork.core import errors
+from groundwork.evaluation.bridge import agent
+from groundwork.evaluation.bridge import corpus
+from groundwork.evaluation.bridge import harness
+from groundwork.evaluation.bridge import memo
+from groundwork.evaluation.bridge import novelty
+from groundwork.evaluation.bridge import shelves
+from groundwork.evaluation.bridge import speaker
+from groundwork.retrieval import notes
+from tests.evaluation import bridge
+
+SQL = "```sql\nSELECT MAX(placed) FROM orders WHERE state = 'O'\n```"
+QUESTION = "When was the latest open order placed?"
+
+
+def calls(*pairs: tuple[str, dict[str, object]]) -> speaker.Turn:
+    """Writes a model's turn that calls tools.
+
+    Args:
+        *pairs: Each tool's name and arguments.
+
+    Returns:
+        The turn.
+    """
+    return speaker.Turn(
+        speaker.MODEL,
+        calls=tuple(speaker.Call(name, given) for name, given in pairs),
+    )
+
+
+def reply(text: str) -> speaker.Turn:
+    """Writes a model's turn that answers in text.
+
+    Args:
+        text: The answer.
+
+    Returns:
+        The turn.
+    """
+    return speaker.Turn(speaker.MODEL, text)
+
+
+class Script:
+    """A stand-in model that plays set moves.
+
+    Attributes:
+        name: The model's name.
+        moves: The turns it plays, in order, the last one again once
+            they run out.
+        seen: Each conversation it was shown, with the tools offered.
+    """
+
+    name = "ollama/scripted"
+
+    def __init__(self, *moves: speaker.Turn) -> None:
+        """Readies the moves.
+
+        Args:
+            *moves: The turns to play.
+        """
+        self.moves = list(moves)
+        self.seen: list[tuple[list[speaker.Turn], list[str]]] = []
+
+    def write(
+        self, prompt: str, schema: Mapping[str, object] | None = None
+    ) -> str:
+        """Writes nothing: the script only takes turns.
+
+        Args:
+            prompt: Ignored.
+            schema: Ignored.
+
+        Returns:
+            An empty reply.
+        """
+        del prompt, schema
+        return ""
+
+    def __call__(
+        self,
+        turns: Sequence[speaker.Turn],
+        tools: Sequence[speaker.Function],
+    ) -> speaker.Turn:
+        """Plays the next move.
+
+        Args:
+            turns: The conversation so far.
+            tools: The tools offered.
+
+        Returns:
+            The next move.
+
+        Raises:
+            groundwork.core.errors.Error: The move is a failure.
+        """
+        self.seen.append((list(turns), [tool.__name__ for tool in tools]))
+        move = self.moves[min(len(self.seen), len(self.moves)) - 1]
+        if move.role == "fail":
+            raise errors.Error(move.text)
+        return move
+
+
+@pytest.fixture(name="shop")
+def fixture() -> Iterator[tuple[shelves.Shelf, pathlib.Path]]:
+    """Builds the bridge arm's bundle of the tiny shop, from history.
+
+    Yields:
+        The shelf and the database file.
+    """
+    with tempfile.TemporaryDirectory() as root:
+        folder = pathlib.Path(root)
+        found = corpus.Corpus(bridge.make(folder / "corpus"))
+        scene = harness.stage(found, "shop")
+        store = shelves.Shelves(folder / "shelves")
+        shelf = store.shelf(scene.file, shelves.HARNESS, scene.history)
+        yield shelf, scene.file
+
+
+def test_talk(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
+    """The model calls each step, every answer charged, then answers.
+
+    Args:
+        shop: The bundle and the database.
+    """
+    shelf, file = shop
+    script = Script(
+        calls(
+            ("search", {"query": "open order"}),
+            ("values", {"text": "orders from the North"}),
+        ),
+        calls(
+            ("concept", {"path": "bigquery/orders"}),
+            ("expand", {"path": "bigquery/orders"}),
+            ("joins", {"tables": "orders"}),
+            ("check", {"sql": "SELECT placed FROM orders"}),
+        ),
+        reply(SQL),
+    )
+    talk = agent.Agent(script, budget=2000).talk(
+        QUESTION,
+        "CREATE TABLE orders (id INTEGER);",
+        agent.Tools.over(shelf, file),
+    )
+    assert talk.reply == SQL and not talk.failure
+    names = [step.name for step in talk.steps]
+    assert names == ["search", "values", "concept", "expand", "joins", "check"]
+    assert all(not step.note for step in talk.steps)
+    assert talk.spent == sum(step.tokens for step in talk.steps) <= 2000
+    opening = script.seen[0][0][0].text
+    assert "budget of 2000 tokens" in opening and "at most 8 calls" in opening
+    assert QUESTION in opening and "CREATE TABLE orders" in opening
+    assert script.seen[0][1] == [
+        "search",
+        "concept",
+        "expand",
+        "values",
+        "joins",
+        "check",
+    ]
+    answers = [turn for turn in script.seen[-1][0] if turn.role == "tool"]
+    for answer, step in zip(answers, talk.steps):
+        assert answer.text.endswith(f"[{step.name}: {step.tokens} tokens]")
+        assert notes.size(answer.text) == step.tokens
+    assert "'North' -> customers.region (database)" in answers[1].text
+    assert answers[-1].text.startswith("compiles")
+    assert talk.steps[4].given == '{"tables":"orders"}'
+    bare = dataclasses.replace(shelf, harness=None)
+    assert agent.Tools.over(bare, file).search("orders").startswith("- ")
+
+
+def test_budget(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
+    """No answer runs past the budget; once spent, no tool is offered.
+
+    Args:
+        shop: The bundle and the database.
+    """
+    shelf, file = shop
+    script = Script(
+        calls(("search", {"query": QUESTION}), ("values", {"text": QUESTION})),
+        reply(SQL),
+    )
+    talk = agent.Agent(script, budget=20).talk(
+        QUESTION, "", agent.Tools.over(shelf, file)
+    )
+    assert talk.spent <= 20
+    assert [step.note for step in talk.steps] == ["", agent.REFUSED]
+    last = script.seen[-1]
+    assert last[1] == []
+    assert last[0][-1].text == f"{agent.DECLINED}\n{agent.CLOSED}"
+
+
+def test_cap(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
+    """Past the step cap a call is refused, and so is one unasked for.
+
+    Args:
+        shop: The bundle and the database.
+    """
+    shelf, file = shop
+    searching = calls(("search", {"query": "orders"}))
+    script = Script(searching, searching, searching)
+    talk = agent.Agent(script, cap=2).talk(
+        QUESTION, "", agent.Tools.over(shelf, file)
+    )
+    assert [step.note for step in talk.steps] == ["", "", agent.REFUSED]
+    assert talk.reply == "" and not talk.failure
+    assert script.seen[-1][1] == []
+    assert script.seen[-1][0][-1].text.endswith(agent.CLOSED)
+
+
+def test_refusals(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
+    """A tool that refuses answers the model with its reason.
+
+    Args:
+        shop: The bundle and the database.
+    """
+    shelf, file = shop
+    script = Script(
+        calls(
+            ("concept", {"path": "shop/ghosts"}),
+            ("search", {"words": "x"}),
+            ("guess", {}),
+        ),
+        reply(SQL),
+    )
+    talk = agent.Agent(script).talk(
+        QUESTION, "", agent.Tools.over(shelf, file)
+    )
+    assert [step.note for step in talk.steps] == [agent.FAILED] * 3
+    answers = [turn.text for turn in script.seen[-1][0] if turn.role == "tool"]
+    assert "concept 'shop/ghosts' not found" in answers[0]
+    assert "unexpected keyword" in answers[1]
+    assert "no tool named 'guess'" in answers[2]
+    assert talk.reply == SQL
+
+
+class Brittle(agent.Tools):
+    """Tools whose search breaks."""
+
+    def search(self, query: str) -> str:
+        """Breaks.
+
+        Args:
+            query: Ignored.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError(f"index lost for {query}")
+
+
+def test_failures(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
+    """A model or a tool that fails ends the talk, never raises.
+
+    Args:
+        shop: The bundle and the database.
+    """
+    shelf, file = shop
+    down = Script(speaker.Turn("fail", "the model is down"))
+    talk = agent.Agent(down).talk(QUESTION, "", agent.Tools.over(shelf, file))
+    assert talk.failure == "model: the model is down"
+    tools = agent.Tools.over(shelf, file)
+    brittle = Brittle(tools.steps, tools.checker)
+    script = Script(
+        calls(("values", {"text": QUESTION}), ("search", {"query": "x"}))
+    )
+    broke = agent.Agent(script).talk(QUESTION, "", brittle)
+    assert broke.failure.startswith("tool search: RuntimeError")
+    assert [step.name for step in broke.steps] == ["values"]
+    assert broke.spent == broke.steps[0].tokens
+
+
+def test_cached(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
+    """A rerun replays the talk from the memo and asks nothing.
+
+    Args:
+        shop: The bundle and the database.
+    """
+    shelf, file = shop
+    with tempfile.TemporaryDirectory() as root:
+        moves = (calls(("search", {"query": "open order"})), reply(SQL))
+        first = Script(*moves)
+        kept = memo.Memo(first, pathlib.Path(root), {"temperature": 0.0})
+        one = agent.Agent(agent.Cached(first, kept)).talk(
+            QUESTION, "", agent.Tools.over(shelf, file)
+        )
+        second = Script(*moves)
+        again = memo.Memo(second, pathlib.Path(root), {"temperature": 0.0})
+        two = agent.Agent(agent.Cached(second, again)).talk(
+            QUESTION, "", agent.Tools.over(shelf, file)
+        )
+        assert one == two and not second.seen
+        assert again.hits == 2 and not again.misses
+        other = agent.Agent(agent.Cached(second, again)).talk(
+            "Another question?", "", agent.Tools.over(shelf, file)
+        )
+        assert other.steps and len(second.seen) == 2
+    with tempfile.TemporaryDirectory() as root:
+        lone = Script(reply(SQL))
+        store = memo.Memo(lone, pathlib.Path(root), {})
+        cached = agent.Cached(lone, store)
+        opening = [speaker.Turn(speaker.USER, QUESTION)]
+        assert cached(opening, []).text == SQL
+        held = next(store.root.rglob("*.json"))
+        held.write_text(
+            '{"model": "ollama/scripted", "reply": "not json"}',
+            encoding="utf-8",
+        )
+        with pytest.raises(errors.Error, match="unreadable"):
+            cached(opening, [])
+
+
+class Reader:
+    """A stand-in model that reads every note search names, in full.
+
+    Attributes:
+        name: The model's name.
+        seen: The text of every turn it was shown.
+    """
+
+    name = "ollama/reader"
+
+    def __init__(self) -> None:
+        """Starts having seen nothing."""
+        self.seen: list[str] = []
+
+    def __call__(
+        self,
+        turns: Sequence[speaker.Turn],
+        tools: Sequence[speaker.Function],
+    ) -> speaker.Turn:
+        """Searches, then reads and expands every note found.
+
+        Args:
+            turns: The conversation so far.
+            tools: The tools offered.
+
+        Returns:
+            The next move: the searches, the reads, then a query.
+        """
+        self.seen += [turn.text for turn in turns]
+        question = turns[0].text.split("Question: ")[1].split("\n")[0]
+        answered = [turn for turn in turns if turn.role == speaker.TOOL]
+        if tools and not answered:
+            return calls(
+                ("search", {"query": question}),
+                ("values", {"text": question}),
+                ("joins", {"tables": ["orders", "customers"]}),
+            )
+        if tools and len(answered) == 3:
+            paths = re.findall(r"^- (\S+) \(", answered[0].text, re.M)
+            return calls(
+                *[("concept", {"path": path, "full": True}) for path in paths],
+                *[("expand", {"path": path}) for path in paths],
+            )
+        return reply("SELECT 1")
+
+
+def gathered(
+    scene: harness.Scene, store: shelves.Shelves, leak: bool = False
+) -> str:
+    """Has the reader talk through every held-out question, ablated.
+
+    Args:
+        scene: The shop, its gold settled.
+        store: Where bundles are built.
+        leak: True to hand every build t5's revealed SQL and hint as
+            history, as a broken build path would.
+
+    Returns:
+        The text of every turn the reader was shown.
+    """
+    reader = Reader()
+    for settled in scene.sound + scene.noisy:
+        overlap = scene.overlaps.get(settled.record.name, novelty.Overlap())
+        records = harness.subset(harness.ABLATED, scene.history, overlap)
+        if leak:
+            records += tuple(
+                dataclasses.replace(entry.record, split=corpus.HISTORY)
+                for entry in scene.sound
+                if entry.record.name == "t5"
+            )
+        shelf = store.shelf(scene.file, shelves.HARNESS, records)
+        talker = agent.Agent(reader, budget=100_000, cap=60)
+        tools = agent.Tools.over(shelf, scene.file)
+        talker.talk(settled.record.question, "", tools)
+    return "\n".join(reader.seen)
+
+
+def test_sealed() -> None:
+    """No held-out SQL or hint reaches the agent arm under ablation.
+
+    The scorer reveals every held-out question first, as a run does.
+    The reader then searches, reads every note it finds in full and
+    follows every link, over the very bundle the bridge arm builds
+    without the question's near past queries. The marker held-out
+    SQL and hints carry appears in nothing it was shown; handed to a
+    build as history, it would.
+    """
+    with tempfile.TemporaryDirectory() as root:
+        folder = pathlib.Path(root)
+        found = corpus.Corpus(bridge.make(folder / "corpus"))
+        scene = harness.stage(found, "shop")
+        text = gathered(scene, shelves.Shelves(folder / "shelves"))
+        assert "[concept:" in text and bridge.CANARY not in text
+        for entry in scene.sound + scene.noisy:
+            assert entry.record.sql not in text
+            if entry.record.evidence:
+                assert entry.record.evidence not in text
+        leaked = gathered(scene, shelves.Shelves(folder / "leaked"), True)
+        assert bridge.CANARY in leaked
