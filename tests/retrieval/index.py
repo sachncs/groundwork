@@ -90,6 +90,30 @@ def test_ties() -> None:
     ]
 
 
+def test_mirror() -> None:
+    """Concepts whose words weigh alike score exactly alike.
+
+    Each side's words are held by one to five of its concepts, so
+    they weigh apart, and the sides mirror each other: their full
+    titles tie whatever order a set yields their words in.
+    """
+    sides = {
+        "b": ("apple", "blossom", "cider", "pruning", "ladder"),
+        "a": ("grape", "trellis", "wine", "cellar", "barrel"),
+    }
+    concepts = [
+        values.Concept(
+            path=f"{name}/{place}", kind="T", title=" ".join(words[place:])
+        )
+        for name, words in sides.items()
+        for place in range(len(words))
+    ]
+    query = " ".join(word for words in sides.values() for word in words)
+    scores = index.Index(concepts).score(query)
+    assert scores[0][1] == scores[1][1]
+    assert [path for path, _ in scores[:2]] == ["a/0", "b/0"]
+
+
 def test_empty() -> None:
     """An empty index, or concepts without words, score nothing."""
     assert not index.Index([]).score("orders")
