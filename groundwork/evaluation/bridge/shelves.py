@@ -8,8 +8,10 @@ prove. The bridge arm builds the same and turns on the two discovery
 steps, so definitions are mined from the past questions it is handed
 and proposed from the data dictionary. The harness arm retrieves
 from the very bundle the bridge arm builds, by retrieval's own loop
-of steps instead of one search; its lookup of the values each column
-holds is read from the database file alone, once per file.
+of steps instead of one search. Its lookup of the values each column
+holds is read from the database file alone, once per file, and only
+when an arm that runs the loop first asks for the shelf: the table
+and bridge arms never pay for it.
 
 No model writes anything. The drafter's writer is Blank, which
 writes empty text, so every description is the database's own and
@@ -120,7 +122,8 @@ class Shelf:
         failures: What the build reported failing, for people.
         dialect: The SQL dialect of its database.
         assets: The tables of its database, as a survey reads them.
-        harness: Retrieval's loop of steps over the bundle.
+        harness: Retrieval's loop of steps over the bundle; None
+            until an arm that runs it asks for the shelf.
     """
 
     root: pathlib.Path
@@ -190,7 +193,6 @@ def build(
     records: Sequence[corpus.Record],
     root: pathlib.Path,
     sketch: bool = False,
-    lookup: lookups.Lookup | None = None,
 ) -> Shelf:
     """Builds one arm's bundle from one database.
 
@@ -202,11 +204,9 @@ def build(
             the table arm.
         root: An empty folder to write the bundle in.
         sketch: True to record a sketch of every column's values.
-        lookup: The values the database's columns hold; sampled from
-            the file when None.
 
     Returns:
-        The shelf.
+        The shelf, with no harness.
 
     Raises:
         groundwork.core.errors.Invalid: The file is not a database.
@@ -248,13 +248,23 @@ def build(
             f"{failure.step} {failure.asset}: {failure.message}"
             for failure in report.failures
         ),
-        harness=loops.Harness(
-            concepts.values(),
-            assets,
-            lookup or lookups.Lookup.sample(source, assets),
-            engine,
-        ),
     )
+
+
+def looped(shelf: Shelf, lookup: lookups.Lookup) -> Shelf:
+    """Readies retrieval's loop of steps over a built shelf.
+
+    Args:
+        shelf: The shelf.
+        lookup: The values its database's columns hold.
+
+    Returns:
+        The same shelf, with its harness.
+    """
+    loop = loops.Harness(
+        shelf.concepts.values(), shelf.assets, lookup, shelf.search
+    )
+    return dataclasses.replace(shelf, harness=loop)
 
 
 class Shelves:
@@ -294,7 +304,9 @@ class Shelves:
             sketch: True to record a sketch of every column's values.
 
         Returns:
-            The shelf.
+            The shelf; with its harness for the harness arm, whose
+            lookup is read the first time any shelf of the file
+            needs it.
 
         Raises:
             groundwork.core.errors.Invalid: The arm is unknown, the
@@ -315,9 +327,9 @@ class Shelves:
             if root.exists():
                 shutil.rmtree(root)
             root.mkdir(parents=True)
-            self.built[name] = build(
-                file, built, records, root, sketch, self.lookup(file)
-            )
+            self.built[name] = build(file, built, records, root, sketch)
+        if arm == HARNESS and self.built[name].harness is None:
+            self.built[name] = looped(self.built[name], self.lookup(file))
         return self.built[name]
 
     def lookup(self, file: pathlib.Path) -> lookups.Lookup:
