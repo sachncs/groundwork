@@ -11,6 +11,7 @@ import pytest
 from groundwork.core import values
 from groundwork.evaluation.bridge import corpus
 from groundwork.evaluation.bridge import gold
+from groundwork.evaluation.bridge import hint
 from groundwork.evaluation.bridge import scoring
 from groundwork.evaluation.bridge import shelves
 from groundwork.sources import sqlite
@@ -132,34 +133,27 @@ def test_fit(bench: Bench) -> None:
     assert scoring.fit(ranked, sum(sizes)) == ranked
 
 
-def test_stated(bench: Bench) -> None:
-    """Evidence is read clause by clause, over all tables or one.
+def test_recover(bench: Bench) -> None:
+    """Evidence naming only columns is recovered by covering them.
 
     Args:
         bench: Both arms and the gold.
     """
-    catalog = bench.span.catalog
-    tables = ("customers", "orders")
-    marks = scoring.stated(
-        "active refers to status = 1, open means state = 'O';"
-        " total = SUM(amount) * 2. ignore this",
-        tables,
-        catalog,
-        "sqlite",
+    first = bench.golds["t1"]
+    named = dataclasses.replace(
+        first,
+        record=dataclasses.replace(
+            first.record, evidence="money refers to amount"
+        ),
     )
-    assert marks == frozenset(
-        {
-            "customers.status = 1",
-            "orders.state = 'o'",
-            "sum(orders.amount) * 2",
-        }
+    ranked = scoring.rank(named.record.question, bench.table)
+    assert scoring.recover(named, ranked[: scoring.COVER], bench.table) == (
+        scoring.HIT,
+        "",
     )
-    assert scoring.stated("id = 3", tables, catalog, "sqlite") == frozenset(
-        {"customers.id = 3"}
-    )
-    assert not scoring.stated("nothing here", tables, catalog, "sqlite")
-    assert not scoring.pieces("  ")
-    assert scoring.pieces("a = b = c") == ["a = b = c", "b = c", "a"]
+    assert scoring.recover(named, [], bench.table) == (scoring.MISS, "")
+    fifth = scoring.score(bench.golds["t5"], bench.span)
+    assert fifth.reason == hint.PROSE
 
 
 def test_computes(bench: Bench) -> None:

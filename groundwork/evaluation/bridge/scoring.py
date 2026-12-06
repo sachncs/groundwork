@@ -19,11 +19,14 @@ its table; any other concept covers none. A table counts as covered,
   until the next would not fit: 1000 and 2000 tokens, the same for
   every arm, so an arm cannot win by returning more or larger
   concepts.
-* Evidence recovery asks whether a definition among the first five
-  computes what the question's evidence states. The evidence's
-  formulas are traced over the gold SQL's tables and normalised like
-  any expression or predicate; evidence with no formula that traces
-  is "unscored", never guessed and never dropped silently.
+* Evidence recovery asks whether the first five recover what the
+  question's evidence (its hint) names, as hint reads it over the
+  gold SQL's tables. When it states a formula, a definition among
+  them must compute one of its normalised predicates, derived
+  expressions or the comparisons inside them; when it names only
+  columns, the five must cover all of them together. Evidence that
+  names nothing is "unscored", with hint's reason, never guessed and
+  never dropped silently.
 * Bridge recall is link recall at five over the columns of the gold
   mappings the question names, when it names any.
 
@@ -32,12 +35,9 @@ For example:
     >>> from groundwork.evaluation.bridge import scoring
     >>> scoring.recall(frozenset({"t.a", "t.b"}), frozenset({"t.a"}))
     0.5
-    >>> scoring.pieces("active refers to status = 1")
-    ['active refers to status = 1', 'status = 1', 'active']
 """
 
 import dataclasses
-import re
 from collections.abc import Iterable, Mapping, Sequence
 
 from groundwork.bundle import definition
@@ -47,9 +47,8 @@ from groundwork.core import lineage
 from groundwork.core import values
 from groundwork.evaluation.bridge import corpus
 from groundwork.evaluation.bridge import gold
-from groundwork.evaluation.bridge import novelty
+from groundwork.evaluation.bridge import hint
 from groundwork.evaluation.bridge import shelves
-from groundwork.sources import sqlite
 
 TOPS = (1, 5, 10)
 BUDGETS = (1000, 2000)
@@ -59,13 +58,6 @@ HIT = "hit"
 MISS = "miss"
 UNSCORED = "unscored"
 NONE = "none"
-CLAUSES = re.compile(r";|\n|\.\s|,\s+(?=[a-z][\w ]*\s(?:refers?|means?)\s)")
-STATES = re.compile(
-    r"\s+(?:refers?\s+to|means?|stands?\s+for|is\s+defined\s+as"
-    r"|denotes|indicates)\s+",
-    re.IGNORECASE,
-)
-EQUALS = re.compile(r"\s*=\s*")
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -77,13 +69,15 @@ class Score:
         cover: True when the first COVER concepts cover every gold
             column.
         budget: Link recall within each of BUDGETS.
-        evidence: "hit" or "miss" when the evidence states a formula
-            that traces, "unscored" when it states none that does,
-            and "none" when the question has no evidence.
+        evidence: "hit" or "miss" when the evidence names a formula
+            or a column, "unscored" when it names neither, and
+            "none" when the question has no evidence.
         bridged: Link recall at COVER over the gold mappings'
             columns, or None when the question names no mapping.
         retrieved: The concept IDs retrieved, best first, up to the
             largest of TOPS.
+        reason: Why the evidence is unscored, as hint gives it; ""
+            otherwise.
     """
 
     recall: tuple[float, ...]
@@ -92,6 +86,7 @@ class Score:
     evidence: str = NONE
     bridged: float | None = None
     retrieved: tuple[str, ...] = ()
+    reason: str = ""
 
 
 def held(source: corpus.Corpus, database: str) -> tuple[corpus.Record, ...]:
@@ -197,93 +192,6 @@ def fit(ranked: Sequence[values.Concept], budget: int) -> list[values.Concept]:
     return taken
 
 
-def pieces(clause: str) -> list[str]:
-    """Lists the texts in one clause of evidence that may be formulas.
-
-    Args:
-        clause: One clause, such as "active refers to status = 1".
-
-    Returns:
-        The whole clause, then what follows and what precedes the
-        first stating word such as "refers to" or "means", or else
-        the first equals sign.
-    """
-    text = clause.strip()
-    found = [text]
-    for pattern in (STATES, EQUALS):
-        parts = pattern.split(text, maxsplit=1)
-        if len(parts) == 2:
-            found += [parts[1].strip(), parts[0].strip()]
-            break
-    return [piece for piece in found if piece]
-
-
-def formula(
-    piece: str,
-    tables: Sequence[str],
-    catalog: Mapping[str, Sequence[str]],
-    dialect: str,
-) -> frozenset[str]:
-    """Traces one text as a predicate, else as an expression.
-
-    The text is read over all the tables together first, then over
-    each table alone, as a predicate and then as an output.
-
-    Args:
-        piece: The text.
-        tables: The gold SQL's tables.
-        catalog: The column names of each table, by its name.
-        dialect: The SQL dialect.
-
-    Returns:
-        Its normalised derived expressions and predicates; nothing
-        when it does not trace or derives nothing.
-    """
-    groups = [tuple(tables)]
-    if len(tables) > 1:
-        groups += [(table,) for table in tables]
-    for group in groups:
-        named = ", ".join(sqlite.quote(name) for name in group)
-        for sql in (
-            f"SELECT 1 FROM {named} WHERE {piece}",
-            f"SELECT {piece} FROM {named}",
-        ):
-            try:
-                found = lineage.trace(sql, catalog, dialect)
-            except errors.Invalid:
-                continue
-            return novelty.signature(found, dialect)
-    return frozenset()
-
-
-def stated(
-    evidence: str,
-    tables: Sequence[str],
-    catalog: Mapping[str, Sequence[str]],
-    dialect: str,
-) -> frozenset[str]:
-    """Traces the formulas evidence states.
-
-    Args:
-        evidence: The question's evidence.
-        tables: The gold SQL's tables.
-        catalog: The column names of each table, by its name.
-        dialect: The SQL dialect.
-
-    Returns:
-        The normalised derived expressions and predicates of every
-        clause's first piece that traces to one.
-    """
-    found: set[str] = set()
-    for clause in CLAUSES.split(evidence):
-        for piece in pieces(clause):
-            marks = formula(piece, tables, catalog, dialect)
-            if marks:
-                found |= marks
-                break
-    return frozenset(found)
-
-
 def computes(concept: values.Concept, shelf: shelves.Shelf) -> frozenset[str]:
     """Lists what a definition's computation derives or filters.
 
@@ -303,15 +211,15 @@ def computes(concept: values.Concept, shelf: shelves.Shelf) -> frozenset[str]:
         found = lineage.trace(sql, shelf.catalog, spoken)
     except errors.Invalid:
         return frozenset()
-    return novelty.signature(found, spoken)
+    return hint.formulas(found, spoken)
 
 
 def recover(
     settled: gold.Gold,
     retrieved: Sequence[values.Concept],
     shelf: shelves.Shelf,
-) -> str:
-    """Asks whether a retrieved definition computes the evidence.
+) -> tuple[str, str]:
+    """Asks whether the retrieved concepts recover the evidence.
 
     Args:
         settled: The sound question.
@@ -319,22 +227,26 @@ def recover(
         shelf: The shelf they came from.
 
     Returns:
-        "hit", "miss", "unscored" or "none", as Score describes.
+        "hit", "miss", "unscored" or "none", as Score describes,
+        with the reason when it is unscored.
     """
     if not settled.record.evidence.strip():
-        return NONE
-    marks = stated(
-        settled.record.evidence,
-        settled.found.tables,
-        shelf.catalog,
-        shelf.dialect,
+        return NONE, ""
+    read = hint.Reader(settled.found, shelf.catalog, shelf.dialect).read(
+        settled.record.evidence
     )
-    if not marks:
-        return UNSCORED
-    for concept in retrieved:
-        if computes(concept, shelf) & marks:
-            return HIT
-    return MISS
+    if read.reason:
+        return UNSCORED, read.reason
+    if read.marks:
+        recovered = any(
+            computes(concept, shelf) & read.marks for concept in retrieved
+        )
+    else:
+        covered = frozenset().union(
+            *(covers(concept, shelf.catalog) for concept in retrieved)
+        )
+        recovered = read.columns <= covered
+    return (HIT if recovered else MISS), ""
 
 
 def rank(text: str, shelf: shelves.Shelf) -> list[values.Concept]:
@@ -390,11 +302,13 @@ def score(settled: gold.Gold, shelf: shelves.Shelf) -> Score:
             *(covers(concept, shelf.catalog) for concept in first)
         )
         bridged = recall(mapped, covered)
+    evidence, reason = recover(settled, first, shelf)
     return Score(
         recall=tuple(within(ranked[:top]) for top in TOPS),
         cover=within(first) == 1.0,
         budget=tuple(within(fit(ranked, limit)) for limit in BUDGETS),
-        evidence=recover(settled, first, shelf),
+        evidence=evidence,
         bridged=bridged,
         retrieved=tuple(concept.path for concept in ranked[: max(TOPS)]),
+        reason=reason,
     )
