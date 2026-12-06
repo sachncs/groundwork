@@ -44,6 +44,20 @@ def trial(
     )
 
 
+def ruled(place: int) -> str:
+    """Rules the table arm: four right, the last unanswered.
+
+    Args:
+        place: The question's number.
+
+    Returns:
+        The outcome.
+    """
+    if place < 4:
+        return "correct"
+    return "unanswered" if place == COUNT - 1 else "wrong"
+
+
 def result() -> solving.Result:
     """Builds a result where the bridge arm wins and the copy drops.
 
@@ -55,7 +69,7 @@ def result() -> solving.Result:
         trials += [
             trial(place, "bridge", "full", "correct"),
             trial(place, "bridge", "none", "correct"),
-            trial(place, "table", "none", "correct" if place < 4 else "wrong"),
+            trial(place, "table", "none", ruled(place)),
             trial(
                 place,
                 "evidence",
@@ -116,8 +130,10 @@ def test_accuracy() -> None:
     full = find(rows, arm="bridge", mode="full", group="all")
     assert full["accuracy"] == 1.0 and full["count"] == COUNT
     assert full["built"] == {"count": COUNT // 2, "accuracy": 1.0}
-    table = find(rows, arm="table", mode="none", group="novel")
-    assert table["accuracy"] == round(4 / 6, 4)
+    novel = find(rows, arm="table", mode="none", group="novel")
+    assert novel["accuracy"] == round(4 / 6, 4)
+    whole = find(rows, arm="table", mode="none", group="all")
+    assert (whole["wrong"], whole["unanswered"]) == (COUNT - 5, 1)
     ceiling = find(rows, arm="evidence (ceiling)", mode="none", group="all")
     assert (ceiling["correct"], ceiling["timeout"]) == (COUNT - 1, 1)
     bare = find(rows, variant="renamed", arm="bare", group="all")

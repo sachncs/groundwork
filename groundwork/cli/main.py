@@ -1239,6 +1239,12 @@ def solve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
         f" replies from the cache, {writer.misses} from the model;"
         f" wrote {saved} and {text}"
     )
+    silent = [trial for trial in result.trials if trial.unanswered()]
+    if silent:
+        print(
+            f"  {len(silent)} unanswered, counted wrong; the same command"
+            f" asks them again. First: {silent[0].detail}"
+        )
     for row in accuracy.rows(result):
         if row["group"] == accuracy.ALL:
             variant, arm, mode = row["variant"], row["arm"], row["mode"]
