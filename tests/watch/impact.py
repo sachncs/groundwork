@@ -8,6 +8,7 @@ import tempfile
 from groundwork.bundle import definition
 from groundwork.core import values
 from groundwork.watch import changes
+from groundwork.watch import codes
 from groundwork.watch import impact
 from groundwork.watch import schema
 
@@ -347,6 +348,30 @@ def test_meaning() -> None:
     whole = impact.dependents(same, [orders, CUSTOMERS], GOLD)
     assert not whole.columns
     assert whole.questions == ("paid", "count", "names", "broken", "ghost")
+
+
+def test_recoded() -> None:
+    """A recoded column reaches statements that may see its moves."""
+    recoding = changes.Recoding(
+        "status", (codes.code("p"),), (codes.code("v"),)
+    )
+    change = changes.Change(
+        kind=changes.Kind.REDEFINED,
+        source="warehouse",
+        asset="acme.sales.orders",
+        concept="sales/orders",
+        columns=("status",),
+        codes=(recoding,),
+    )
+    voided = (
+        *GOLD,
+        ("void", "SELECT id FROM acme.sales.orders WHERE status = 'v'"),
+    )
+    found = impact.dependents(change, [ORDERS, CUSTOMERS], voided)
+    assert found.questions == ("broken", "ghost", "void")
+    uncoded = dataclasses.replace(change, codes=())
+    found = impact.dependents(uncoded, [ORDERS, CUSTOMERS], voided)
+    assert found.questions == ("paid", "broken", "ghost", "void")
 
 
 def test_removed() -> None:

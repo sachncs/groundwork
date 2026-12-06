@@ -16,7 +16,10 @@ any change to the values means they were rewritten in place; once
 rows were added or removed, only a move a table's growth would not
 make counts, such as a code vanishing, a code's or the nulls' share
 of rows moving by more than a tenth, or numbers' range changing
-tenfold. Either way the column is redefined.
+tenfold. Either way the column is redefined, and when both sketches
+record its codes, the redefinition tells which codes kept their rows
+and which moved, so impact can pass over a statement that compares
+the column only with kept values.
 
 Typical use:
 
@@ -254,12 +257,21 @@ def differences(
             if recorded.meaning != fingerprint.meaning:
                 found.append(change(changes.Kind.MEANING, "meaning changed"))
     recreated = any(entry.kind is changes.Kind.RECREATED for entry in found)
-    moves = redefinitions(sketches.recorded(concept), fresh)
+    sketched = sketches.recorded(concept)
+    moves = redefinitions(sketched, fresh)
     if moves and not recreated:
         said = ", ".join(f"{column} {why}" for column, why in moves)
         redefined = change(changes.Kind.REDEFINED, f"values moved: {said}")
         named = tuple(column for column, _ in moves)
-        found.append(dataclasses.replace(redefined, columns=named))
+        now = {sketch.column: sketch for sketch in fresh}
+        codes = (recoding(sketched[column], now[column]) for column in named)
+        found.append(
+            dataclasses.replace(
+                redefined,
+                columns=named,
+                codes=tuple(entry for entry in codes if entry is not None),
+            )
+        )
     if profile is not None and profile.broken:
         columns = ", ".join(claim.column for claim in profile.broken)
         broken = change(changes.Kind.BROKEN, f"claims broken on {columns}")
@@ -344,6 +356,64 @@ def weigh(recorded: values.Sketch, now: values.Sketch) -> str:
     if rescaled(recorded, now):
         return "scale changed"
     return ""
+
+
+def held(
+    count: int, recount: int, recorded: values.Sketch, now: values.Sketch
+) -> bool:
+    """Reports whether a count of rows stayed, as tables go.
+
+    Args:
+        count: The rows the recorded sketch counted.
+        recount: The rows the fresh sketch counts.
+        recorded: The column's sketch the concept records.
+        now: Its fresh sketch.
+
+    Returns:
+        True when the counts are equal over unchanged rows, or their
+        shares of rows differ by no more than the tolerance once
+        rows were added or removed.
+    """
+    if now.rows == recorded.rows:
+        return recount == count
+    gap = share(recount, now.rows) - share(count, recorded.rows)
+    return abs(gap) <= TOLERANCE
+
+
+def recoding(
+    recorded: values.Sketch, now: values.Sketch
+) -> changes.Recoding | None:
+    """Tells which codes of a redefined column moved.
+
+    A code keeps its rows when both sketches hold it with the same
+    count, or, once rows were added or removed, with a share of rows
+    within the tolerance. The nulls must keep theirs too: a row
+    whose value became null no longer equals or differs from any
+    value, so no comparison could be trusted to see it unchanged.
+
+    Args:
+        recorded: The column's sketch the concept records.
+        now: Its fresh sketch.
+
+    Returns:
+        The codes kept and moved, or None when either sketch records
+        no codes or the nulls moved.
+    """
+    if not recorded.codes or not now.codes:
+        return None
+    if not held(recorded.nulls, now.nulls, recorded, now):
+        return None
+    before, after = dict(recorded.codes), dict(now.codes)
+    kept = {
+        code
+        for code, count in before.items()
+        if code in after and held(count, after[code], recorded, now)
+    }
+    return changes.Recoding(
+        column=now.column,
+        kept=tuple(sorted(kept)),
+        moved=tuple(sorted((set(before) | set(after)) - kept)),
+    )
 
 
 def redefinitions(
