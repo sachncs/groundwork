@@ -6,7 +6,10 @@ arm builds what the builder always builds: one concept per table,
 with the data dictionary's descriptions and the joins its keys
 prove. The bridge arm builds the same and turns on the two discovery
 steps, so definitions are mined from the past questions it is handed
-and proposed from the data dictionary.
+and proposed from the data dictionary. The harness arm retrieves
+from the very bundle the bridge arm builds, by retrieval's own loop
+of steps instead of one search; its lookup of the values each column
+holds is read from the database file alone, once per file.
 
 No model writes anything. The drafter's writer is Blank, which
 writes empty text, so every description is the database's own and
@@ -54,12 +57,16 @@ from groundwork.bundle import validation
 from groundwork.core import errors
 from groundwork.core import values
 from groundwork.evaluation.bridge import corpus
+from groundwork.retrieval import harness as loops
+from groundwork.retrieval import lookup as lookups
 from groundwork.retrieval import search
 from groundwork.sources import sqlite
 
 TABLE = "table"
 BRIDGE = "bridge"
-ARMS = (TABLE, BRIDGE)
+HARNESS = "harness"
+ARMS = (TABLE, BRIDGE, HARNESS)
+MINES = (BRIDGE, HARNESS)
 PRODUCER = "groundwork"
 EMPTY = json.dumps({"description": "", "tags": [], "columns": []})
 MOMENT = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
@@ -113,6 +120,7 @@ class Shelf:
         failures: What the build reported failing, for people.
         dialect: The SQL dialect of its database.
         assets: The tables of its database, as a survey reads them.
+        harness: Retrieval's loop of steps over the bundle.
     """
 
     root: pathlib.Path
@@ -122,6 +130,7 @@ class Shelf:
     failures: tuple[str, ...] = ()
     dialect: str = sqlite.DIALECT
     assets: tuple[values.Asset, ...] = ()
+    harness: loops.Harness | None = None
 
 
 def entries(records: Sequence[corpus.Record]) -> tuple[mining.Entry, ...]:
@@ -160,7 +169,7 @@ def key(
         when it sketches.
     """
     status = file.stat()
-    read = records if arm == BRIDGE else ()
+    read = records if arm in MINES else ()
     content = [
         str(file.resolve()),
         status.st_size,
@@ -181,17 +190,20 @@ def build(
     records: Sequence[corpus.Record],
     root: pathlib.Path,
     sketch: bool = False,
+    lookup: lookups.Lookup | None = None,
 ) -> Shelf:
     """Builds one arm's bundle from one database.
 
     Args:
         file: The database file; its name without the suffix is the
             source's name.
-        arm: "table" or "bridge".
+        arm: "table", or "bridge" or "harness", which build alike.
         records: The past questions the bridge arm mines; ignored by
             the table arm.
         root: An empty folder to write the bundle in.
         sketch: True to record a sketch of every column's values.
+        lookup: The values the database's columns hold; sampled from
+            the file when None.
 
     Returns:
         The shelf.
@@ -202,7 +214,7 @@ def build(
     source = sqlite.Sqlite(file.stem, file)
     past = entries(records)
     steps = {}
-    if arm == BRIDGE:
+    if arm in MINES:
         steps[source.name] = builder.Steps(
             past=(lambda: past) if past else None,
             dictionary=True,
@@ -222,6 +234,7 @@ def build(
     report = made.build(None, MOMENT)
     concepts = {concept.path: concept for concept in shelf.load()}
     assets = tuple(source.survey())
+    engine = search.Search(concepts.values(), moment)
     return Shelf(
         root=root,
         concepts=concepts,
@@ -230,10 +243,16 @@ def build(
             for name, columns in builder.catalog(assets).items()
         },
         assets=assets,
-        search=search.Search(concepts.values(), moment),
+        search=engine,
         failures=tuple(
             f"{failure.step} {failure.asset}: {failure.message}"
             for failure in report.failures
+        ),
+        harness=loops.Harness(
+            concepts.values(),
+            assets,
+            lookup or lookups.Lookup.sample(source, assets),
+            engine,
         ),
     )
 
@@ -244,6 +263,8 @@ class Shelves:
     Attributes:
         folder: Where the bundles are written, one folder each.
         built: Each built shelf, by the hash of what it read.
+        lookups: The values each database's columns hold, read once
+            per database file.
     """
 
     def __init__(self, folder: pathlib.Path) -> None:
@@ -254,6 +275,7 @@ class Shelves:
         """
         self.folder = folder
         self.built: dict[str, Shelf] = {}
+        self.lookups: dict[pathlib.Path, lookups.Lookup] = {}
 
     def shelf(
         self,
@@ -266,7 +288,8 @@ class Shelves:
 
         Args:
             file: The database file.
-            arm: "table" or "bridge".
+            arm: "table", "bridge" or "harness"; the harness arm
+                shares the bridge arm's shelf.
             records: The past questions the bridge arm mines.
             sketch: True to record a sketch of every column's values.
 
@@ -279,17 +302,35 @@ class Shelves:
                 history: a held-out question never reaches a build.
         """
         if arm not in ARMS:
-            raise errors.Invalid(f"arm {arm!r} is not table or bridge")
+            raise errors.Invalid(f"arm {arm!r} is not one of {ARMS}")
         for record in records:
             if record.split != corpus.HISTORY:
                 raise errors.Invalid(
                     f"question {record.name} is held out, not history"
                 )
-        name = key(file, arm, records, sketch)
+        built = BRIDGE if arm in MINES else arm
+        name = key(file, built, records, sketch)
         if name not in self.built:
             root = self.folder / name[:LENGTH]
             if root.exists():
                 shutil.rmtree(root)
             root.mkdir(parents=True)
-            self.built[name] = build(file, arm, records, root, sketch)
+            self.built[name] = build(
+                file, built, records, root, sketch, self.lookup(file)
+            )
         return self.built[name]
+
+    def lookup(self, file: pathlib.Path) -> lookups.Lookup:
+        """Reads the values a database's columns hold, once per file.
+
+        Args:
+            file: The database file.
+
+        Returns:
+            Its lookup: the data dictionary's listed values and a
+            sample of each text column's distinct values.
+        """
+        if file not in self.lookups:
+            source = sqlite.Sqlite(file.stem, file)
+            self.lookups[file] = lookups.Lookup.sample(source, source.survey())
+        return self.lookups[file]

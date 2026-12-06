@@ -12,10 +12,10 @@ JSON can hold, and render writes the same as Markdown:
   their bundle was built from, which under the ablated condition is
   every question;
 * accuracy by database, difficulty and shape;
-* paired comparisons, bridge against table and bridge against bare
-  under each condition, each with its count, effect, 95% interval,
-  minimum detectable effect and verdict (see power), so a group too
-  small to decide says so instead of failing;
+* paired comparisons, bridge and harness each against table and
+  against bare under each condition, each with its count, effect,
+  95% interval, minimum detectable effect and verdict (see power),
+  so a group too small to decide says so instead of failing;
 * the share of the gap to the evidence ceiling the bridge arm
   closes, (bridge - table) / (evidence - table), on the questions all
   three arms answered;
@@ -231,33 +231,36 @@ def pair(
 
 
 def comparisons(result: solving.Result) -> list[dict[str, object]]:
-    """Compares the bridge arm with the table and bare arms.
+    """Compares the bridge and harness arms with the table and bare.
 
     Args:
         result: The solving result.
 
     Returns:
-        One row per condition, second arm and group, on the
-        original databases.
+        One row per condition, first arm, second arm and group, on
+        the original databases.
     """
     split = runs(result.trials)
     found = []
     for mode in result.options.modes:
-        bridge = split.get((solving.ORIGINAL, context.BRIDGE, mode), [])
-        for arm in SECONDS:
-            other = split.get((solving.ORIGINAL, arm, harness.NONE), [])
-            if not bridge or not other:
-                continue
-            for group in GROUPS:
-                chosen = [trial for trial in bridge if grouped(trial, group)]
-                found.append(
-                    {
-                        "first": f"{context.BRIDGE} {mode}",
-                        "second": arm,
-                        "group": group,
-                    }
-                    | pair(chosen, other, result.options)
-                )
+        for first in solving.MINES:
+            mined = split.get((solving.ORIGINAL, first, mode), [])
+            for arm in SECONDS:
+                other = split.get((solving.ORIGINAL, arm, harness.NONE), [])
+                if not mined or not other:
+                    continue
+                for group in GROUPS:
+                    chosen = [
+                        trial for trial in mined if grouped(trial, group)
+                    ]
+                    found.append(
+                        {
+                            "first": f"{first} {mode}",
+                            "second": arm,
+                            "group": group,
+                        }
+                        | pair(chosen, other, result.options)
+                    )
     return found
 
 

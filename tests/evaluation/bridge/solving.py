@@ -118,7 +118,7 @@ def test_run(folder: pathlib.Path) -> None:
     assert result.model == "ollama/solver"
     assert result.noisy == 2
     assert not result.unrenamed
-    assert len(result.trials) == len(told) == 3 * 6 + 3 * 4
+    assert len(result.trials) == len(told) == 3 * 9 + 3 * 7
     found = outcomes(result)
     assert found[("t1", "bridge", "full", "original")] == "correct"
     assert found[("t1", "bridge", "none", "original")] == "correct"
@@ -134,9 +134,16 @@ def test_run(folder: pathlib.Path) -> None:
     assert all(trial.detail.startswith("model:") for trial in failed)
     assert not any(trial.unanswered() for trial in result.trials[:1])
     arms = collections.Counter(trial.arm for trial in result.trials)
-    assert arms == {"bridge": 18, "table": 3, "evidence": 3, "bare": 6}
+    assert arms == {
+        "bridge": 18,
+        "harness": 18,
+        "table": 3,
+        "evidence": 3,
+        "bare": 6,
+    }
     renamed = [trial for trial in result.trials if trial.variant == "renamed"]
-    assert {trial.arm for trial in renamed} == {"bare", "bridge"}
+    assert {trial.arm for trial in renamed} == {"bare", "bridge", "harness"}
+    assert found[("t1", "harness", "full", "original")] == "correct"
     for prompt in model.prompts:
         if "Notes:" in prompt and bridge.CANARY in prompt:
             assert "means nothing" in prompt
@@ -159,7 +166,7 @@ def test_novelty(folder: pathlib.Path) -> None:
         source, Solver(), solving.Options(databases=("shop",)), folder / "w"
     )
     for trial in result.trials:
-        if trial.arm != context.BRIDGE or trial.mode != harness.FULL:
+        if trial.arm not in solving.MINES or trial.mode != harness.FULL:
             assert trial.novelty == harness.NOVEL
         if trial.mode == harness.FULL and trial.intrinsic == harness.NEAR:
             assert trial.novelty == harness.NEAR

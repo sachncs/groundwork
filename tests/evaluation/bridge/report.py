@@ -52,7 +52,7 @@ def test_summarize(result: harness.Result) -> None:
         "error": 1,
     }
     rows = report.listed(summary, "groups")
-    assert len(rows) == 2 * 3 * 3
+    assert len(rows) == 3 * 3 * 3
     full = {
         (row["arm"], row["group"]): row
         for row in rows
@@ -76,8 +76,11 @@ def test_comparisons(result: harness.Result) -> None:
     """
     rows = report.comparisons(result)
     arms = [row for row in rows if row["second"] == "table full"]
-    assert len(arms) == len(report.METRICS) * 3 + 4
-    cross = [row for row in rows if row["second"] == "bridge none"]
+    assert len(arms) == 2 * (len(report.METRICS) * 3 + 4)
+    assert {row["first"] for row in arms} == {"bridge full", "harness full"}
+    against = [row for row in rows if row["second"] == "bridge full"]
+    assert {row["first"] for row in against} == {"harness full"}
+    cross = [row for row in rows if row["second"] == "harness none"]
     assert [row["group"] for row in cross][:3] == [
         "all (own)",
         "novel (own)",
@@ -104,6 +107,8 @@ def test_extras(result: harness.Result) -> None:
         ("bridge", "synonym"),
         ("table", "stale"),
         ("bridge", "stale"),
+        ("harness", "synonym"),
+        ("harness", "stale"),
     }
     played = report.replays(result)
     kinds = {row["kind"]: row for row in report.listed(played, "kinds")}

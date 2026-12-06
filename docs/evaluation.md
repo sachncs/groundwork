@@ -109,20 +109,27 @@ A question whose `split` is `history` stands for past query history: its SQL is 
 
 ### What is compared
 
-Two arms, on the same held-out questions, with the same descriptions and the same retrieval:
+Three arms, on the same held-out questions, with the same descriptions:
 
-| Arm | Bundle |
-|---|---|
-| `table` | One concept per table, as the builder always drafts it. |
-| `bridge` | The same, plus the definitions mining finds in the history and the dictionary step proposes. |
+| Arm | Bundle | Retrieval |
+|---|---|---|
+| `table` | One concept per table, as the builder always drafts it. | One search. |
+| `bridge` | The same, plus the definitions mining finds in the history and the dictionary step proposes. | One search. |
+| `harness` | Exactly the bridge arm's bundle, the same build under each condition. | Retrieval's own loop of steps (see [the retrieval harness](#the-retrieval-harness)). |
 
 The drafter's writer writes nothing, so every description is the database's own. Each arm runs under three history conditions:
 
-| `--history` | The bridge arm mines |
+| `--history` | The bridge and harness arms mine |
 |---|---|
 | `none` | No past query: only what the data dictionary, value profiles and keys propose. A corpus without history is this case by construction. |
 | `full` | Every past query of the database. |
 | `ablated` | For each held-out question, every past query *near* it is left out first, so every question is novel by construction. Questions whose remaining history is the same share one build. |
+
+### The retrieval harness
+
+Retrieval is a loop of steps, not one lookup (`retrieval.harness`). For each question it reads the terms, literals and numbers; searches the concepts and the columns whose names or dictionary words share the question's words; finds the columns that hold a value the question names, from the dictionary's listed values and a sample of each text column's distinct values read from the database file once (no vector store); follows the best concepts' links, a definition to its tables, a table to the tables it joins, a concept to its alternatives, round after round until a round adds nothing or the candidates overfill the budget; connects the best tables by their shortest join path; and fills the budget (see [filling the budget](#filling-the-budget)), a table shown first as a brief of only the columns the steps weighed. Every step is recorded: what it was handed, what it found and the tokens its candidates would take. No model takes part, so the same question always gathers the same notes. The same steps, and a compile-only check of a candidate query, are there for an outside agent to drive one at a time.
+
+The harness sees the question's words and the bridge arm's bundle, nothing else: the value sample reads the database alone, never a held-out question's SQL or hint.
 
 ### Held-out questions stay held out
 
@@ -148,7 +155,7 @@ Each sound question is compared with every past query of its database: the large
 
 ### Comparisons and power
 
-Each comparison pairs the same questions and reports their count, the mean difference, its 95% paired bootstrap interval and the minimum detectable effect at 80% power for that count and that paired variance. The arms are compared within each condition, for all, novel and near questions, and by database, difficulty and SQL shape (single column, expression, filter, join, aggregate, or several). The bridge arm is also compared across conditions. An interval that excludes zero is a win or a loss; one that spans zero while the detectable effect is above five points is **underpowered**, not a fail; one that spans zero with a smaller detectable effect is flat. Fewer than ten paired questions are always underpowered. Before reading a fail, read the count.
+Each comparison pairs the same questions and reports their count, the mean difference, its 95% paired bootstrap interval and the minimum detectable effect at 80% power for that count and that paired variance. The arms are compared within each condition (bridge against table, harness against table, harness against bridge), for all, novel and near questions, and against the table arm by database, difficulty and SQL shape (single column, expression, filter, join, aggregate, or several). The bridge and harness arms are also compared across conditions. An interval that excludes zero is a win or a loss; one that spans zero while the detectable effect is above five points is **underpowered**, not a fail; one that spans zero with a smaller detectable effect is flat. Fewer than ten paired questions are always underpowered. Before reading a fail, read the count.
 
 ### Haystack and change replay
 
@@ -159,7 +166,7 @@ Each comparison pairs the same questions and reports their count, the mean diffe
 ### Running it
 
 ```sh
-groundwork bridge path/to/corpus                     # both arms, all three conditions
+groundwork bridge path/to/corpus                     # all three arms and conditions
 groundwork bridge path/to/corpus --history none      # cold start only
 groundwork bridge path/to/corpus --database shop --haystack --replay --out runs/shop
 ```
@@ -178,6 +185,7 @@ Every arm shows the same schema, written as `CREATE TABLE` statements with types
 |---|---|
 | `table` | The concepts retrieved for the question from the bundle of one concept per table, with the dictionary's words. |
 | `bridge` | The concepts retrieved from the bundle that also holds definitions, under each history condition (`none`, `full`, `ablated`), built exactly as the bridge evaluation builds it. |
+| `harness` | The notes [the retrieval harness](#the-retrieval-harness) gathers from the bridge arm's bundle, under each history condition. |
 | `evidence` | The suite's own hint for the question. **A ceiling only**: it shows how far a perfect hint would go, the product never has it, and it is labelled "evidence (ceiling)" in every table. |
 | `bare` | None: the schema alone. |
 
@@ -193,7 +201,7 @@ The query is taken from the reply (the first fenced block, or else the whole rep
 
 ### Memorisation check
 
-`--renamed` copies each database and renames every table to `t1`, `t2`, … and every column to `c1`, `c2`, …, numbered across the database, in place, so keys, foreign keys and indexes follow. The gold SQL and the history are rewritten with it by their syntax trees, aliases that spell an old name become neutral words, and the data dictionary travels with its columns. A gold whose rewrite does not return the same rows is left out of the renamed runs and listed. The `bare` and `bridge` arms then run again on the copy. A large drop from the original to the copy says the model answered from memory of the public suite; part of any drop is also the meaning names carry and tokens do not, so the bridge arm, which keeps the dictionary's words, gives the cleaner reading. Evidence in the history is rewritten approximately: quoted names, `table.column`, and bare words that name exactly one table or column; text in single quotes is a value and is kept.
+`--renamed` copies each database and renames every table to `t1`, `t2`, … and every column to `c1`, `c2`, …, numbered across the database, in place, so keys, foreign keys and indexes follow. The gold SQL and the history are rewritten with it by their syntax trees, aliases that spell an old name become neutral words, and the data dictionary travels with its columns. A gold whose rewrite does not return the same rows is left out of the renamed runs and listed. The `bare`, `bridge` and `harness` arms then run again on the copy. A large drop from the original to the copy says the model answered from memory of the public suite; part of any drop is also the meaning names carry and tokens do not, so the bridge arm, which keeps the dictionary's words, gives the cleaner reading. Evidence in the history is rewritten approximately: quoted names, `table.column`, and bare words that name exactly one table or column; text in single quotes is a value and is kept.
 
 ### What it reports
 

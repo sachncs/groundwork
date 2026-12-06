@@ -182,13 +182,13 @@ def reach(command: argparse.ArgumentParser) -> None:
         "--arm",
         action="append",
         choices=context.ARMS,
-        help="an arm to ask through; all four by default",
+        help="an arm to ask through; all five by default",
     )
     command.add_argument(
         "--history",
         action="append",
         choices=bridging.MODES,
-        help="a history condition of the bridge arm; all by default",
+        help="a history condition of the arms that mine; all by default",
     )
     command.add_argument(
         "--database", action="append", help="a database; all by default"
@@ -196,7 +196,7 @@ def reach(command: argparse.ArgumentParser) -> None:
     command.add_argument(
         "--renamed",
         action="store_true",
-        help="also ask the bare and bridge arms on renamed copies",
+        help="also ask the bare, bridge and harness arms on renamed copies",
     )
     command.add_argument(
         "--limit",
@@ -248,7 +248,7 @@ def span(command: argparse.ArgumentParser) -> None:
         "--arm",
         action="append",
         choices=shelves.ARMS,
-        help="an arm to build; both by default",
+        help="an arm to score; all three by default",
     )
     command.add_argument(
         "--history",

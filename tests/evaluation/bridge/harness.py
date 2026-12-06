@@ -54,7 +54,7 @@ def test_trials(result: harness.Result) -> None:
     Args:
         result: The result.
     """
-    assert len(result.trials) == 3 * 2 * 3
+    assert len(result.trials) == 3 * 3 * 3
     assert {entry.record.name for entry in result.noisy} == {"t3", "t4"}
     assert set(result.overlaps) == {
         ("shop", "t1"),
@@ -87,7 +87,7 @@ def test_extras(result: harness.Result) -> None:
     Args:
         result: The result.
     """
-    assert len(result.straws) == 2 * 2
+    assert len(result.straws) == 3 * 2
     assert all(len(straw.recalls) == 3 for straw in result.straws)
     assert [outcome.kind for _, outcome in result.outcomes] == [
         "rename",

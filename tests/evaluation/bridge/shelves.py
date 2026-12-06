@@ -88,7 +88,7 @@ def test_arms(folder: pathlib.Path) -> None:
 
 
 def test_cached(folder: pathlib.Path) -> None:
-    """Identical inputs build once; the table arm ignores history.
+    """Identical inputs build once; harness shares the bridge's bundle.
 
     Args:
         folder: The corpus's parent folder.
@@ -101,6 +101,8 @@ def test_cached(folder: pathlib.Path) -> None:
     first = store.shelf(file, "bridge", past)
     assert store.shelf(file, "bridge", list(past)) is first
     assert store.shelf(file, "bridge", past[:2]) is not first
+    assert store.shelf(file, "harness", past) is first
+    assert first.harness is not None and len(store.lookups) == 1
     assert len(store.built) == 3
     again = shelves.Shelves(folder / "shelves")
     rebuilt = again.shelf(file, "bridge", past)

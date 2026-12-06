@@ -71,6 +71,7 @@ def test_arms(shop: tuple[corpus.Corpus, shelves.Shelves]) -> None:
         for arm, shelf in (
             (context.TABLE, table),
             (context.BRIDGE, linked),
+            (context.HARNESS, linked),
             (context.EVIDENCE, None),
             (context.BARE, None),
         )
@@ -80,6 +81,8 @@ def test_arms(shop: tuple[corpus.Corpus, shelves.Shelves]) -> None:
     assert found[context.EVIDENCE].notes == (hint,)
     assert not any("status = 1" in note for note in found["table"].notes)
     assert any("status = 1" in note for note in found["bridge"].notes)
+    assert any("status = 1" in note for note in found["harness"].notes)
+    assert found[context.HARNESS].spent <= context.BUDGET
     prompt = found[context.BRIDGE].prompt(QUESTION)
     assert prompt.index("Schema:") < prompt.index("Notes:")
     assert prompt.index("Notes:") < prompt.index(QUESTION)
