@@ -28,6 +28,7 @@ Typical use:
     ['a']
 """
 
+import math
 from collections.abc import Mapping, Sequence
 
 from groundwork.retrieval import notes
@@ -65,10 +66,11 @@ def gain(
 
     Returns:
         The summed weight of what it covers that nothing taken
-        covers, and of its own concept.
+        covers, and of its own concept, summed exactly so the order
+        a set yields them in never moves it.
     """
     fresh = (note.covers | {note.path}) - covered
-    return sum(weights.get(name, 0.0) for name in fresh)
+    return math.fsum(weights.get(name, 0.0) for name in fresh)
 
 
 def fill(
