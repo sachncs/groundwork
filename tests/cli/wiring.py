@@ -523,6 +523,12 @@ def test_roles() -> None:
         wiring.compose(settings, config.Model.model_validate(vertex)).name
         == "gemini-x"
     )
+    bounded = config.Model.model_validate(
+        dict(vertex, reply=2048, deadline="2m")
+    )
+    served = wiring.compose(settings, bounded).serving
+    assert (served.reply, served.deadline) == (2048, 120.0)
+    assert wiring.compose(settings, config.Model()).serving.deadline is None
     built: list[str] = []
 
     def sources() -> dict[str, seams.Source]:

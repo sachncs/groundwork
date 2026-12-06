@@ -156,6 +156,10 @@ class Model(pydantic.BaseModel, extra="forbid", frozen=True):
             thinking first; None leaves the model's default.
         window: The context window, in tokens, an Ollama model is
             loaded with; None leaves Ollama's default.
+        reply: The most tokens one reply may hold, so a runaway
+            generation stops; None leaves the provider's default.
+        deadline: The most time one call may take before it fails;
+            None waits as long as the provider does.
     """
 
     provider: Word = "gemini"
@@ -163,6 +167,10 @@ class Model(pydantic.BaseModel, extra="forbid", frozen=True):
     endpoint: str | None = None
     thinking: bool | None = None
     window: int | None = pydantic.Field(default=None, gt=0)
+    reply: int | None = pydantic.Field(default=None, gt=0)
+    deadline: Duration | None = pydantic.Field(
+        default=None, gt=datetime.timedelta(0)
+    )
 
     @pydantic.model_validator(mode="after")
     def switched(self) -> Self:
