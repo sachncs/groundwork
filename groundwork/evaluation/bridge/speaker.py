@@ -21,8 +21,10 @@ counted from the start, so the same conversation is always sent the
 same way. The model is one ADK takes: a model string on Vertex, or
 ADK's own model class, which carries a local model's endpoint and
 its per-call deadline. The reply cap goes out as the maximum output
-tokens, and the turn is abandoned past the deadline. Whatever stops
-a turn is raised as a groundwork.core.errors.Error.
+tokens, and the turn is abandoned past the deadline. A deadline that
+passes, or a provider's or its transport's exception, is raised as a
+groundwork.core.errors.Error, as build.model raises it; any other
+exception is a bug in the code and is raised as it is.
 
 ADK is an optional extra, so it is imported on first use through an
 injected loader; tests pass stand-in modules.
@@ -44,6 +46,7 @@ import importlib
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from groundwork.build import model as models
 from groundwork.core import errors
 
 USER = "user"
@@ -188,8 +191,9 @@ class Speaker:
             The model's turn: its text, and the calls it makes.
 
         Raises:
-            groundwork.core.errors.Error: The model failed, or ran
-                past the deadline.
+            groundwork.core.errors.Error: The provider's client or its
+                transport failed, or the model ran past the deadline.
+            Exception: Any other exception, a bug, raised as it is.
         """
         turn = asyncio.wait_for(self.turn(turns, tools), self.deadline)
         try:
@@ -201,7 +205,9 @@ class Speaker:
         except errors.Error:
             raise
         except Exception as error:
-            raise errors.Error(f"the model failed: {error!r}") from error
+            if not models.external(error):
+                raise
+            raise models.fault(error) from error
 
     def contents(self, turns: Sequence[Turn]) -> list[Any]:
         """Writes a conversation as ADK contents.

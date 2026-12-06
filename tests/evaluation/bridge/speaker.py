@@ -246,7 +246,7 @@ def test_model() -> None:
 
 
 def test_failures() -> None:
-    """Every way a turn fails is raised as an Error."""
+    """Every way a model fails is raised as an Error; a bug is not."""
     empty = speaker.Speaker(
         Llm([namespace(content=None, error_message="quota")]),
         "m",
@@ -258,10 +258,15 @@ def test_failures() -> None:
     with pytest.raises(errors.Error, match="no content"):
         silent([QUESTION], [])
     broken = speaker.Speaker(
-        Llm([RuntimeError("refused")]), "m", loader=loader(Llm([]))
+        Llm([ConnectionError("refused")]), "m", loader=loader(Llm([]))
     )
-    with pytest.raises(errors.Error, match="refused"):
+    with pytest.raises(errors.Error, match="ConnectionError: refused"):
         broken([QUESTION], [])
+    buggy = speaker.Speaker(
+        Llm([KeyError("parts")]), "m", loader=loader(Llm([]))
+    )
+    with pytest.raises(KeyError, match="parts"):
+        buggy([QUESTION], [])
     slow = speaker.Speaker(
         Llm([], delay=1.0), "m", deadline=0.01, loader=loader(Llm([]))
     )
