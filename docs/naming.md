@@ -91,6 +91,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `hint` | a held-out question's note on what its phrases refer to or how a figure is computed |
 | `novel` | said of a held-out question no past query is near |
 | `memo` | a model's reply kept on disk, so a rerun asks the model nothing twice |
+| `determinism` | the share of prompts a model, asked again, answers with the identical reply |
 | `trial` | one question × arm × run |
 | `judge` | the deterministic scorer of a trial |
 | `verdict` | a judge's result |
