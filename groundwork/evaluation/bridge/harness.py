@@ -147,6 +147,8 @@ class Result:
         straws: The haystack results.
         outcomes: Each change replayed, with its database.
         failures: What any build reported failing, for people.
+        skipped: Each column the value lookup could not read, with
+            its database and the reason.
     """
 
     options: Options
@@ -158,6 +160,7 @@ class Result:
     straws: tuple[Straw, ...] = ()
     outcomes: tuple[tuple[str, replay.Outcome], ...] = ()
     failures: tuple[str, ...] = ()
+    skipped: tuple[str, ...] = ()
 
 
 def subset(
@@ -421,4 +424,5 @@ def run(
                 }
             )
         ),
+        skipped=store.skipped(),
     )

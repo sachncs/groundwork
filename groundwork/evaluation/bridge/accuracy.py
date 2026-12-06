@@ -461,6 +461,10 @@ def summarize(result: solving.Result) -> dict[str, object]:
             for trial in result.trials
         ],
         "failures": list(result.failures),
+        "skipped": {
+            "count": len(result.skipped),
+            "columns": list(result.skipped),
+        },
         "determinism": steadiness(result.repeated),
     }
 

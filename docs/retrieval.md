@@ -16,7 +16,7 @@ Neither uses a model to retrieve, and neither uses a vector store.
 | terms | The question | Its words, its literals (quoted text, runs of capitalised words, dates) and its numbers (`retrieval.terms`). |
 | search | The bundle | The concepts the words find, best first, and the columns whose names or dictionary words share them, weighed by how rare each word is among the columns. |
 | concept | The bundle | One concept as a note, in one of its forms: a brief of a table's columns or of a definition, or its full body (`retrieval.notes`). |
-| values | The data dictionary and a sample of the database | The columns that hold a value the question names, matched as folded text: the dictionary's listed values, and up to 2000 distinct short text values per column, read from the database once (`retrieval.lookup`). |
+| values | The data dictionary and a sample of the database | The columns that hold a value the question names, matched as folded text: the dictionary's listed values, and up to 2000 distinct short text values per column, read from the database once (`retrieval.lookup`). A column the database refuses, fails or runs out of time to read is skipped and recorded with the reason, and the step's record counts them. |
 | expand | The bundle | The concepts one concept links to: the tables a definition reads, the tables a table joins, and its alternatives (`retrieval.graph`). |
 | joins | The bundle | The shortest join path that connects some tables, through declared and proven joins and the join paths mined from past queries, with each join's key pair. |
 | check | The database's planner | Whether a candidate query compiles, with the names it does not know. The query is prefixed with `EXPLAIN`, so no row is read (`retrieval.checker`). |

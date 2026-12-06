@@ -56,6 +56,7 @@ def test_sample() -> None:
     assert not found.find("shops with code 7")
     assert not found.find("which x1")
     assert found.find("kiosk")[0].origin == lookup.DICTIONARY
+    assert not found.skipped
 
 
 def sample(folder: pathlib.Path) -> lookup.Lookup:
@@ -127,7 +128,7 @@ class Refusing:
 
 
 def test_refused() -> None:
-    """A column the source will not read is skipped, not fatal."""
+    """A column the source will not read is skipped and recorded."""
     table = values.Asset(
         source="x",
         name="t",
@@ -136,6 +137,7 @@ def test_refused() -> None:
     )
     found = lookup.Lookup.sample(Refusing(), [table])  # type: ignore[arg-type]
     assert [match.column for match in found.find("alpha")] == ["t.c"]
+    assert found.skipped == {"t.c": "Denial: no"}
 
 
 def test_listed() -> None:

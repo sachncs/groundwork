@@ -96,6 +96,7 @@ def result() -> solving.Result:
         noisy=2,
         unrenamed=(("d", "q99", "other rows"),),
         failures=("build x: y",),
+        skipped=("d t.c: Timeout: slow",),
     )
 
 
@@ -128,6 +129,10 @@ def test_accuracy() -> None:
         "near": COUNT // 2,
         "noisy": 2,
         "unrenamed": 1,
+    }
+    assert summary["skipped"] == {
+        "count": 1,
+        "columns": ["d t.c: Timeout: slow"],
     }
     rows = summary["accuracy"]
     full = find(rows, arm="bridge", mode="full", group="all")
