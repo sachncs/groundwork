@@ -1340,6 +1340,17 @@ def test_solve(
     assert "from the cache, 0 from the model" in printed
     assert "replies from the cache, 0 from the model" in printed
     assert (folder / ".groundwork" / "cache" / "replies").is_dir()
+    line = "  agent: {provider: litellm, model: ollama/solver, thinking: false"
+    for bound, fresh in ((", deadline: 90s", False), (", reply: 64", True)):
+        (folder / "groundwork.yaml").write_text(
+            f"version: '0.5'\nmodels:\n{line}{bound}}}\n", "utf-8"
+        )
+        assert run(folder, *argv, "--out", bound[2:7], parts=parts) == 0
+        printed = capsys.readouterr().out
+        assert ("0 replies from the cache" in printed) is fresh
+        assert ("replies from the cache, 0 from the model" in printed) is (
+            not fresh
+        )
     assert run(folder, "solve", str(folder / "absent")) == 2
 
 

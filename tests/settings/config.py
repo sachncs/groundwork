@@ -312,6 +312,23 @@ def test_thinking() -> None:
     assert "Ollama" in rejects(dict(MINIMAL, models={"agent": vertex}))
 
 
+def test_bounded() -> None:
+    """Any model may cap its replies and bound each call in time."""
+    bounded = {
+        "provider": "gemini",
+        "model": "gemini-x",
+        "reply": 2048,
+        "deadline": "300s",
+    }
+    agent = read(dict(MINIMAL, models={"agent": bounded})).models.agent
+    assert agent.reply == 2048
+    assert agent.deadline == datetime.timedelta(seconds=300)
+    plain = read(MINIMAL).models.agent
+    assert plain.reply is None and plain.deadline is None
+    for wrong in ({"reply": 0}, {"deadline": "0s"}, {"deadline": "soon"}):
+        rejects(dict(MINIMAL, models={"agent": dict(bounded, **wrong)}))
+
+
 def test_roles() -> None:
     """Agent roles are optional models; synthesis needs two solvers."""
     gemini = {"provider": "gemini", "model": "gemini-x"}

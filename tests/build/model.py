@@ -1,6 +1,7 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 """Tests: the ADK-backed writer, on a fake runner and fake ADK."""
 
+import asyncio
 import json
 import os
 import types
@@ -533,3 +534,128 @@ def test_default() -> None:
     """Without a runner, the model runs on ADK, imported lazily."""
     assert isinstance(model.Model("gemini-x").runner, model.Adk)
     assert model.texts(types.SimpleNamespace()) == []
+
+
+class Stalled(Runner):
+    """A runner whose model never answers."""
+
+    async def run_async(  # pylint: disable=invalid-name
+        self, **options: Any
+    ) -> AsyncIterator[Any]:
+        """Waits far longer than any deadline a test sets.
+
+        Args:
+            **options: The user, session and message.
+
+        Yields:
+            Nothing; it is cancelled first.
+        """
+        del options
+        await asyncio.sleep(60)
+        yield event(True, [])
+
+
+class Broken(Runner):
+    """A runner whose provider fails with an error of its own."""
+
+    async def run_async(  # pylint: disable=invalid-name
+        self, **options: Any
+    ) -> AsyncIterator[Any]:
+        """Fails the way a provider's client does.
+
+        Args:
+            **options: The user, session and message.
+
+        Yields:
+            Nothing; it raises first.
+
+        Raises:
+            ConnectionError: Always, like a refused connection.
+        """
+        del options
+        if self.agent is not None:
+            raise ConnectionError("connection refused")
+        yield event(True, [])
+
+
+def test_capped() -> None:
+    """A reply cap and a deadline reach the request and litellm."""
+    built: list[Runner] = []
+    serving = model.Serving(reply=2048, deadline=90.0)
+    writer = model.Model(
+        "ollama_chat/local",
+        "litellm",
+        runner=model.Adk(modules(built).__getitem__),
+        serving=serving,
+    )
+    assert writer.write("Hi.") == "Hi."
+    request = writer.request("Hi.")
+    assert (request.reply, request.deadline) == (2048, 90.0)
+    settings = built[0].agent.options
+    assert settings["generate_content_config"].max_output_tokens == 2048
+    assert settings["model"][2]["timeout"] == 90.0
+    plain = model.Model(
+        "gemini-x", runner=model.Adk(modules(built).__getitem__)
+    )
+    plain.write("Hi.")
+    config = built[-1].agent.options["generate_content_config"]
+    assert not hasattr(config, "max_output_tokens")
+
+
+def test_deadline() -> None:
+    """A turn past its deadline fails as a groundwork error."""
+    stalled = model.Model(
+        "gemini-x",
+        runner=model.Adk(modules(kind=Stalled).__getitem__),
+        serving=model.Serving(deadline=0.01),
+    )
+    with pytest.raises(errors.Error, match="within 0.01s"):
+        stalled.write("Hi.")
+    adk = model.Adk(modules(kind=Stalled).__getitem__)
+    request = model.Request("gemini", "g", "Hi.", None, 0.0)
+
+    async def late(request: model.Request) -> model.Reply:
+        """Times out the way a provider's client does.
+
+        Args:
+            request: The turn.
+
+        Raises:
+            TimeoutError: Always.
+        """
+        del request
+        raise TimeoutError("read timed out")
+
+    adk.turn = late  # type: ignore[method-assign]
+    with pytest.raises(errors.Error, match="in time"):
+        adk(request)
+
+
+def test_failed() -> None:
+    """A provider's own exception becomes a groundwork error."""
+    broken = model.Model(
+        "gemini-x", runner=model.Adk(modules(kind=Broken).__getitem__)
+    )
+    with pytest.raises(errors.Error, match="connection refused"):
+        broken.write("Hi.")
+    found = modules()
+
+    def bare(name: str) -> Any:
+        """Imports like a google-adk without litellm.
+
+        Args:
+            name: The module's dotted name.
+
+        Returns:
+            The stand-in module.
+
+        Raises:
+            ImportError: The module needs litellm.
+        """
+        if name.endswith("lite_llm"):
+            raise ImportError(name)
+        return found[name]
+
+    request = model.Request("litellm", "ollama/local", "Hi.", None, 0.0)
+    with pytest.raises(errors.Invalid, match="litellm"):
+        model.Adk(bare)(request)
