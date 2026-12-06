@@ -185,7 +185,7 @@ A concept is shown by its body: title, description, columns or SQL, and the ques
 
 ### Ruling on a query
 
-The query is taken from the reply (the first fenced block, or else the whole reply) and run under the same read-only source as any caller's SQL, interrupted at `--deadline` seconds (30 by default). Its rows match the gold when there are as many, each as wide, and every cell matches: numbers within a relative tolerance of one in a million, whether integer or float, and anything else exactly. Rows are compared as a multiset, unless the gold SQL has `ORDER BY` at the top level, when order counts too. A reply with no query, a query that fails and one that runs past the deadline all count as wrong; errors and timeouts are tallied apart.
+The query is taken from the reply (the first fenced block, or else the whole reply) and run under the same read-only source as any caller's SQL, interrupted at `--deadline` seconds (30 by default). Its rows match the gold when there are as many, each as wide, and every cell matches: numbers within a relative tolerance of one in a million, whether integer or float, and anything else exactly. Rows are compared as a multiset, unless the gold SQL has `ORDER BY` at the top level, when order counts too. A reply with no query, a query that fails and one that runs past the deadline all count as wrong; errors and timeouts are tallied apart. A model that fails on a question, or runs past its `deadline` (see [configuration](configuration.md)), leaves that question unanswered: it counts as wrong, is tallied apart with the reason, and the run goes on to the next question.
 
 ### Memorisation check
 
@@ -193,7 +193,7 @@ The query is taken from the reply (the first fenced block, or else the whole rep
 
 ### What it reports
 
-Accuracy for every arm, history condition and variant, for all, novel and near questions by their own novelty, with counts and the errors and timeouts; the bridge rows also count the questions novel against the history their bundle was built from, which under `ablated` is every question. Accuracy by database, difficulty and shape. Paired comparisons, bridge against table and bridge against bare under each condition, with the count, effect, 95% interval, minimum detectable effect and verdict, read as in the bridge evaluation: before reading a fail, read the count. The share of the gap to the ceiling the bridge arm closes, `(bridge - table) / (evidence - table)`, on the questions all three answered. And the renamed drop per arm, paired by question.
+Accuracy for every arm, history condition and variant, for all, novel and near questions by their own novelty, with counts and the errors, timeouts and unanswered questions; the bridge rows also count the questions novel against the history their bundle was built from, which under `ablated` is every question. Accuracy by database, difficulty and shape. Paired comparisons, bridge against table and bridge against bare under each condition, with the count, effect, 95% interval, minimum detectable effect and verdict, read as in the bridge evaluation: before reading a fail, read the count. The share of the gap to the ceiling the bridge arm closes, `(bridge - table) / (evidence - table)`, on the questions all three answered. And the renamed drop per arm, paired by question.
 
 ### Resuming and cost
 

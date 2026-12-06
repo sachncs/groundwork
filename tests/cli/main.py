@@ -1335,6 +1335,8 @@ def test_solve(
     printed = capsys.readouterr().out
     assert "original bridge none: accuracy" in printed
     assert "0 replies from the cache" in printed
+    assert "unanswered, counted wrong" in printed
+    assert "First: model: the model is down" in printed
     assert run(folder, *argv, "--out", "again", parts=parts) == 0
     printed = capsys.readouterr().out
     assert "from the cache, 0 from the model" in printed

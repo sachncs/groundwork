@@ -8,13 +8,14 @@ from collections.abc import Iterator, Mapping
 
 import pytest
 
+from groundwork.build import model as models
 from groundwork.core import errors
 from groundwork.evaluation.bridge import context
 from groundwork.evaluation.bridge import corpus
-from groundwork.evaluation.bridge import execution
 from groundwork.evaluation.bridge import harness
 from groundwork.evaluation.bridge import memo
 from groundwork.evaluation.bridge import solving
+from tests.build import model as fakes
 from tests.evaluation import bridge
 
 SPENT = (
@@ -128,8 +129,10 @@ def test_run(folder: pathlib.Path) -> None:
     assert found[("t2", "bare", "none", "renamed")] == "error"
     assert found[("t1", "bridge", "full", "renamed")] == "error"
     failed = [trial for trial in result.trials if trial.name == "t5"]
-    assert {trial.outcome for trial in failed} == {execution.ERROR}
+    assert {trial.outcome for trial in failed} == {solving.UNANSWERED}
+    assert all(trial.unanswered() for trial in failed)
     assert all(trial.detail.startswith("model:") for trial in failed)
+    assert not any(trial.unanswered() for trial in result.trials[:1])
     arms = collections.Counter(trial.arm for trial in result.trials)
     assert arms == {"bridge": 18, "table": 3, "evidence": 3, "bare": 6}
     renamed = [trial for trial in result.trials if trial.variant == "renamed"]
@@ -237,3 +240,19 @@ def test_invalid(folder: pathlib.Path) -> None:
     solving.ignore(
         solving.Trial("d", "q", "bare", "none", "original", "", "", "", "", "")
     )
+
+
+def test_unanswered(folder: pathlib.Path) -> None:
+    """A provider that fails on every question never stops the run.
+
+    Args:
+        folder: The corpus and room for bundles.
+    """
+    source = corpus.Corpus(folder / "corpus")
+    broken = models.Adk(fakes.modules(kind=fakes.Broken).__getitem__)
+    writer = models.Model("gemini-x", runner=broken)
+    options = solving.Options(arms=(context.BARE, context.TABLE))
+    result = solving.run(source, writer, options, folder / "w")
+    assert len(result.trials) == 2 * 3
+    assert all(trial.unanswered() for trial in result.trials)
+    assert all("connection refused" in trial.detail for trial in result.trials)
