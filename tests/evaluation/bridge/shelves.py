@@ -78,8 +78,10 @@ def test_arms(folder: pathlib.Path) -> None:
     cold = store.shelf(file, "bridge")
     assert "definitions/shop/open-orders" in cold.concepts
     path = "definitions/shop/active-customers"
-    assert origin(span.concepts[path]) == "history"
+    assert origin(span.concepts[path]) == "dictionary"
     assert origin(cold.concepts[path]) == "dictionary"
+    assert "# Past uses" in span.concepts["bigquery/customers"].body
+    assert "# Past uses" not in cold.concepts["bigquery/customers"].body
     text = written(span.root)
     assert "groundwork/none" in text
 
