@@ -9,8 +9,9 @@ each piece out as a Unit whose SQL runs on its own. The SQL is
 written in one canonical form, so the same piece found in two
 statements, or proposed from a data dictionary, is the same Unit.
 
-A comparison is written with its column first, so "1 = status" and
-"status = 1" are one piece.
+A comparison is written with its column first and the conditions an
+AND or an OR joins are sorted, so "1 = status" and "status = 1" are
+one piece, as are "a IS NULL OR a = 0" and "a = 0 OR a IS NULL".
 
 A piece is left out when it cannot stand alone or would mislead: a
 predicate that holds a subquery, an aggregate or a placeholder, that
@@ -330,16 +331,24 @@ def scanned(query: exp.Expr) -> tuple[str, ...]:
 
 
 def mirror(node: exp.Expr) -> exp.Expr:
-    """Puts the column side of a comparison first.
+    """Writes one node of an expression in its canonical order.
 
     Args:
         node: One node of an expression.
 
     Returns:
         A comparison of a value with a column, such as "1 < t.a",
-        turned to read the column first, "t.a > 1"; any other node
-        as it is.
+        turned to read the column first, "t.a > 1"; the conditions
+        an AND or an OR joins, each canonical, sorted by their SQL;
+        any other node as it is.
     """
+    if isinstance(node, exp.Connector):
+        parts = sorted(
+            (orient(part) for part in node.flatten()),
+            key=lambda part: part.sql(),
+        )
+        joined = exp.and_ if isinstance(node, exp.And) else exp.or_
+        return joined(*parts, copy=False)
     turned = MIRRORS.get(type(node))
     if turned is None:
         return node
@@ -350,18 +359,20 @@ def mirror(node: exp.Expr) -> exp.Expr:
         and left.find(exp.Column) is None
         and right.find(exp.Column) is not None
     ):
-        return turned(this=right.copy(), expression=left.copy())
+        return turned(this=orient(right), expression=orient(left))
     return node
 
 
 def orient(node: exp.Expr) -> exp.Expr:
-    """Writes every comparison in an expression column first.
+    """Writes an expression in one canonical order.
 
     Args:
         node: The expression; it is left unchanged.
 
     Returns:
-        A copy whose comparisons each read their column first.
+        A copy whose comparisons each read their column first and
+        whose conditions under each AND and OR are sorted, so the
+        same condition written two ways is written one way.
     """
     return node.copy().transform(mirror)
 

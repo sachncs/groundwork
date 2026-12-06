@@ -74,6 +74,31 @@ def test_oriented() -> None:
     ]
 
 
+def test_sorted() -> None:
+    """Conditions an AND or an OR joins read the same in any order."""
+    one = pieces(
+        "SELECT name FROM customers WHERE (status IS NULL OR 0 = status)"
+    )
+    other = pieces(
+        "SELECT name FROM customers WHERE (status = 0 OR status IS NULL)"
+    )
+    assert (
+        one
+        == other
+        == [("subset", "customers.status = 0 OR customers.status IS NULL")]
+    )
+    assert pieces(
+        "SELECT name FROM customers WHERE"
+        " (city = 'Rome' AND (2 = region OR status = 1)) OR city = 'Oslo'"
+    ) == [
+        (
+            "subset",
+            "customers.city = 'Oslo' OR (customers.city = 'Rome'"
+            " AND (customers.region = 2 OR customers.status = 1))",
+        )
+    ]
+
+
 def test_paths() -> None:
     """The join pairs become one path, written the same either way."""
     one = units.extract(
