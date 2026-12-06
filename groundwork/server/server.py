@@ -1,7 +1,7 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 """Server: the tools over MCP, behind whoever names the caller.
 
-build() registers the six tools under one-word names and publishes
+build() registers the ten tools under one-word names and publishes
 the grounding rule as instructions and as a resource. It takes the
 tools, or a callable that gives them on every call, so the tools can
 be rebuilt while the app serves, as the mutation self-test does. An
@@ -19,6 +19,12 @@ any number of instances can serve behind a load balancer.
 A data call that finds a source drifted from the bundle answers with
 the tools' stale hint, and the journal logs one drift line for the
 watch job, without the caller's identity or statement.
+
+Four of the tools are retrieval's own steps (expand, values, joins
+and check), so an agent can drive retrieval itself instead of
+taking one search's word for it. Each answers with compact text that
+states the tokens it takes, so an agent with a budget can count
+what it reads.
 
 Tool results reach clients as JSON through plain(numbers=True).
 Numbers stay JSON numbers, so an agent and the evaluation's grounding
@@ -77,6 +83,7 @@ STORE = {"Cache-Control": "no-store"}
 EXACT = "exact"
 SAFE = 2**53
 NOTE = " Numbers in an answer must come from receipts; see the rule."
+COUNT = " The text ends by stating the tokens it takes."
 
 Toolbox = Callable[[], tools.Tools]
 DESCRIPTIONS = (
@@ -110,6 +117,30 @@ DESCRIPTIONS = (
     (
         "about",
         "Describes the bundle: its SHA, OKF version and concept counts.",
+    ),
+    (
+        "expand",
+        "Follows a concept's links one step: the tables a definition"
+        " reads, the tables a table joins, and its alternatives. One"
+        " line per concept, with its kind, title and description." + COUNT,
+    ),
+    (
+        "values",
+        "Finds the columns that hold a value a text names, such as a"
+        " place or a coded status in the question, from the values the"
+        " data dictionary lists. One line per value and column." + COUNT,
+    ),
+    (
+        "joins",
+        "Finds the shortest join path that connects some tables, with"
+        " the key columns of each join, and names any table no join"
+        " reaches." + COUNT,
+    ),
+    (
+        "check",
+        "Compiles a candidate SQL query on a SQLite source as you,"
+        " without reading a row, and names any column or table it does"
+        " not know. Call it before query to fix a name." + COUNT,
     ),
 )
 
@@ -318,7 +349,7 @@ def register(
     gate: identity.Authenticator,
     journal: journals.Journal,
 ) -> None:
-    """Registers the six tools under one-word names.
+    """Registers the ten tools under one-word names.
 
     Args:
         app: The MCP app.
@@ -452,6 +483,77 @@ def register(
         """
         return answer(context, gate, toolbox().about, journal)
 
+    def expand(context: mcpserver.Context, path: str) -> dict[str, Any]:
+        """Follows a visible concept's links.
+
+        Args:
+            context: The request context.
+            path: The concept ID.
+
+        Returns:
+            The excerpt.
+        """
+        return answer(
+            context,
+            gate,
+            lambda principal: toolbox().expand(principal, path),
+            journal,
+        )
+
+    def joins(context: mcpserver.Context, tables: list[str]) -> dict[str, Any]:
+        """Connects visible tables by their shortest join path.
+
+        Args:
+            context: The request context.
+            tables: The tables, the most wanted first.
+
+        Returns:
+            The excerpt.
+        """
+        return answer(
+            context,
+            gate,
+            lambda principal: toolbox().joins(principal, tables),
+            journal,
+        )
+
+    def check(
+        context: mcpserver.Context, source: str, statement: str
+    ) -> dict[str, Any]:
+        """Compiles a query on a source, reading no row.
+
+        Args:
+            context: The request context.
+            source: The source name.
+            statement: The candidate query.
+
+        Returns:
+            The excerpt.
+        """
+        return answer(
+            context,
+            gate,
+            lambda principal: toolbox().check(principal, source, statement),
+            journal,
+        )
+
+    def find(context: mcpserver.Context, text: str) -> dict[str, Any]:
+        """Finds the columns that hold the values a text names.
+
+        Args:
+            context: The request context.
+            text: The question or phrase.
+
+        Returns:
+            The excerpt.
+        """
+        return answer(
+            context,
+            gate,
+            lambda principal: toolbox().values(principal, text),
+            journal,
+        )
+
     functions: dict[str, Callable[..., dict[str, Any]]] = {
         "search": search,
         "concept": concept,
@@ -459,6 +561,10 @@ def register(
         "metric": metric,
         "query": query,
         "about": about,
+        "expand": expand,
+        "values": find,
+        "joins": joins,
+        "check": check,
     }
     for name, description in DESCRIPTIONS:
         app.add_tool(functions[name], name=name, description=description)
@@ -641,7 +747,7 @@ def build(
             Logging.
 
     Returns:
-        The app, with the six tools, the grounding resource and, for
+        The app, with the ten tools, the grounding resource and, for
         a Bearer authenticator, the OAuth routes.
 
     Raises:

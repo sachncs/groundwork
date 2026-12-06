@@ -30,7 +30,18 @@ from tests.server import fakes
 URL = "https://mcp.example.com"
 ADA = fakes.ADA
 VERSION = "2025-06-18"
-TOOLS = ["search", "concept", "related", "metric", "query", "about"]
+TOOLS = [
+    "search",
+    "concept",
+    "related",
+    "metric",
+    "query",
+    "about",
+    "expand",
+    "values",
+    "joins",
+    "check",
+]
 
 
 def authority(vault: Any = None) -> oauth.Authority:
@@ -147,7 +158,7 @@ def fixture() -> Iterator[tuple[testclient.TestClient, oauth.Authority, Any]]:
 
 
 def test_tools() -> None:
-    """The app lists exactly the six one-word tools."""
+    """The app lists exactly the ten one-word tools."""
     with tempfile.TemporaryDirectory() as folder:
         kit, _, _ = fakes.toolbox(pathlib.Path(folder))
         mcp = server.build(kit, authority())
@@ -234,6 +245,31 @@ def test_session(app: Any) -> None:
     assert summary["okf"] == "0.3" and summary["counts"]["concepts"] == 4
     rule = session.send("resources/read", {"uri": server.RULE}).json()
     assert rule["result"]["contents"][0]["text"] == grounding.RULE
+
+
+def test_steps(app: Any) -> None:
+    """Retrieval's step tools answer as the caller, with token counts.
+
+    Args:
+        app: The served app, its authority and vault.
+    """
+    client, trusted, _ = app
+    session = Session(client, trusted.issue(ADA))
+    reached = body(session.call("expand", path="glossary/pat"))
+    assert reached["step"] == "expand" and reached["tokens"] > 0
+    count = reached["tokens"]
+    assert reached["text"].endswith(f"[expand: {count} tokens]")
+    assert reached["text"].startswith("nothing found")
+    hidden = session.call("expand", path="bigquery/acme/hr/salaries")
+    assert hidden["isError"]
+    assert "not found" in hidden["content"][0]["text"]
+    path = body(session.call("joins", tables=[fakes.SALARIES]))
+    assert "not found: acme.hr.salaries" in path["text"]
+    listed = body(session.call("values", text="open orders"))
+    assert listed["text"].startswith("nothing found")
+    refused = session.call("check", source="logs", statement="SELECT 1")
+    assert refused["isError"]
+    assert "cannot compile" in refused["content"][0]["text"]
 
 
 def test_routes(app: Any) -> None:

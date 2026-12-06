@@ -17,6 +17,18 @@ with a hint that the concept may be stale, naming the source, the
 asset and the concept they can tell it was about, so the server can
 log the signal the watch job reconciles from.
 
+Retrieval's steps are tools too, so an outside agent can drive
+retrieval itself (see retrieval.steps): expand follows a concept's
+links, values finds the columns that hold a value a text names,
+joins finds the path that connects some tables, and check compiles a
+candidate query without reading a row. Each answers with an excerpt,
+compact text of bounded size that states the tokens it takes. The
+steps read the bundle, never a source, and show only what the
+caller may see, so a hidden concept reads as a missing one here too;
+the values they know are those the data dictionary lists. check
+alone reaches a source: it asks a SQLite source to EXPLAIN the
+query, as the caller, with the caller's credentials.
+
 This module knows nothing of MCP; server.py adapts it to a transport.
 
 Typical use:
@@ -54,9 +66,13 @@ from groundwork.bundle import trust
 from groundwork.core import errors
 from groundwork.core import seams
 from groundwork.core import values
+from groundwork.retrieval import checker
+from groundwork.retrieval import harness
 from groundwork.retrieval import search
+from groundwork.retrieval import steps as stepping
 from groundwork.server import access
 from groundwork.server import parameters
+from groundwork.sources import sqlite
 
 KIND = "Attested Computation"
 RUNTIME = "bigquery"
@@ -68,6 +84,7 @@ COLON = re.compile(r":(?!//)")
 # the retrieval types through these aliases.
 Hits = list[search.Hit]
 Relations = list[search.Relation]
+Excerpt = stepping.Excerpt
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -227,6 +244,9 @@ class Tools:
         credentials: Issues a caller's Google credentials.
         limits: The caps every data call obeys.
         visibility: Decides which concepts exist for a caller.
+        steps: Retrieval's steps over the engine's concepts, for an
+            agent to drive: each table's columns read back from its
+            concept, and the values the dictionary lists.
         sha: The SHA-256 of the bundle's files at startup.
     """
 
@@ -256,6 +276,10 @@ class Tools:
         self.credentials = credentials
         self.limits = limits
         self.visibility = visibility
+        concepts = list(engine.concepts.values())
+        self.steps = stepping.Steps(
+            harness.Harness(concepts, stepping.tables(concepts), None, engine)
+        )
         self.sha = digest(shelf.root)
 
     def find(self, principal: values.Principal, path: str) -> values.Concept:
@@ -748,3 +772,82 @@ class Tools:
         except (OSError, errors.Invalid):
             return ""
         return okf.plain(fields.get("okf_version"))
+
+    def expand(self, principal: values.Principal, path: str) -> Excerpt:
+        """Runs the expand step: the concepts a concept links to.
+
+        Args:
+            principal: The caller.
+            path: The concept ID to start from.
+
+        Returns:
+            A line for each visible concept reached.
+
+        Raises:
+            groundwork.core.errors.Denial: The start is missing or
+                hidden.
+        """
+        return self.steps.expand(path, self.visibility.view(principal))
+
+    def joins(
+        self, principal: values.Principal, tables: Sequence[str]
+    ) -> Excerpt:
+        """Runs the joins step: the path that connects some tables.
+
+        Args:
+            principal: The caller.
+            tables: The tables to connect, the most wanted first.
+
+        Returns:
+            The path, through tables the caller sees, with each
+            join's key pair; a table the caller does not see is
+            reported as not found.
+        """
+        return self.steps.joins(tables, self.visibility.view(principal))
+
+    def check(
+        self, principal: values.Principal, source: str, statement: str
+    ) -> Excerpt:
+        """Runs the check step: whether a query compiles, as the caller.
+
+        Args:
+            principal: The caller.
+            source: The configured name of a SQLite source.
+            statement: The candidate query.
+
+        Returns:
+            "compiles", or the engine's message and the names it does
+            not know. No row is read.
+
+        Raises:
+            groundwork.core.errors.Invalid: No source has that name,
+                or it cannot compile a query without running it.
+            groundwork.core.errors.Denial: No credentials can be
+                issued for the caller.
+        """
+        target = self.sources.get(source)
+        if target is None:
+            raise errors.Invalid(f"no source named {source!r}")
+        if not isinstance(target, sqlite.Sqlite):
+            raise errors.Invalid(
+                f"source {source!r} cannot compile a query without"
+                " running it"
+            )
+        credentials = self.issue(principal)
+        return stepping.check(checker.Checker(target), statement, credentials)
+
+    # The method is named values, as the tool is, so it comes last:
+    # the annotations of any method after it would read it, not the
+    # values module.
+    def values(self, principal: values.Principal, text: str) -> Excerpt:
+        """Runs the values step: the columns that hold named values.
+
+        Args:
+            principal: The caller.
+            text: A question or a phrase that names values.
+
+        Returns:
+            A line for each run of the text's words that a visible
+            table's column lists among its values.
+        """
+        return self.steps.values(text, self.visibility.view(principal))

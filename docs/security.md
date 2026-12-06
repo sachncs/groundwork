@@ -46,7 +46,7 @@ A concept bound to an asset is visible only when the asset's source, asked with 
 
 A concept whose `x-groundwork-visibility` frontmatter lists groups is also hidden from callers in none of them. A concept with neither a binding nor that list is visible to everyone.
 
-Every failure hides: an unknown source, credentials that cannot be issued, or a source that cannot answer all leave the concept hidden. A hidden concept is left out of search results, link walks, conflict lists and the counts that `about` reports. Asking for it by path returns exactly the same "concept not found" message as asking for one that does not exist.
+Every failure hides: an unknown source, credentials that cannot be issued, or a source that cannot answer all leave the concept hidden. A hidden concept is left out of search results, link walks, conflict lists and the counts that `about` reports, and out of what retrieval's step tools show: `expand` never reaches it, and `values`, `search` and `joins` show no column or value of a table that any hidden concept binds, nor a join path through it. Asking for it by path returns exactly the same "concept not found" message as asking for one that does not exist, and a hidden table named to `joins` is reported exactly as an unknown one. The step tools read the bundle, never a source: the values `values` knows are those the data dictionary lists. `check` alone reaches a source, a SQLite one, which it asks to EXPLAIN the query as the caller, so no row is read.
 
 Each decision is reused per caller and asset for `access.cache` (five minutes by default), so a search does not ask the platform again for every hit. A revoked grant can therefore stay visible for up to that long.
 
