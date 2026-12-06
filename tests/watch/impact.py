@@ -263,8 +263,15 @@ def test_widened() -> None:
 
 
 def test_unchanged() -> None:
-    """A structure change no column shows reaches the whole table."""
-    change = altered(*COLUMNS)
+    """A structure change no column shows reaches no statement.
+
+    Its columns stand as recorded, so only keys or references
+    moved. Reordered columns change what a star selects, and a
+    change with no survey or schema table cannot be told by its
+    columns: both reach the whole table.
+    """
+    assert not asked(altered(*COLUMNS))
+    change = altered(*reversed(COLUMNS))
     assert asked(change) == ("paid", "count", "names", "broken", "ghost")
     bare = dataclasses.replace(change, surveyed=None)
     assert asked(bare) == asked(change)
@@ -273,6 +280,73 @@ def test_unchanged() -> None:
     )
     found = impact.dependents(change, [plain, CUSTOMERS], GOLD)
     assert found.questions == ("paid", "count", "names", "broken", "ghost")
+
+
+def test_renamedcolumn() -> None:
+    """A renamed column reaches statements naming it, not a star."""
+    state = values.Column(name="state", kind="STRING")
+    change = altered(*COLUMNS[:3], state)
+    starred = (
+        ("paid", GOLD[0][1]),
+        ("all", "SELECT * FROM acme.sales.orders"),
+        ("quoted", "SELECT `Status` FROM acme.sales.orders"),
+    )
+    found = impact.dependents(change, [ORDERS], starred)
+    assert found.columns == ("acme.sales.orders.status",)
+    assert found.questions == ("paid", "quoted")
+    dropped = altered(*COLUMNS[:3])
+    assert impact.dependents(dropped, [ORDERS], starred).questions == (
+        "paid",
+        "all",
+        "quoted",
+    )
+
+
+def test_shadowed() -> None:
+    """A column added beside a dropped one reaches SQL naming it bare.
+
+    Where a bare name meant a column of another table, it may now be
+    ambiguous or read the added column instead.
+    """
+    name = values.Column(name="name", kind="STRING")
+    change = altered(*COLUMNS[:3], values.Column("placed", "DATE"), name)
+    found = impact.dependents(change, [ORDERS, CUSTOMERS], GOLD)
+    assert found.columns == ("acme.sales.orders.status",)
+    assert found.questions == ("paid", "people", "broken", "ghost")
+
+
+def test_meaning() -> None:
+    """A meaning change reaches the columns whose description moved."""
+    described = (
+        values.Column("id", "INT64", description="The order."),
+        values.Column("customer", "INT64", description="Who " + "x" * 9),
+        *COLUMNS[2:],
+    )
+    orders = dataclasses.replace(
+        ORDERS, body=schema.update("# Orders\n", described)
+    )
+    cut = dataclasses.replace(
+        orders,
+        body=orders.body.replace("x" * 9, "x" * 4),
+    )
+    now = (
+        described[0],
+        values.Column("customer", "INT64", description="Who  " + "x" * 9),
+        values.Column("total", "NUMERIC"),
+        values.Column("status", "STRING", description="Paid or not."),
+    )
+    change = dataclasses.replace(altered(*now), kind=changes.Kind.MEANING)
+    found = impact.dependents(change, [cut, CUSTOMERS], GOLD)
+    assert found.columns == ("acme.sales.orders.status",)
+    assert found.questions == ("paid", "broken", "ghost")
+    gone = dataclasses.replace(altered(*now[:3]), kind=changes.Kind.MEANING)
+    assert impact.dependents(gone, [orders], GOLD).columns == (
+        "acme.sales.orders.status",
+    )
+    same = dataclasses.replace(altered(*described), kind=changes.Kind.MEANING)
+    whole = impact.dependents(same, [orders, CUSTOMERS], GOLD)
+    assert not whole.columns
+    assert whole.questions == ("paid", "count", "names", "broken", "ghost")
 
 
 def test_removed() -> None:
