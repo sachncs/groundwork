@@ -142,7 +142,7 @@ Each sound question is compared with every past query of its database: the large
 |---|---|
 | Link recall @1, @5, @10 | The share of gold columns the first *k* retrieved concepts cover. A definition covers the columns its lineage reads; a table's concept covers every column of its table. |
 | Exact cover @5 | Whether the first five cover every gold column. |
-| Recall at 1000 and 2000 tokens | The same share for the concepts that fit, in rank order, in a budget of whitespace tokens of concept text, equal for every arm, so no arm wins by returning more or larger concepts. |
+| Recall at 1000 and 2000 tokens | The same share for the notes a reader is shown within a budget of whitespace tokens, equal for every arm, so no arm wins by returning more or larger concepts. Every arm fills the budget the same way (see [filling the budget](#filling-the-budget)), and a note covers what its text shows: a table's columns, or the columns a definition's SQL names. |
 | Evidence recovery | Whether the first five recover what the question's evidence (its hint) names. The hint is read clause by clause: formulas, word functions such as RATIO or DIFF, comparisons inside prose, values the gold SQL compares a column with, and names of columns or tables are resolved over the gold SQL's tables. When it states a formula, a definition among the five must compute one of its normalised predicates, expressions or the comparisons inside them; when it names only columns, the five must cover them. A hint that names nothing is counted as unscored, with the reason (`prose` or `unresolved`), never guessed. |
 | Bridge recall @5 | Link recall over the gold mappings' columns, for questions that name one. |
 
@@ -172,7 +172,7 @@ It writes `bridge.json`, holding every trial, and `bridge.md`, the same as table
 
 ### Arms and the shared budget
 
-Every arm shows the same schema, written as `CREATE TABLE` statements with types, primary keys and declared foreign keys but no descriptions. What follows is the arm's notes, and every arm's notes share one budget of whitespace tokens (`--budget`, 2000 by default, enough for the concept of a table with a hundred described columns), taken in rank order and stopping at the first that would not fit:
+Every arm shows the same schema, written as `CREATE TABLE` statements with types, primary keys and declared foreign keys but no descriptions. What follows is the arm's notes, and every arm's notes share one budget of whitespace tokens (`--budget`, 2000 by default), filled the same way for every arm (see [filling the budget](#filling-the-budget)):
 
 | Arm | Notes |
 |---|---|
@@ -181,7 +181,11 @@ Every arm shows the same schema, written as `CREATE TABLE` statements with types
 | `evidence` | The suite's own hint for the question. **A ceiling only**: it shows how far a perfect hint would go, the product never has it, and it is labelled "evidence (ceiling)" in every table. |
 | `bare` | None: the schema alone. |
 
-A concept is shown by its body: title, description, columns or SQL, and the questions it answers.
+A concept is shown in the largest of its forms the budget allows: its full body (title, description, columns or SQL, and the questions it answers), or a brief of it.
+
+### Filling the budget
+
+A budget of whitespace tokens is filled the same way for every arm (`retrieval.budget`). Each concept may be shown in several forms, the smallest first: a table as a brief of only the columns asked about, a brief of every column with the first sixteen words of its description, or its full body; a definition as its title, description and SQL, or its full body, both with one line for each table it reads naming the columns its SQL names. At each turn the fill makes the move that adds the most weight per token, taking a new concept's smallest form or growing a taken one, and skips a move that does not fit rather than stopping, so one large concept never ends the fill. Once no move adds weight, the leftover tokens grow the notes taken, the move that shows the most new columns per token first. A ranked list weighs each concept, and what it covers, by the reciprocal of its rank.
 
 ### Ruling on a query
 

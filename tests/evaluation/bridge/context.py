@@ -88,7 +88,7 @@ def test_arms(shop: tuple[corpus.Corpus, shelves.Shelves]) -> None:
 
 
 def test_budget(shop: tuple[corpus.Corpus, shelves.Shelves]) -> None:
-    """The notes of every arm fit the same budget, in rank order.
+    """The notes of every arm fit the same budget, briefer when tight.
 
     Args:
         shop: The corpus and its shelves.
@@ -98,10 +98,12 @@ def test_budget(shop: tuple[corpus.Corpus, shelves.Shelves]) -> None:
     linked = store.shelf(file, shelves.BRIDGE, source.history("shop"))
     whole = context.gather(context.BRIDGE, QUESTION, "", linked)
     assert len(whole.notes) > 1
-    first = context.size(whole.notes[0])
-    narrow = context.gather(context.BRIDGE, QUESTION, "", linked, budget=first)
-    assert narrow.notes == whole.notes[:1]
-    assert narrow.spent == first
+    for limit in (31, 70):
+        narrow = context.gather(
+            context.BRIDGE, QUESTION, "", linked, budget=limit
+        )
+        assert 0 < narrow.spent <= limit
+    assert narrow.spent < whole.spent
     none = context.gather(context.EVIDENCE, QUESTION, "", None, "a b c", 2)
     assert not none.notes
 

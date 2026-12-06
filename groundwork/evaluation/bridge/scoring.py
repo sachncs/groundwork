@@ -14,11 +14,15 @@ its table; any other concept covers none. A table counts as covered,
 * Link recall at k is the share of the gold columns the first k
   concepts cover together, for k of 1, 5 and 10.
 * Exact cover is whether the first five cover every gold column.
-* Budget recall is the same share for the concepts that fit in a
-  budget of whitespace tokens of concept text, taken in rank order
-  until the next would not fit: 1000 and 2000 tokens, the same for
-  every arm, so an arm cannot win by returning more or larger
-  concepts.
+* Budget recall is the same share for the notes a reader is shown
+  within a budget of whitespace tokens: 1000 and 2000 tokens, the
+  same for every arm, so an arm cannot win by returning more or
+  larger concepts. Every arm fills the budget the same way (see
+  retrieval.budget): the notes that cover the most weight per token,
+  each concept weighed by its rank, a table shown as a brief of its
+  columns when its body does not fit. A note covers what its text
+  shows: a table's columns, or the columns a definition's SQL
+  names.
 * Evidence recovery asks whether the first five recover what the
   question's evidence (its hint) names, as hint reads it over the
   gold SQL's tables. When it states a formula, a definition among
@@ -41,7 +45,6 @@ import dataclasses
 from collections.abc import Iterable, Mapping, Sequence
 
 from groundwork.bundle import definition
-from groundwork.bundle import okf
 from groundwork.core import errors
 from groundwork.core import lineage
 from groundwork.core import values
@@ -49,6 +52,8 @@ from groundwork.evaluation.bridge import corpus
 from groundwork.evaluation.bridge import gold
 from groundwork.evaluation.bridge import hint
 from groundwork.evaluation.bridge import shelves
+from groundwork.retrieval import budget as budgets
+from groundwork.retrieval import notes
 
 TOPS = (1, 5, 10)
 BUDGETS = (1000, 2000)
@@ -68,7 +73,8 @@ class Score:
         recall: Link recall at each of TOPS.
         cover: True when the first COVER concepts cover every gold
             column.
-        budget: Link recall within each of BUDGETS.
+        budget: The recall of the notes shown within each of
+            BUDGETS.
         evidence: "hit" or "miss" when the evidence names a formula
             or a column, "unscored" when it names neither, and
             "none" when the question has no evidence.
@@ -142,6 +148,18 @@ def covers(
     )
 
 
+def shown(found: Iterable[notes.Note]) -> frozenset[str]:
+    """Lists the columns some notes cover together.
+
+    Args:
+        found: The notes.
+
+    Returns:
+        Every column and table any of them covers.
+    """
+    return frozenset().union(*(note.covers for note in found))
+
+
 def recall(wanted: frozenset[str], covered: frozenset[str]) -> float:
     """Measures the share of wanted columns that are covered.
 
@@ -158,38 +176,26 @@ def recall(wanted: frozenset[str], covered: frozenset[str]) -> float:
     return len(wanted & covered) / len(wanted)
 
 
-def size(concept: values.Concept) -> int:
-    """Counts the whitespace tokens of a concept's file text.
-
-    Args:
-        concept: The concept.
-
-    Returns:
-        The number of whitespace-separated tokens in its file.
-    """
-    return len(okf.encode(concept).split())
-
-
-def fit(ranked: Sequence[values.Concept], budget: int) -> list[values.Concept]:
-    """Takes concepts in rank order while they fit in a token budget.
+def packed(
+    ranked: Sequence[values.Concept], shelf: shelves.Shelf, budget: int
+) -> list[notes.Note]:
+    """Fills a token budget with notes on ranked concepts.
 
     Args:
         ranked: The retrieved concepts, best first.
-        budget: The most whitespace tokens of concept text.
+        shelf: The shelf they came from.
+        budget: The most whitespace tokens the notes may take.
 
     Returns:
-        The leading concepts whose text fits together; it stops at
-        the first that would not fit, so no smaller concept further
-        down can be picked over a better one.
+        The notes taken, as retrieval.budget fills them, each
+        concept weighed by the reciprocal of its rank.
     """
-    taken = []
-    spent = 0
-    for concept in ranked:
-        spent += size(concept)
-        if spent > budget:
-            break
-        taken.append(concept)
-    return taken
+    scribe = notes.Scribe(shelf.assets)
+    forms = [scribe.forms(concept) for concept in ranked]
+    weights = budgets.weigh(forms)
+    return budgets.fill(
+        [note for listed in forms for note in listed], weights, budget
+    )
 
 
 def computes(concept: values.Concept, shelf: shelves.Shelf) -> frozenset[str]:
@@ -306,7 +312,10 @@ def score(settled: gold.Gold, shelf: shelves.Shelf) -> Score:
     return Score(
         recall=tuple(within(ranked[:top]) for top in TOPS),
         cover=within(first) == 1.0,
-        budget=tuple(within(fit(ranked, limit)) for limit in BUDGETS),
+        budget=tuple(
+            recall(wanted, shown(packed(ranked, shelf, limit)))
+            for limit in BUDGETS
+        ),
         evidence=evidence,
         bridged=bridged,
         retrieved=tuple(concept.path for concept in ranked[: max(TOPS)]),

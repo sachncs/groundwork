@@ -5,11 +5,11 @@ Every arm shows the same schema: each table's columns, types,
 primary key and declared foreign keys, written as CREATE TABLE
 statements, with no description. What follows the schema is the
 arm's own notes, and every arm's notes share one budget of
-whitespace tokens, taken in rank order and stopping at the first
-note that would not fit, so no arm wins by showing more. The default,
-2000, holds the concept of a table with a hundred described columns;
-at 1000 such a concept never fits, and both retrieving arms would
-show nothing for the questions that need it most:
+whitespace tokens, so no arm wins by showing more. Every retrieving
+arm fills it the same way (see retrieval.budget): the notes that
+cover the most per token, a note too large skipped and the fill
+going on, a table shown as a brief of its columns when its body does
+not fit, and a definition with a line on each table it reads:
 
 * "table": the concepts retrieved for the question from the bundle
   of one concept per table, with the data dictionary's words;
@@ -20,8 +20,9 @@ show nothing for the questions that need it most:
   product never has it;
 * "bare": nothing; the schema alone.
 
-A concept is shown by its body, the text a reader sees: its title,
-description, columns or SQL, and the questions it answers.
+A concept is shown in the largest of its forms that the budget
+allows (see retrieval.notes): its full body, the text a reader of the
+bundle sees, or a brief of it.
 
 For example:
 
@@ -37,8 +38,6 @@ For example:
       "order date" TEXT,
       PRIMARY KEY (id)
     );
-    >>> context.fill(["one two", "three four five", "six"], 4)
-    ['one two']
 """
 
 import dataclasses
@@ -172,42 +171,19 @@ def size(text: str) -> int:
     return len(text.split())
 
 
-def fill(notes: Sequence[str], budget: int) -> list[str]:
-    """Takes notes in rank order while they fit in a token budget.
-
-    Args:
-        notes: The notes, best first.
-        budget: The most whitespace tokens they may take together.
-
-    Returns:
-        The leading notes that fit together; it stops at the first
-        that would not, so no lesser note is picked over a better.
-    """
-    taken = []
-    spent = 0
-    for note in notes:
-        spent += size(note)
-        if spent > budget:
-            break
-        taken.append(note)
-    return taken
-
-
-def retrieved(question: str, shelf: shelves.Shelf) -> list[str]:
-    """Shows the concepts a bundle retrieves for a question.
+def retrieved(question: str, shelf: shelves.Shelf, budget: int) -> list[str]:
+    """Shows the notes a bundle retrieves for a question.
 
     Args:
         question: The question's words.
         shelf: The bundle to retrieve from.
+        budget: The most whitespace tokens the notes may take.
 
     Returns:
-        Each retrieved concept's body, best first.
+        Each note's text, in the order the fill took them.
     """
-    return [
-        concept.body.strip()
-        for concept in scoring.rank(question, shelf)
-        if concept.body.strip()
-    ]
+    ranked = scoring.rank(question, shelf)
+    return [note.text for note in scoring.packed(ranked, shelf, budget)]
 
 
 def gather(
@@ -242,7 +218,7 @@ def gather(
     if arm in (TABLE, BRIDGE):
         if shelf is None:
             raise errors.Invalid(f"the {arm} arm needs a bundle")
-        notes = retrieved(question, shelf)
-    elif arm == EVIDENCE and evidence.strip():
+        notes = retrieved(question, shelf, budget)
+    elif arm == EVIDENCE and 0 < size(evidence) <= budget:
         notes = [evidence.strip()]
-    return Context(arm, text, tuple(fill(notes, budget)))
+    return Context(arm, text, tuple(notes))
