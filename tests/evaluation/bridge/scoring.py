@@ -120,17 +120,23 @@ def test_covers(bench: Bench) -> None:
     assert scoring.recall(frozenset(), frozenset()) == 1.0
 
 
-def test_fit(bench: Bench) -> None:
-    """Concepts are taken in order until the next does not fit.
+def test_packed(bench: Bench) -> None:
+    """Every arm fills its budget with notes, never past it.
 
     Args:
         bench: Both arms and the gold.
     """
-    ranked = list(bench.span.concepts.values())
-    sizes = [scoring.size(concept) for concept in ranked]
-    assert not scoring.fit(ranked, sizes[0] - 1)
-    assert scoring.fit(ranked, sizes[0] + sizes[1]) == ranked[:2]
-    assert scoring.fit(ranked, sum(sizes)) == ranked
+    ranked = scoring.rank("customers status amount", bench.table)
+    whole = scoring.packed(ranked, bench.table, 10_000)
+    assert {note.path for note in whole} == {
+        concept.path for concept in ranked if concept.binding
+    }
+    for limit in (24, 50, 90):
+        taken = scoring.packed(ranked, bench.table, limit)
+        assert 0 < sum(note.size for note in taken) <= limit
+    assert not scoring.packed(ranked, bench.table, 0)
+    covered = scoring.shown(whole)
+    assert {"customers.status", "orders.amount"} <= covered
 
 
 def test_recover(bench: Bench) -> None:

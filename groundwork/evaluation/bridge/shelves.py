@@ -112,6 +112,7 @@ class Shelf:
         search: The search over its concepts.
         failures: What the build reported failing, for people.
         dialect: The SQL dialect of its database.
+        assets: The tables of its database, as a survey reads them.
     """
 
     root: pathlib.Path
@@ -120,6 +121,7 @@ class Shelf:
     search: search.Search
     failures: tuple[str, ...] = ()
     dialect: str = sqlite.DIALECT
+    assets: tuple[values.Asset, ...] = ()
 
 
 def entries(records: Sequence[corpus.Record]) -> tuple[mining.Entry, ...]:
@@ -219,13 +221,15 @@ def build(
     )
     report = made.build(None, MOMENT)
     concepts = {concept.path: concept for concept in shelf.load()}
+    assets = tuple(source.survey())
     return Shelf(
         root=root,
         concepts=concepts,
         catalog={
             name: tuple(columns)
-            for name, columns in builder.catalog(source.survey()).items()
+            for name, columns in builder.catalog(assets).items()
         },
+        assets=assets,
         search=search.Search(concepts.values(), moment),
         failures=tuple(
             f"{failure.step} {failure.asset}: {failure.message}"
