@@ -709,17 +709,19 @@ class Builder:
         drafts a definition that reads one or reads a restricted
         asset. A mined definition is drafted only when mining admits
         it: enough distinct past queries support it, or the data
-        dictionary confirms it. The packs' redaction patterns are
-        applied to the past questions, their evidence and the column
-        descriptions before any phrase is taken from them, and a
-        definition whose SQL holds text a pattern matches is not
-        drafted.
+        dictionary confirms it; every mined unit, admitted or not, is
+        listed in the concept of each table whose columns it reads.
+        The packs' redaction patterns are applied to the past
+        questions, their evidence and the column descriptions before
+        any phrase is taken from them, and a unit whose SQL holds
+        text a pattern matches is neither drafted nor listed.
 
         Args:
             source: The source.
             assets: Its assets, as surveyed.
             tally: The running record; definition concepts and
-                failures are added to it.
+                failures are added to it, and the concepts of its
+                tables are annotated with their past uses.
         """
         steps = self.optional(source)
         if steps.past is None and not steps.dictionary:
@@ -730,23 +732,22 @@ class Builder:
         spoken = dialect(source)
         found: list[discovery.Finding] = []
         if steps.past is not None:
-            keys, hidden = guarded(marked)
-            try:
-                entries = [
-                    dataclasses.replace(
-                        entry,
-                        question=clean(entry.question),
-                        evidence=clean(entry.evidence),
-                    )
-                    for entry in steps.past()
-                ]
-                mined = mining.mine(entries, tables, spoken, keys, hidden)
-                admitted, _ = mining.admit(mined, described(marked))
-                found += admitted
-            except Exception as failure:
-                tally.failures.append(
-                    Failure(source.name, "", "discovery", describe(failure))
+            mined = [
+                finding
+                for finding in self.harvest(source, steps.past, marked, tally)
+                if clean(finding.unit.sql) == finding.unit.sql
+            ]
+            admitted, _ = mining.admit(mined, described(marked))
+            found += admitted
+            tally.concepts[:] = [
+                (
+                    discovery.annotate(concept, mined)
+                    if concept.binding is not None
+                    and concept.binding.source == source.name
+                    else concept
                 )
+                for concept in tally.concepts
+            ]
         if steps.dictionary:
             joined = tally.joined.get(source.name, [])
             try:
@@ -764,7 +765,7 @@ class Builder:
             [
                 finding
                 for finding in found
-                if clean(finding.unit.sql) == (finding.unit.sql)
+                if clean(finding.unit.sql) == finding.unit.sql
             ],
             source.name,
             spoken,
@@ -783,6 +784,49 @@ class Builder:
                 continue
             tally.concepts.append(concept)
             tally.discovered.append(concept.path)
+
+    def harvest(
+        self,
+        source: seams.Source,
+        past: Callable[[], Sequence[mining.Entry]],
+        assets: Sequence[values.Asset],
+        tally: Tally,
+    ) -> tuple[discovery.Finding, ...]:
+        """Mines one source's past questions for the units they share.
+
+        The packs' redaction patterns are applied to each question
+        and its evidence before any phrase is taken from them.
+
+        Args:
+            source: The source.
+            past: Returns its past questions with their SQL.
+            assets: Its assets, marked by the packs' rules and with
+                their descriptions redacted.
+            tally: The running record; a failure is added to it.
+
+        Returns:
+            Every unit found, admitted or not; none when mining
+            failed.
+        """
+        clean = self.drafter.redactor.redact
+        keys, hidden = guarded(assets)
+        try:
+            entries = [
+                dataclasses.replace(
+                    entry,
+                    question=clean(entry.question),
+                    evidence=clean(entry.evidence),
+                )
+                for entry in past()
+            ]
+            return mining.mine(
+                entries, catalog(assets), dialect(source), keys, hidden
+            )
+        except Exception as failure:
+            tally.failures.append(
+                Failure(source.name, "", "discovery", describe(failure))
+            )
+            return ()
 
     def measure(
         self, source: seams.Source, candidate: queries.Candidate

@@ -20,6 +20,13 @@ Each definition's SQL is its computation, and the lineage traced
 from it is recorded as for any definition. A unit whose SQL does not
 trace against the catalog is not drafted.
 
+A value a past query filtered on belongs to its column more than to
+a concept of its own. annotate lists, in a table's concept, the
+units past queries took over the table's columns, the best supported
+first, and tags the concept with the words for them; so a question
+that touches the column finds the table and its values, whether or
+not the unit stands as a definition.
+
 Typical use:
 
     >>> import datetime
@@ -58,6 +65,7 @@ HISTORY = "history"
 DICTIONARY = "dictionary"
 QUESTIONS = 5
 TAGS = 8
+USES = 12
 LENGTH = 60
 UNSAFE = re.compile(r"[^a-z0-9]+")
 NOUNS = {
@@ -375,6 +383,54 @@ def rivals(found: Sequence[Finding]) -> list[dict[int, list[str]]]:
                 if one != other:
                     shared[one].setdefault(other, []).append(name)
     return shared
+
+
+def annotate(
+    concept: values.Concept, findings: Iterable[Finding]
+) -> values.Concept:
+    """Lists in a table's concept the units past queries took over it.
+
+    Args:
+        concept: The concept bound to the table.
+        findings: Units found in query history, in any order.
+
+    Returns:
+        The concept with a "# Past uses" section, one bullet per
+        unit other than a path that reads a column of the table, the
+        best supported first and at most twelve, and with the title
+        phrase of each added to its tags; the same concept when it is
+        bound to nothing or no unit reads its table.
+    """
+    if concept.binding is None:
+        return concept
+    table = concept.binding.name
+    chosen = sorted(
+        (
+            finding
+            for finding in findings
+            if finding.unit.kind != "path"
+            and any(
+                units.owner(column) == table for column in finding.unit.columns
+            )
+        ),
+        key=lambda found: (-found.support, -found.uses, found.unit.text),
+    )[:USES]
+    if not chosen:
+        return concept
+    lines = ["# Past uses", ""]
+    named = []
+    for finding in chosen:
+        plural = "query" if finding.support == 1 else "queries"
+        line = f"- `{finding.unit.text}`"
+        if finding.phrases and finding.phrases[0] != label(finding.unit):
+            line += f', as "{finding.phrases[0]}"'
+            named.append(finding.phrases[0])
+        lines.append(f"{line}, in {finding.support} past {plural}")
+    return dataclasses.replace(
+        concept,
+        body=concept.body + "\n" + "\n".join(lines) + "\n",
+        tags=tuple(dict.fromkeys((*concept.tags, *named))),
+    )
 
 
 def draft(

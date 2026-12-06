@@ -196,3 +196,47 @@ def test_slug() -> None:
     assert discovery.slug("Rate of return (%)") == "rate-of-return"
     assert discovery.slug("!!") == "definition"
     assert len(discovery.slug("word " * 40)) <= 60
+
+
+def test_annotate() -> None:
+    """A table's concept lists the units past queries took over it."""
+    table = values.Concept(
+        path="sqlite/customers",
+        kind="Table",
+        title="Customers",
+        body="# Customers\n",
+        binding=values.Binding(source="shop", kind="table", name="customers"),
+        tags=("people",),
+    )
+    noted = discovery.annotate(
+        table,
+        [
+            discovery.Finding(NORTH, ("north",), uses=1, support=1),
+            discovery.Finding(ACTIVE, ("active",), uses=3, support=2),
+            discovery.Finding(PATH, ("customers and orders",), uses=4),
+            discovery.Finding(
+                unit("SELECT id FROM orders WHERE status = 'done'"),
+                ("done",),
+                uses=5,
+                support=5,
+            ),
+            discovery.Finding(
+                unit("SELECT id FROM customers WHERE name = 'x'"),
+                ("name subset",),
+                uses=1,
+                support=1,
+            ),
+        ],
+    )
+    assert noted.body == (
+        "# Customers\n\n# Past uses\n\n"
+        '- `customers.status = 1`, as "active", in 2 past queries\n'
+        "- `customers.name = 'x'`, in 1 past query\n"
+        '- `customers.region = 3`, as "north", in 1 past query\n'
+    )
+    assert noted.tags == ("people", "active", "north")
+    assert discovery.annotate(table, [discovery.Finding(PATH)]) is table
+    unbound = values.Concept(path="glossary/x", kind="Reference")
+    assert discovery.annotate(unbound, [discovery.Finding(ACTIVE)]) is (
+        unbound
+    )

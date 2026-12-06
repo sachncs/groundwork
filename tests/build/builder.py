@@ -629,6 +629,10 @@ def test_discovered() -> None:
             "North" in str(concepts[path].extensions["computation"])
             for path in found
         )
+        regions = concepts["bigquery/regions"]
+        assert "- `regions.label = 'North'`" in regions.body
+        assert "north" in regions.tags
+        assert "gross value" in concepts["bigquery/orders"].tags
         first = concepts["definitions/shop/active-customers"]
         second = concepts["definitions/shop/active-customers-2"]
         assert first.extensions[discovery.ALTERNATIVES] == [second.path]
