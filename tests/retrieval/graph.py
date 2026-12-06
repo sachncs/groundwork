@@ -132,3 +132,19 @@ def test_paired() -> None:
     found = graph.Graph([])
     found.link("a.x", "a.y")
     assert not found.edges
+
+
+def test_unknown() -> None:
+    """A join to a table no concept binds is never a step of a path."""
+    found = graph.Graph(
+        [
+            table("orders", ("customer", "customers", "id")),
+            table("refunds", ("order", "orders", "id")),
+            table("customers", ("store", "stores", "id")),
+        ]
+    )
+    assert "stores" not in found.edges
+    assert "stores" not in found.edges["customers"]
+    route = found.route(["refunds", "stores", "customers"])
+    assert route.tables == ("refunds", "orders", "customers")
+    assert route.missing == ("stores",)

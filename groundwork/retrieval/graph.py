@@ -118,7 +118,8 @@ class Graph:
         concepts: Each concept, by its ID.
         tables: Each table's concept ID, by the table's name.
         edges: Each table's neighbours, each with the key pair that
-            joins them, the table's own column first.
+            joins them, the table's own column first; only tables
+            some concept binds.
     """
 
     def __init__(self, concepts: Iterable[values.Concept]) -> None:
@@ -148,12 +149,15 @@ class Graph:
     def link(self, left: str, right: str) -> None:
         """Records that two columns join, each way, once.
 
+        A join within one table, or to a table no concept binds, is
+        not recorded: a path may pass only through known tables.
+
         Args:
             left: One column, as "<table>.<column>".
             right: The other column.
         """
         one, two = left.split(".", 1)[0], right.split(".", 1)[0]
-        if one == two:
+        if one == two or not {one, two} <= self.tables.keys():
             return
         self.edges[one].setdefault(two, (left, right))
         self.edges[two].setdefault(one, (right, left))
