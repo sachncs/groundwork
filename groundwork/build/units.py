@@ -9,6 +9,9 @@ each piece out as a Unit whose SQL runs on its own. The SQL is
 written in one canonical form, so the same piece found in two
 statements, or proposed from a data dictionary, is the same Unit.
 
+A comparison is written with its column first, so "1 = status" and
+"status = 1" are one piece.
+
 A piece is left out when it cannot stand alone or would mislead: a
 predicate that holds a subquery, an aggregate or a placeholder, that
 spans tables, or that only looks up rows by key; an expression over
@@ -48,6 +51,16 @@ KINDS = ("subset", "path", "ratio", "bucket", "arithmetic", "aggregate")
 # Nodes that stop a piece from standing alone as a definition.
 BLOCKED = (exp.Subquery, exp.Select, exp.Window, exp.Placeholder)
 ARITHMETIC = (exp.Add, exp.Sub, exp.Mul)
+# Each comparison with the one that reads the same with its sides
+# swapped.
+MIRRORS: dict[type[exp.Expr], type[exp.Expr]] = {
+    exp.EQ: exp.EQ,
+    exp.NEQ: exp.NEQ,
+    exp.GT: exp.LT,
+    exp.LT: exp.GT,
+    exp.GTE: exp.LTE,
+    exp.LTE: exp.GTE,
+}
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -316,6 +329,43 @@ def scanned(query: exp.Expr) -> tuple[str, ...]:
     )
 
 
+def mirror(node: exp.Expr) -> exp.Expr:
+    """Puts the column side of a comparison first.
+
+    Args:
+        node: One node of an expression.
+
+    Returns:
+        A comparison of a value with a column, such as "1 < t.a",
+        turned to read the column first, "t.a > 1"; any other node
+        as it is.
+    """
+    turned = MIRRORS.get(type(node))
+    if turned is None:
+        return node
+    left, right = node.args.get("this"), node.args.get("expression")
+    if (
+        isinstance(left, exp.Expr)
+        and isinstance(right, exp.Expr)
+        and left.find(exp.Column) is None
+        and right.find(exp.Column) is not None
+    ):
+        return turned(this=right.copy(), expression=left.copy())
+    return node
+
+
+def orient(node: exp.Expr) -> exp.Expr:
+    """Writes every comparison in an expression column first.
+
+    Args:
+        node: The expression; it is left unchanged.
+
+    Returns:
+        A copy whose comparisons each read their column first.
+    """
+    return node.copy().transform(mirror)
+
+
 def subset(
     predicate: str, known: Collection[str], dialect: str, keys: Collection[str]
 ) -> Unit | None:
@@ -335,6 +385,7 @@ def subset(
     node = parse(predicate, dialect)
     if node is None or node.find(*BLOCKED, exp.AggFunc):
         return None
+    node = orient(node)
     named = read(node, known)
     if not named or set(named) <= set(keys):
         return None
@@ -451,6 +502,7 @@ def expression(
     node = parse(output, dialect)
     if node is None or node.find(*BLOCKED):
         return None
+    node = orient(node)
     named = read(node, known)
     kind = classify(node, found.grouped) if named else None
     if kind is None or not named:

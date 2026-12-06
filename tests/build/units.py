@@ -56,6 +56,24 @@ def test_subsets() -> None:
     assert paris.literals == ("Paris",)
 
 
+def test_oriented() -> None:
+    """A comparison reads the same whichever side its column is on."""
+    assert pieces(
+        "SELECT name FROM customers WHERE 1 = status AND 3 < region"
+    ) == pieces("SELECT name FROM customers WHERE status = 1 AND region > 3")
+    assert pieces(
+        "SELECT SUM(CASE WHEN 'done' = status THEN amount END) FROM orders"
+    ) == [
+        (
+            "bucket",
+            "SUM(CASE WHEN orders.status = 'done' THEN orders.amount END)",
+        )
+    ]
+    assert pieces("SELECT name FROM customers WHERE region >= 2") == [
+        ("subset", "customers.region >= 2")
+    ]
+
+
 def test_paths() -> None:
     """The join pairs become one path, written the same either way."""
     one = units.extract(
