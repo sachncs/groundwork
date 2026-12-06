@@ -52,6 +52,26 @@ class Kind(enum.Enum):
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
+class Recoding:
+    """How the codes of one redefined column moved.
+
+    Codes are the short hashes a sketch records for a column of few
+    distinct values, so a statement that compares the column with a
+    value can be told to select the same rows as before or not.
+
+    Attributes:
+        column: The column's name.
+        kept: The codes that hold the same rows as before, sorted.
+        moved: The codes that are gone, new, or hold other rows,
+            sorted.
+    """
+
+    column: str
+    kept: tuple[str, ...] = ()
+    moved: tuple[str, ...] = ()
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
 class Change:
     """One difference between a source and the bundle.
 
@@ -69,6 +89,8 @@ class Change:
         target: For a rename, the asset's proposed new name.
         claims: For a broken change, the claims that no longer hold.
         columns: For a redefinition, the columns whose values moved.
+        codes: For a redefinition, how the codes moved, for each of
+            those columns whose codes both sketches record.
     """
 
     kind: Kind
@@ -81,3 +103,4 @@ class Change:
     target: str | None = None
     claims: tuple[values.Claim, ...] = ()
     columns: tuple[str, ...] = ()
+    codes: tuple[Recoding, ...] = ()

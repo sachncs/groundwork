@@ -14,16 +14,18 @@ runtime names. A change to some columns, such as a dropped, renamed
 or retyped column, a column whose declared description moved, a
 broken claim or a redefined column, reaches only statements that
 read one of them, and a renamed column only those that name it, not
-a star that still reads its values. A change that leaves every
-column as recorded moved only keys or references, so it reaches no
-statement; any other change reaches every statement that reads the
-asset. When a definition's computation cannot be traced,
-because it does not parse, names a table the bundle does not
-describe, or its file cannot be read, the lineage its file records
-stands in, so a column change still finds every definition over many
-tables that reads the column.
-Other SQL that cannot be traced is matched by name instead, so it is
-never silently passed over.
+a star that still reads its values. A redefined column whose codes
+the sketches tell reaches only statements that may see a moved code,
+not one that compares it with kept values alone. A change that
+leaves every column as recorded moved only keys or references, so
+it reaches no statement; any other change reaches every statement
+that reads the asset. When a definition's computation cannot be
+traced, because it does not parse, names a table the bundle does
+not describe, or its file cannot be read, the lineage its file
+records stands in, so a column change still finds every definition
+over many tables that reads the column. Other SQL that cannot be
+traced is matched by name instead, so it is never silently passed
+over.
 
 Typical use:
 
@@ -51,6 +53,7 @@ from groundwork.core import errors
 from groundwork.core import lineage
 from groundwork.core import values
 from groundwork.watch import changes
+from groundwork.watch import codes
 from groundwork.watch import schema
 
 JOINS = "x-groundwork-joins"
@@ -92,6 +95,9 @@ class Reach:
             column.
         renamed: The altered columns that kept their values under
             a new name, qualified and lowercase.
+        recodings: How the codes of each redefined column moved,
+            when its sketches tell, by the column qualified and
+            lowercase.
         added: The columns the change adds, when it is told by the
             columns it alters, lowercase: a statement naming one
             bare may now read it instead of a column of another
@@ -141,6 +147,10 @@ class Reach:
         self.added = frozenset(
             column.lower() for column in added(change, changed)
         )
+        self.recodings = {
+            f"{change.asset}.{entry.column}".lower(): entry
+            for entry in change.codes
+        }
 
     def touches(
         self,
@@ -173,16 +183,24 @@ class Reach:
             if known is None:
                 return any(mentions(sql, name) for name in self.names)
             found = known
-        return self.within(found, sql)
+        return self.within(found, sql, dialect or self.dialect)
 
-    def within(self, found: lineage.Lineage, sql: str | None = None) -> bool:
+    def within(
+        self,
+        found: lineage.Lineage,
+        sql: str | None = None,
+        dialect: str | None = None,
+    ) -> bool:
         """Reports whether a lineage reaches what the change alters.
 
         Args:
             found: The lineage of a statement.
             sql: The statement's text, when it is at hand: a renamed
                 column reaches it only when the text names that
-                column, not when a star reads it.
+                column, not when a star reads it, and a recoded one
+                only when it may see the codes that moved.
+            dialect: The text's SQL dialect; by default the reach's
+                own.
 
         Returns:
             True when it reads an altered column, or reads the asset
@@ -195,11 +213,40 @@ class Reach:
             read = column.lower()
             if read not in wanted:
                 continue
-            if read in self.renamed and sql is not None:
-                if not named(sql, read.rsplit(".", 1)[1]):
-                    continue
+            if sql is not None and not self.sees(read, found, sql, dialect):
+                continue
             return True
         return False
+
+    def sees(
+        self,
+        column: str,
+        found: lineage.Lineage,
+        sql: str,
+        dialect: str | None,
+    ) -> bool:
+        """Reports whether a statement sees an altered column it reads.
+
+        Args:
+            column: The altered column it reads, qualified and
+                lowercase.
+            found: The statement's lineage.
+            sql: The statement's text.
+            dialect: Its SQL dialect; by default the reach's own.
+
+        Returns:
+            False when the column was renamed and the text never
+            names it, or its codes moved and the statement compares
+            it only with kept values; True otherwise.
+        """
+        if column in self.renamed:
+            return named(sql, column.rsplit(".", 1)[1])
+        recoding = self.recodings.get(column)
+        if recoding is None:
+            return True
+        return codes.sees(
+            sql, column, recoding, found, dialect or self.dialect
+        )
 
     def reads(
         self, concept: values.Concept, root: pathlib.Path | None
