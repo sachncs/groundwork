@@ -240,3 +240,37 @@ def test_annotate() -> None:
     assert discovery.annotate(unbound, [discovery.Finding(ACTIVE)]) is (
         unbound
     )
+
+
+def test_ranked() -> None:
+    """Alternatives come best supported first; held ones are kept."""
+    term = ("active customers",)
+    lapsed = unit("SELECT id FROM customers WHERE status = 2")
+    concepts = discovery.draft(
+        [
+            discovery.Finding(ACTIVE, term, term, uses=3, support=3),
+            discovery.Finding(NORTH, ("north",), term, uses=5, support=5),
+            discovery.Finding(PATH, ("customers and orders",), uses=1),
+        ],
+        "shop",
+        "sqlite",
+        SCHEMA,
+        EVENT,
+        held=[
+            discovery.Finding(lapsed, ("lapsed",), term, uses=1, support=1),
+            discovery.Finding(ACTIVE, ("again",), term, uses=1, support=1),
+        ],
+    )
+    north, active, path = concepts
+    assert (north.title, active.title) == ("North", "Active customers")
+    assert north.extensions[discovery.ALTERNATIVES] == [active.path]
+    assert discovery.ALTERNATIVES not in path.extensions
+    listed = active.body.split("# Alternatives", 1)[1]
+    assert listed.index("[North]") < listed.index("- Lapsed")
+    assert (
+        "Used by 1 distinct past query, too few to stand as a definition."
+        in listed
+    )
+    assert "Used by 5 distinct past queries." in listed
+    assert "Again" not in active.body
+    assert active.links == (north.path,)

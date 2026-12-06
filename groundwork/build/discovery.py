@@ -14,7 +14,9 @@ A phrase that names two different units is never settled by
 picking one. Both are drafted, each lists the other under the
 x-groundwork-alternatives extension, and each body links to the
 other, so a reader and retrieval's link walk always see both until
-a person decides.
+a person decides. Alternatives are listed the best supported first,
+and a unit too little supported to stand as a definition is still
+listed, unlinked, under each definition that shares its words.
 
 Each definition's SQL is its computation, and the lineage traced
 from it is recorded as for any definition. A unit whose SQL does not
@@ -226,18 +228,39 @@ def place(findings: Sequence[Finding], source: str) -> list[str]:
     return placed
 
 
-def body(
-    finding: Finding,
-    title: str,
-    others: Sequence[tuple[str, str, str, Sequence[str]]],
-) -> str:
+def mention(finding: Finding, path: str, shared: Sequence[str]) -> str:
+    """Writes one alternative as a bullet of a definition's body.
+
+    Args:
+        finding: The alternative.
+        path: Its concept ID, or "" when it is not drafted.
+        shared: The phrases it shares with the definition.
+
+    Returns:
+        Its title, linked when it is drafted; the phrases shared;
+        what it defines; and how many distinct past queries support
+        it, when it was found in query history.
+    """
+    name = entitle(finding)
+    if path:
+        name = f"[{name}](/{path}.md)"
+    named = ", ".join(f'"{word}"' for word in shared)
+    line = f"- {name}, also named {named}: {describe(finding.unit)}"
+    if finding.origin == HISTORY:
+        plural = "query" if finding.support == 1 else "queries"
+        line += f" Used by {finding.support} distinct past {plural}"
+        line += "." if path else ", too few to stand as a definition."
+    return line
+
+
+def body(finding: Finding, title: str, others: Sequence[str]) -> str:
     """Writes the Markdown body of a definition.
 
     Args:
         finding: The finding.
         title: The concept's title.
-        others: The concept ID, title, description and shared
-            phrases of each alternative.
+        others: Each alternative, as mention writes it, the best
+            supported first.
 
     Returns:
         The heading, description, provenance and SQL; the questions
@@ -255,17 +278,11 @@ def body(
         )
         parts += ["# Questions", asked]
     if others:
-        listed = "\n".join(
-            f"- [{name}](/{path}.md), also named "
-            + ", ".join(f'"{word}"' for word in shared)
-            + f": {said}"
-            for path, name, said, shared in others
-        )
         parts += [
             "# Alternatives",
             "The same words name other definitions. None is chosen over"
             " another until a person reviews them.",
-            listed,
+            "\n".join(others),
         ]
     return "\n\n".join(parts) + "\n"
 
@@ -439,6 +456,7 @@ def draft(
     dialect: str,
     catalog: Mapping[str, Iterable[str]],
     event: values.Event,
+    held: Iterable[Finding] = (),
 ) -> list[values.Concept]:
     """Drafts a definition concept for each distinct unit found.
 
@@ -449,34 +467,47 @@ def draft(
             definition's runtime.
         catalog: The column names of each table, by its name.
         event: The generated event every draft carries.
+        held: Findings that do not stand as definitions, listed only
+            as alternatives of those that share their words.
 
     Returns:
         One DRAFT Attested Computation per distinct unit whose SQL
         traces, the best supported first. Findings that share a title
-        phrase or a term list each other as alternatives.
+        phrase or a term list each other as alternatives, the best
+        supported first.
     """
     traced = trace(findings, source, dialect, catalog)
     found = [finding for finding, _ in traced]
+    drafted = {(finding.unit.kind, finding.unit.sql) for finding in found}
+    everyone = found + [
+        finding
+        for finding in held
+        if (finding.unit.kind, finding.unit.sql) not in drafted
+    ]
     paths = place(found, source)
-    shared = rivals(found)
+    shared = rivals(everyone)
     concepts = []
     for position, (finding, lineage) in enumerate(traced):
+        ranked = sorted(
+            shared[position].items(),
+            key=lambda pair: (-everyone[pair[0]].support, pair[0]),
+        )
+        linked = [paths[other] for other, _ in ranked if other < len(found)]
         others = [
-            (
-                paths[other],
-                entitle(found[other]),
-                describe(found[other].unit),
+            mention(
+                everyone[other],
+                paths[other] if other < len(found) else "",
                 words,
             )
-            for other, words in sorted(shared[position].items())
+            for other, words in ranked
         ]
         extensions: dict[str, object] = {
             definition.RUNTIME: dialect,
             definition.COMPUTATION: finding.unit.sql,
             EXTENSION: record(finding),
         }
-        if others:
-            extensions[ALTERNATIVES] = [entry[0] for entry in others]
+        if linked:
+            extensions[ALTERNATIVES] = linked
         extensions[definition.KEY] = lineage
         text = body(finding, entitle(finding), others)
         concepts.append(

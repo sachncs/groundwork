@@ -710,7 +710,8 @@ class Builder:
         asset. A mined definition is drafted only when mining admits
         it: enough distinct past queries support it, or the data
         dictionary confirms it; every mined unit, admitted or not, is
-        listed in the concept of each table whose columns it reads.
+        listed in the concept of each table whose columns it reads,
+        and one not admitted under each definition sharing its words.
         The packs' redaction patterns are applied to the past
         questions, their evidence and the column descriptions before
         any phrase is taken from them, and a unit whose SQL holds
@@ -731,13 +732,14 @@ class Builder:
         tables = catalog(marked)
         spoken = dialect(source)
         found: list[discovery.Finding] = []
+        held: Sequence[discovery.Finding] = ()
         if steps.past is not None:
             mined = [
                 finding
                 for finding in self.harvest(source, steps.past, marked, tally)
                 if clean(finding.unit.sql) == finding.unit.sql
             ]
-            admitted, _ = mining.admit(mined, described(marked))
+            admitted, held = mining.admit(mined, described(marked))
             found += admitted
             tally.concepts[:] = [
                 (
@@ -771,6 +773,7 @@ class Builder:
             spoken,
             tables,
             event,
+            held,
         ):
             if concept.path in taken:
                 tally.failures.append(
