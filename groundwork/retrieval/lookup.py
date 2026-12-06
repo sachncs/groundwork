@@ -1,8 +1,8 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 """Lookup: which column holds a value the question names.
 
-A question often names a value, not a column: "schools in Alameda"
-means the rows whose county is Alameda. The lookup indexes the
+A question often names a value, not a column: "shops in Lisbon"
+means the rows whose city is Lisbon. The lookup indexes the
 values each text column holds, by their folded spelling, and finds
 the runs of one to four of the question's words that are such a
 value. It reads two places, and nothing else:
@@ -18,17 +18,17 @@ Typical use:
 
     >>> from groundwork.core import values
     >>> from groundwork.retrieval import lookup
-    >>> schools = values.Asset(
-    ...     source="edu", name="schools", kind="table",
-    ...     columns=(values.Column("County", "TEXT"),
+    >>> shops = values.Asset(
+    ...     source="shop", name="shops", kind="table",
+    ...     columns=(values.Column("City", "TEXT"),
     ...              values.Column("Kind", "TEXT",
-    ...                            "Values: charter, district")))
-    >>> index = lookup.Lookup.listed([schools])
-    >>> index.add("schools.County", ["Alameda", "Fresno"])
-    >>> for match in index.find("Charter schools in alameda county"):
+    ...                            "Values: kiosk, outlet")))
+    >>> index = lookup.Lookup.listed([shops])
+    >>> index.add("shops.City", ["Lisbon", "Porto"])
+    >>> for match in index.find("Kiosk shops in lisbon city"):
     ...     print(match.text, match.column, match.origin)
-    Charter schools.Kind dictionary
-    alameda schools.County database
+    Kiosk shops.Kind dictionary
+    lisbon shops.City database
 """
 
 import dataclasses

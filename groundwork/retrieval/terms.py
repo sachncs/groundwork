@@ -3,7 +3,7 @@
 
 Retrieval's first move is to read the question. Its words are the
 lowercase runs of letters and digits that are not filler, each with
-a plural ending dropped, so "schools" meets "school". Its literals
+a plural ending dropped, so "orders" meets "order". Its literals
 are what it names exactly: a quoted phrase, a run of capitalized
 words past the first word, or a token that mixes digits with other
 characters such as a date. Its numbers are the plain numbers it
@@ -13,11 +13,11 @@ Typical use:
 
     >>> from groundwork.retrieval import terms
     >>> found = terms.extract(
-    ...     "How many schools in Alameda County opened after 1990?")
+    ...     "How many shops in Little Harbour opened after 1990?")
     >>> found.words
-    ('school', 'alameda', 'county', 'opened', '1990')
+    ('shop', 'little', 'harbour', 'opened', '1990')
     >>> found.literals
-    ('Alameda County',)
+    ('Little Harbour',)
     >>> found.numbers
     ('1990',)
 """
@@ -85,7 +85,7 @@ def words(text: str) -> tuple[str, ...]:
 
     Returns:
         Its lowercase words, filler left out and plurals dropped, in
-        order, each once. A name such as "AvgScrRead" or "order_id"
+        order, each once. A name such as "AvgOrderValue" or "order_id"
         is split at its case changes and underscores first.
     """
     spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text)
@@ -102,7 +102,7 @@ def capitals(tokens: list[str]) -> list[str]:
     Returns:
         Each run of tokens that start with a capital letter, joined
         by spaces; "of", "and", "the" or "de" between two capitalized
-        words stays in the run, as in "Office of Education". A run of
+        words stays in the run, as in "Bank of Little Harbour". A run of
         one filler word is left out.
     """
     runs: list[list[str]] = []

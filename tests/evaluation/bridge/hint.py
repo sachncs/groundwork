@@ -8,14 +8,14 @@ from groundwork.core import lineage
 from groundwork.evaluation.bridge import hint
 
 CATALOG = {
-    "customers": ["id", "name", "status", "region", "DisplayName", "sex"],
+    "customers": ["id", "name", "status", "region", "NickName", "sex"],
     "orders": [
         "id",
         "customer",
         "amount",
         "state",
-        "Free Count",
-        "Enrollment (K-12)",
+        "Gift Count",
+        "Visits (Q1-Q4)",
     ],
     "notes": ["id", "text"],
 }
@@ -24,8 +24,8 @@ GOLD = (
     " CASE WHEN c.sex = 'F' THEN 1 ELSE 0 END"
     " FROM orders AS o JOIN customers AS c ON o.customer = c.id"
     " WHERE c.status = 1 AND o.state = 'D'"
-    " AND c.region IN ('North Shore', 'South') AND c.DisplayName LIKE"
-    ' \'%Ana%\' AND o."Free Count" / o."Enrollment (K-12)" > 0.5'
+    " AND c.region IN ('North Shore', 'South') AND c.NickName LIKE"
+    ' \'%Ana%\' AND o."Gift Count" / o."Visits (Q1-Q4)" > 0.5'
     " AND c.name <> 'Nobody'"
     " AND o.amount > (SELECT AVG(amount) FROM orders WHERE state = 'X')"
     " GROUP BY c.name"
@@ -65,9 +65,9 @@ def test_formulas(reader: hint.Reader) -> None:
     )
     assert "orders.state = 'd'" in divided.marks
     assert any("/" in mark for mark in divided.marks)
-    spaced = reader.read("rate = `Free Count` / `Enrollment (K-12)`")
+    spaced = reader.read("rate = `Gift Count` / `Visits (Q1-Q4)`")
     assert spaced.columns == frozenset(
-        {"orders.Free Count", "orders.Enrollment (K-12)"}
+        {"orders.Gift Count", "orders.Visits (Q1-Q4)"}
     )
     assert reader.read("big means amount > = 10").marks == frozenset(
         {"orders.amount >= 10"}
@@ -106,8 +106,8 @@ def test_values(reader: hint.Reader) -> None:
     assert reader.read("north shore is a region").marks == frozenset(
         {"customers.region in ('north shore', 'south')"}
     )
-    assert reader.read("Ana is the display name").marks == frozenset(
-        {"customers.displayname like '%ana%'"}
+    assert reader.read("Ana is the nick name").marks == frozenset(
+        {"customers.nickname like '%ana%'"}
     )
     assert reader.read("F stands for female").columns == frozenset(
         {"customers.sex"}
@@ -123,8 +123,8 @@ def test_names(reader: hint.Reader) -> None:
     Args:
         reader: The reader.
     """
-    assert reader.read("the person refers to DisplayName").columns == (
-        frozenset({"customers.DisplayName"})
+    assert reader.read("the person refers to NickName").columns == (
+        frozenset({"customers.NickName"})
     )
     assert reader.read("look in customers.region").columns >= frozenset(
         {"customers.region"}
@@ -135,8 +135,8 @@ def test_names(reader: hint.Reader) -> None:
     assert reader.read("a buyer refers to customers").columns == frozenset(
         {"customers.*"}
     )
-    assert reader.read("the k-12 enrollment of a shop").columns == (
-        frozenset({"orders.Enrollment (K-12)"})
+    assert reader.read("the q1-q4 visits of a shop").columns == (
+        frozenset({"orders.Visits (Q1-Q4)"})
     )
     assert reader.read("Amounts mean money").columns == frozenset(
         {"orders.amount"}
@@ -192,7 +192,7 @@ def test_text() -> None:
     assert hint.balance(" f(a ") == "f(a)"
     assert not hint.sides("plain words")
     assert hint.sides("a = b = c") == ["b = c", "a"]
-    assert hint.words("DisplayNames of Users") == frozenset(
-        {"display", "name", "of", "user"}
+    assert hint.words("NickNames of Buyers") == frozenset(
+        {"nick", "name", "of", "buyer"}
     )
-    assert hint.squash("Enrollment (K-12)") == "enrollmentk12"
+    assert hint.squash("Visits (Q1-Q4)") == "visitsq1q4"

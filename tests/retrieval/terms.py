@@ -6,12 +6,11 @@ from groundwork.retrieval import terms
 
 def test_words() -> None:
     """Filler goes, plurals drop, names split, each word once."""
-    assert terms.words("The schools' AvgScrRead and order_id") == (
-        "school",
+    assert terms.words("The shops' AvgOrderValue and order_id") == (
+        "shop",
         "avg",
-        "scr",
-        "read",
         "order",
+        "value",
         "id",
     )
     assert terms.words("cities, dogs and the cities") == (
@@ -24,16 +23,16 @@ def test_words() -> None:
 def test_literals() -> None:
     """Quotes, capitalized runs and mixed tokens are literals."""
     found = terms.extract(
-        "Which school of Fresno County Office of Education opened on"
-        " 2010-01-01, named 'lincoln high', with more than 500 pupils?"
+        "Which shop of Little Harbour Bank of Trade opened on"
+        " 2010-01-01, named 'corner deli', with more than 500 staff?"
     )
     assert found.literals == (
-        "lincoln high",
-        "Fresno County Office of Education",
+        "corner deli",
+        "Little Harbour Bank of Trade",
         "2010-01-01",
     )
     assert found.numbers == ("500",)
-    assert "fresno" in found.words
+    assert "harbour" in found.words
 
 
 def test_capitals() -> None:

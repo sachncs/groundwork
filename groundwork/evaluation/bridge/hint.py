@@ -178,7 +178,7 @@ def words(name: str) -> frozenset[str]:
     """Lists the words of a name or a clause, singular and lowercase.
 
     Args:
-        name: A column name, such as "DisplayName", or prose.
+        name: A column name, such as "NickName", or prose.
 
     Returns:
         Its runs of letters, split at case changes, and of digits,

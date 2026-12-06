@@ -31,7 +31,7 @@ time, in its own order.
 Typical use:
 
     harness = harness.Harness(concepts, assets, lookup)
-    gathering = harness.gather("schools in Alameda", budget=1000)
+    gathering = harness.gather("orders shipped to Lisbon", budget=1000)
     for note in gathering.notes:
         print(note.text)
 """

@@ -11,16 +11,16 @@ from groundwork.retrieval import lookup
 from groundwork.sources import sqlite
 
 SCHEMA = """
-CREATE TABLE schools (
-    id INTEGER PRIMARY KEY, county TEXT, kind TEXT, code INTEGER,
+CREATE TABLE shops (
+    id INTEGER PRIMARY KEY, city TEXT, kind TEXT, code INTEGER,
     secret TEXT
 );
-INSERT INTO schools VALUES
-    (1, 'Alameda', 'charter', 7, 'x1'),
-    (2, 'San Mateo', 'district', 8, 'x2'),
-    (3, NULL, 'charter', 9, 'x3');
+INSERT INTO shops VALUES
+    (1, 'Lisbon', 'kiosk', 7, 'x1'),
+    (2, 'Little Harbour', 'outlet', 8, 'x2'),
+    (3, NULL, 'kiosk', 9, 'x3');
 """
-DICTIONARY = "column,description,values\nkind,School kind.,charter or magnet\n"
+DICTIONARY = "column,description,values\nkind,Shop kind.,kiosk or flagship\n"
 
 
 def database(folder: pathlib.Path) -> pathlib.Path:
@@ -32,13 +32,13 @@ def database(folder: pathlib.Path) -> pathlib.Path:
     Returns:
         The database file.
     """
-    file = folder / "edu.sqlite"
+    file = folder / "shop.sqlite"
     connection = sqlite3.connect(file)
     connection.executescript(SCHEMA)
     connection.commit()
     connection.close()
     (folder / "descriptions").mkdir()
-    (folder / "descriptions" / "schools.csv").write_text(
+    (folder / "descriptions" / "shops.csv").write_text(
         DICTIONARY, encoding="utf-8"
     )
     return file
@@ -48,14 +48,14 @@ def test_sample() -> None:
     """Listed and sampled values are found; numbers are not sampled."""
     with tempfile.TemporaryDirectory() as folder:
         found = sample(pathlib.Path(folder))
-    matches = found.find("How many magnet schools in San Mateo county?")
+    matches = found.find("How many flagship shops in Little Harbour city?")
     assert [(match.text, match.column, match.origin) for match in matches] == [
-        ("magnet", "schools.kind", lookup.DICTIONARY),
-        ("San Mateo", "schools.county", lookup.DATABASE),
+        ("flagship", "shops.kind", lookup.DICTIONARY),
+        ("Little Harbour", "shops.city", lookup.DATABASE),
     ]
-    assert not found.find("schools with code 7")
+    assert not found.find("shops with code 7")
     assert not found.find("which x1")
-    assert found.find("charter")[0].origin == lookup.DICTIONARY
+    assert found.find("kiosk")[0].origin == lookup.DICTIONARY
 
 
 def sample(folder: pathlib.Path) -> lookup.Lookup:
@@ -67,7 +67,7 @@ def sample(folder: pathlib.Path) -> lookup.Lookup:
     Returns:
         The lookup.
     """
-    source = sqlite.Sqlite("edu", database(folder))
+    source = sqlite.Sqlite("shop", database(folder))
     assets = [conceal(asset, "secret") for asset in source.survey()]
     return lookup.Lookup.sample(source, assets)
 
