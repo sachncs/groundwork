@@ -14,6 +14,7 @@ from groundwork.evaluation.bridge import context
 from groundwork.evaluation.bridge import corpus
 from groundwork.evaluation.bridge import harness
 from groundwork.evaluation.bridge import memo
+from groundwork.evaluation.bridge import shelves
 from groundwork.evaluation.bridge import solving
 from groundwork.evaluation.bridge import speaker
 from tests.build import model as fakes
@@ -264,6 +265,54 @@ def test_unanswered(folder: pathlib.Path) -> None:
     assert len(result.trials) == 2 * 3
     assert all(trial.unanswered() for trial in result.trials)
     assert all("connection refused" in trial.detail for trial in result.trials)
+
+
+def test_retrieval(
+    folder: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retrieval that fails on a question leaves only it unanswered.
+
+    Args:
+        folder: The corpus and room for bundles.
+        monkeypatch: Breaks retrieval for one question.
+    """
+    shown = context.retrieved
+
+    def retrieved(
+        arm: str, question: str, shelf: shelves.Shelf, budget: int
+    ) -> list[str]:
+        """Retrieves as context does, but fails on the open orders.
+
+        Args:
+            arm: The retrieving arm.
+            question: The question's words.
+            shelf: The bundle.
+            budget: The token budget.
+
+        Returns:
+            The notes context retrieves.
+
+        Raises:
+            groundwork.core.errors.Invalid: The question asks about
+                open orders.
+        """
+        if "open order" in question:
+            raise errors.Invalid("the bundle is broken")
+        return shown(arm, question, shelf, budget)
+
+    monkeypatch.setattr(context, "retrieved", retrieved)
+    source = corpus.Corpus(folder / "corpus")
+    options = solving.Options(arms=(context.HARNESS,), modes=("none",))
+    result = solving.run(source, Solver(), options, folder / "w")
+    failed = [
+        trial
+        for trial in result.trials
+        if trial.detail.startswith("retrieval:")
+    ]
+    assert len(failed) == 1 < len(result.trials)
+    assert failed[0].unanswered()
+    assert failed[0].detail == "retrieval: the bundle is broken"
+    assert failed[0].spent == 0
 
 
 class Killed(BaseException):

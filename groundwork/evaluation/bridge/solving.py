@@ -27,12 +27,13 @@ copy, and so does the harness arm. A gold whose rewrite does not
 return the same rows is left out of the renamed runs, and listed.
 
 Every reply comes from the writer it is handed. A model that fails
-on one question, or runs past its deadline, leaves that question
-unanswered: the trial is recorded with the reason, counts as wrong,
-and the run goes on to the next. Wrapped in a Memo, a run can be
-stopped and started again, and a limit on the questions per database
-lets it grow in chunks: each rerun asks the model only what it has
-not answered before, the unanswered questions among them.
+on one question, or runs past its deadline, or retrieval that fails
+on it, leaves that question unanswered: the trial is recorded with
+the reason, counts as wrong, and the run goes on to the next.
+Wrapped in a Memo, a run can be stopped and started again, and a
+limit on the questions per database lets it grow in chunks: each
+rerun asks the model only what it has not answered before, the
+unanswered questions among them.
 
 Typical use:
 
@@ -443,18 +444,22 @@ def write(
         options: What to run; its budget and deadline apply.
 
     Returns:
-        The attempt, and the tokens the arm's notes took. A model
-        that fails leaves the question unanswered.
+        The attempt, and the tokens the arm's notes took. Retrieval
+        or a model that fails leaves the question unanswered, with
+        the reason; the run goes on to the next question.
     """
     record = case.settled.record
-    shown = context.gather(
-        arm,
-        record.question,
-        setting.schema,
-        shelf,
-        record.evidence,
-        options.budget,
-    )
+    try:
+        shown = context.gather(
+            arm,
+            record.question,
+            setting.schema,
+            shelf,
+            record.evidence,
+            options.budget,
+        )
+    except errors.Error as failure:
+        return execution.Attempt("", UNANSWERED, f"retrieval: {failure}"), 0
     try:
         reply = writer.write(shown.prompt(record.question))
     except errors.Error as failure:
