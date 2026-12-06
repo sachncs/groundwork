@@ -1,6 +1,7 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 """Tests: running the bridge evaluation over the tiny shop corpus."""
 
+import dataclasses
 import pathlib
 import tempfile
 from collections.abc import Iterator
@@ -8,9 +9,12 @@ from collections.abc import Iterator
 import pytest
 
 from groundwork.core import errors
+from groundwork.evaluation.bridge import context
 from groundwork.evaluation.bridge import corpus
 from groundwork.evaluation.bridge import harness
 from groundwork.evaluation.bridge import novelty
+from groundwork.evaluation.bridge import scoring
+from groundwork.evaluation.bridge import shelves
 from tests.evaluation import bridge
 
 OPTIONS = harness.Options(
@@ -131,3 +135,69 @@ def test_refused() -> None:
             harness.run(
                 found, harness.Options(databases=("absent",)), folder / "w"
             )
+
+
+def gathered(
+    scene: harness.Scene, store: shelves.Shelves, leak: bool = False
+) -> str:
+    """Gathers the harness arm's context for every held-out question.
+
+    Args:
+        scene: The shop, its gold settled.
+        store: Where bundles are built.
+        leak: True to hand every build t5's revealed SQL and hint as
+            history, as a broken build path would.
+
+    Returns:
+        The text of every note, prompt and step the harness arm
+        gathers under the ablated condition, at both budgets.
+    """
+    texts = []
+    for settled in scene.sound + scene.noisy:
+        overlap = scene.overlaps.get(settled.record.name, novelty.Overlap())
+        records = harness.subset(harness.ABLATED, scene.history, overlap)
+        if leak:
+            records += tuple(
+                dataclasses.replace(entry.record, split=corpus.HISTORY)
+                for entry in scene.sound
+                if entry.record.name == "t5"
+            )
+        shelf = store.shelf(scene.file, shelves.HARNESS, records)
+        question = settled.record.question
+        for budget in scoring.BUDGETS:
+            found = scoring.loop(shelf).gather(question, budget)
+            texts += [note.text for note in found.notes]
+            for step in found.steps:
+                texts += [step.given, *step.found]
+            shown = context.gather(
+                context.HARNESS, question, "", shelf, budget=budget
+            )
+            texts.append(shown.prompt(question))
+    return "\n".join(texts)
+
+
+def test_sealed() -> None:
+    """No held-out SQL or hint reaches the harness arm under ablation.
+
+    The scorer reveals every held-out question first, as a run does,
+    and the harness arm then gathers for each one from the very
+    bundle the bridge arm builds without its near past queries. The
+    marker held-out SQL and hints carry appears nowhere in what it
+    gathers; handed to a build as history, it would.
+    """
+    with tempfile.TemporaryDirectory() as root:
+        folder = pathlib.Path(root)
+        found = corpus.Corpus(bridge.make(folder / "corpus"))
+        scene = harness.stage(found, "shop")
+        assert any(
+            bridge.CANARY in entry.record.sql + entry.record.evidence
+            for entry in scene.sound
+        )
+        text = gathered(scene, shelves.Shelves(folder / "shelves"))
+        assert text and bridge.CANARY not in text
+        for entry in scene.sound + scene.noisy:
+            assert entry.record.sql not in text
+            if entry.record.evidence:
+                assert entry.record.evidence not in text
+        leaked = gathered(scene, shelves.Shelves(folder / "leaked"), True)
+        assert bridge.CANARY in leaked
