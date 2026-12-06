@@ -57,6 +57,7 @@ from groundwork.evaluation.arms import adk
 from groundwork.evaluation.bridge import accuracy
 from groundwork.evaluation.bridge import context
 from groundwork.evaluation.bridge import corpus as corpora
+from groundwork.evaluation.bridge import determinism
 from groundwork.evaluation.bridge import execution
 from groundwork.evaluation.bridge import harness as bridging
 from groundwork.evaluation.bridge import memo
@@ -223,6 +224,13 @@ def reach(command: argparse.ArgumentParser) -> None:
         "--cache",
         default=str(REPLIES),
         help="where model replies are kept, so a rerun resumes",
+    )
+    command.add_argument(
+        "--repeat",
+        type=int,
+        default=0,
+        help="ask this many sampled prompts again, past the cache, and"
+        " report the share of identical replies",
     )
     command.add_argument(
         "--out", help="the output folder; runs/solve-<time> by default"
@@ -1173,6 +1181,9 @@ def solve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     time is the same whatever the deadline was.
     Writes solve.json and solve.md to the output folder, with the
     bundles and renamed copies it built under work/ beside them.
+    With --repeat N, N of the prompts asked are drawn at random,
+    asked of the model again past the cache, and the share of
+    identical replies is reported.
 
     Args:
         arguments: The parsed command line.
@@ -1201,6 +1212,7 @@ def solve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     if chosen.reply is not None:
         shaping["reply"] = chosen.reply
     writer = memo.Memo(model, pathlib.Path(arguments.cache), shaping)
+    sample = determinism.Sample(writer, arguments.repeat, arguments.seed)
     options = solving.Options(
         arms=tuple(dict.fromkeys(arguments.arm or context.ARMS)),
         modes=tuple(dict.fromkeys(arguments.history or bridging.MODES)),
@@ -1232,7 +1244,10 @@ def solve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
                 flush=True,
             )
 
-    result = solving.run(source, writer, options, folder / "work", tell)
+    result = solving.run(source, sample, options, folder / "work", tell)
+    if arguments.repeat:
+        repeated = sample.repeat(model)
+        result = dataclasses.replace(result, repeated=repeated)
     saved, text = accuracy.write(result, folder)
     print(
         f"{len(result.trials)} trials by {result.model}: {writer.hits}"
@@ -1244,6 +1259,13 @@ def solve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
         print(
             f"  {len(silent)} unanswered, counted wrong; the same command"
             f" asks them again. First: {silent[0].detail}"
+        )
+    if result.repeated is not None:
+        found = result.repeated
+        steady = tables.number(found.fraction())
+        print(
+            f"  determinism: {found.identical} of {found.asked} replies"
+            f" identical when asked again ({steady}); {found.failed} failed"
         )
     for row in accuracy.rows(result):
         if row["group"] == accuracy.ALL:

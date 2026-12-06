@@ -41,6 +41,7 @@ from groundwork.core import errors
 from groundwork.core import seams
 from groundwork.evaluation.bridge import context
 from groundwork.evaluation.bridge import corpus as corpora
+from groundwork.evaluation.bridge import determinism
 from groundwork.evaluation.bridge import execution
 from groundwork.evaluation.bridge import gold
 from groundwork.evaluation.bridge import harness
@@ -197,6 +198,8 @@ class Result:
         unrenamed: Each question left out of the renamed runs, as
             its database, id and the reason.
         failures: What any build reported failing, for people.
+        repeated: What asking a sample of prompts again found, when
+            the determinism check was asked for.
     """
 
     options: Options
@@ -205,6 +208,7 @@ class Result:
     noisy: int = 0
     unrenamed: tuple[tuple[str, str, str], ...] = ()
     failures: tuple[str, ...] = ()
+    repeated: determinism.Determinism | None = None
 
 
 def schema(file: pathlib.Path) -> str:

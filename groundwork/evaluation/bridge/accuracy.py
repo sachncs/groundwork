@@ -21,7 +21,9 @@ JSON can hold, and render writes the same as Markdown:
   three arms answered;
 * the renamed drop: how much accuracy each arm loses on the renamed
   copy, paired by question. The evidence arm is a ceiling the
-  product never has, and is labelled so wherever it appears.
+  product never has, and is labelled so wherever it appears;
+* when the determinism check ran, the share of sampled prompts the
+  model answered again with the identical reply.
 
 write saves solve.json and solve.md in a folder.
 
@@ -40,6 +42,7 @@ import pathlib
 from collections.abc import Iterable, Mapping, Sequence
 
 from groundwork.evaluation.bridge import context
+from groundwork.evaluation.bridge import determinism
 from groundwork.evaluation.bridge import harness
 from groundwork.evaluation.bridge import power
 from groundwork.evaluation.bridge import report
@@ -434,6 +437,29 @@ def summarize(result: solving.Result) -> dict[str, object]:
             for trial in result.trials
         ],
         "failures": list(result.failures),
+        "determinism": steadiness(result.repeated),
+    }
+
+
+def steadiness(
+    found: determinism.Determinism | None,
+) -> dict[str, object] | None:
+    """Writes what the determinism check found.
+
+    Args:
+        found: The check's finding; None when it did not run.
+
+    Returns:
+        The prompts asked again, the identical replies, the failed
+        ones and the identical share; None when it did not run.
+    """
+    if found is None:
+        return None
+    return {
+        "asked": found.asked,
+        "identical": found.identical,
+        "failed": found.failed,
+        "fraction": report.number(found.fraction()),
     }
 
 
@@ -596,8 +622,33 @@ def render(summary: Mapping[str, object]) -> str:
                 for row in report.listed(summary, "strata")
             ),
         ),
+        *repeats(summary),
     ]
     return "\n".join(parts)
+
+
+def repeats(summary: Mapping[str, object]) -> list[str]:
+    """Writes the determinism section, when the check ran.
+
+    Args:
+        summary: What summarize returned.
+
+    Returns:
+        The heading and its sentence; nothing when it did not run.
+    """
+    found = summary.get("determinism")
+    if not isinstance(found, Mapping):
+        return []
+    asked, identical, failed, share = (
+        report.cell(found.get(key))
+        for key in ("asked", "identical", "failed", "fraction")
+    )
+    return [
+        "## Determinism\n",
+        f"{identical} of {asked} sampled prompts, asked again past the"
+        f" cache, got the identical reply ({share} of those answered);"
+        f" {failed} failed when asked again.\n",
+    ]
 
 
 def write(
