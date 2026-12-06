@@ -738,7 +738,9 @@ def writer(
     return compose(settings, chosen, turn)
 
 
-def agency(settings: config.Config, loader: Any = None) -> agent.Agent:
+def agency(
+    settings: config.Config, loader: Any = None, timeout: float = adk.TIMEOUT
+) -> agent.Agent:
     """Builds the subject agent on the configured agent model.
 
     The model is chosen as any writer is, so egress applies, and
@@ -749,6 +751,7 @@ def agency(settings: config.Config, loader: Any = None) -> agent.Agent:
         settings: The configuration; models.agent and temperature.
         loader: Imports a module by its dotted name, for the model
             class; importlib.import_module when None.
+        timeout: Seconds one conversation may take.
 
     Returns:
         An agent conversing through ADK at the configured
@@ -761,7 +764,7 @@ def agency(settings: config.Config, loader: Any = None) -> agent.Agent:
     written = compose(settings, settings.models.agent)
     turns = model.Adk() if loader is None else model.Adk(loader)
     chosen = turns.resolve(written.request(""))
-    return adk.default(chosen, settings.models.temperature)
+    return adk.default(chosen, settings.models.temperature, timeout)
 
 
 def compose(

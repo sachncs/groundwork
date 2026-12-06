@@ -384,15 +384,18 @@ class Adk:
             await toolset.close()
 
 
-def default(model: Any, temperature: float | None = None) -> agent.Agent:
+def default(
+    model: Any, temperature: float | None = None, timeout: float = TIMEOUT
+) -> agent.Agent:
     """Builds the default agent: ADK over the Groundwork MCP tools.
 
     Args:
         model: The model the agent runs on: a model string such as a
             Gemini model, or a model ADK takes, such as a LiteLlm.
         temperature: The agent's sampling temperature, if set.
+        timeout: Seconds one conversation may take.
 
     Returns:
         An agent whose conversations run through Adk.
     """
-    return agent.Agent(Adk(model, temperature=temperature))
+    return agent.Agent(Adk(model, timeout=timeout, temperature=temperature))

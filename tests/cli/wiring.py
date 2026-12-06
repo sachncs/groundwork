@@ -498,6 +498,9 @@ def test_agency() -> None:
         "num_ctx": 8192,
     }
     assert subject.converse.temperature == 0.2
+    patient = wiring.agency(settings, loader, timeout=900.0)
+    assert isinstance(patient.converse, adk.Adk)
+    assert patient.converse.timeout == 900.0
     assert found["module"] == "google.adk.models.lite_llm"
 
 

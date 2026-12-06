@@ -53,6 +53,7 @@ from groundwork.evaluation import plan as plans
 from groundwork.evaluation import report
 from groundwork.evaluation import sensitivity
 from groundwork.evaluation.agents import paraphrase
+from groundwork.evaluation.arms import adk
 from groundwork.evaluation.bridge import accuracy
 from groundwork.evaluation.bridge import context
 from groundwork.evaluation.bridge import corpus as corpora
@@ -156,6 +157,12 @@ def parser() -> argparse.ArgumentParser:
         choices=smokes.MODES,
         default=bridging.FULL,
         help="the history the served bundle is built from",
+    )
+    command.add_argument(
+        "--timeout",
+        type=float,
+        default=adk.TIMEOUT,
+        help="the most seconds one conversation may take",
     )
     command.add_argument(
         "--out", help="the output folder; runs/smoke-<time> by default"
@@ -1259,7 +1266,9 @@ def smoke(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
         groundwork.core.errors.Error: A local server did not start.
     """
     settings = settle(arguments)
-    subject = parts.subject or wiring.agency(settings)
+    subject = parts.subject or wiring.agency(
+        settings, timeout=arguments.timeout
+    )
     stamp = clock(parts)().strftime(STAMP)
     folder = pathlib.Path(arguments.out or RUNS / f"smoke-{stamp}")
     source = corpora.Corpus(pathlib.Path(arguments.corpus))
