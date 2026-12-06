@@ -108,8 +108,12 @@ def test_extras(result: harness.Result) -> None:
     played = report.replays(result)
     kinds = {row["kind"]: row for row in report.listed(played, "kinds")}
     assert kinds["drop"]["precision"] == 1.0
-    assert kinds["remap"]["precision"] is None
-    assert kinds["remap"]["recall"] == 0.0
+    assert kinds["drop"]["spurious"] == 0
+    remap = kinds["remap"]
+    flagged, hits = remap["flagged"], remap["hits"]
+    assert isinstance(flagged, int) and isinstance(hits, int)
+    assert remap["recall"] == 1.0
+    assert remap["spurious"] == flagged - hits > 0
 
 
 def test_write(result: harness.Result) -> None:

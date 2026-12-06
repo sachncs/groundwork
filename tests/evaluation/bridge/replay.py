@@ -25,7 +25,8 @@ class Scene:
     Attributes:
         file: The original database file.
         folder: A working folder.
-        shelf: The bridge arm's bundle from full history.
+        shelf: The bridge arm's bundle from full history, with its
+            columns sketched.
         golds: The sound gold questions.
     """
 
@@ -47,7 +48,7 @@ def fixture() -> Iterator[Scene]:
         found = corpus.Corpus(bridge.make(folder / "corpus"))
         file = found.file("shop")
         shelf = shelves.Shelves(folder / "shelves").shelf(
-            file, "bridge", found.history("shop")
+            file, "bridge", found.history("shop"), sketch=True
         )
         source = sqlite.Sqlite("shop", file)
         settled = (
@@ -97,7 +98,7 @@ def test_rename(scene: Scene) -> None:
 
 
 def test_remap(scene: Scene) -> None:
-    """A remapped code changes results but no structure watch can see.
+    """A remapped code is a redefinition the sketches reveal.
 
     Args:
         scene: The shop and its bundle.
@@ -107,8 +108,25 @@ def test_remap(scene: Scene) -> None:
     )
     assert outcome is not None
     assert outcome.target == "customers.status = 1"
+    assert outcome.changes == ("redefined",)
     assert "t1" in outcome.truth
     assert "definitions/shop/active-customers" in outcome.truth
+    assert set(outcome.truth) <= set(outcome.flagged)
+
+
+def test_unsketched(scene: Scene) -> None:
+    """Without sketches, a remap changes results watch cannot see.
+
+    Args:
+        scene: The shop and its sketched bundle.
+    """
+    plain = shelves.Shelves(scene.folder / "plain").shelf(
+        scene.file, "bridge", ()
+    )
+    outcome = replay.replay(
+        scene.file, scene.folder / "remap", "remap", scene.golds, plain
+    )
+    assert outcome is not None and outcome.truth
     assert not outcome.flagged and not outcome.changes
 
 

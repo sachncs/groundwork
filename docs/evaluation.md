@@ -154,7 +154,7 @@ Each comparison pairs the same questions and reports their count, the mean diffe
 
 `--haystack` rebuilds each database from a copy holding 1, 10 and 100 times as many decoy columns as real ones, of two kinds reported apart: synonym decoys named and described with the dictionary's own words, and stale decoys, deprecated `_old` and `_v2` copies of real columns. Each decoy holds a copy of a real column's values. Recall @5 is reported per arm, kind and scale.
 
-`--replay` renames a column, drops a column, and remaps one coded value a gold filter tests, each on a copy. The truth is independent of lineage: every held-out question's gold SQL and every definition's computation is run before and after, and an item is affected when it now fails or its rows differ as a multiset. Watch's impact on the changed copy is compared with that truth, as precision and recall per kind of change. A remapped code changes no structure, so watch only sees it through a values claim the bundle records.
+`--replay` renames a column, drops a column, and remaps one coded value a gold filter tests, each on a copy. The truth is independent of lineage: every held-out question's gold SQL and every definition's computation is run before and after, and an item is affected when it now fails or its rows differ as a multiset. Watch's impact on the changed copy is compared with that truth, as precision and recall per kind of change, with the spurious items: flagged, though what they return did not change. A remapped code changes no name, type or structure, so the replay's bundle is built with every table's columns sketched, and watch sees the remap as a redefined column, reaching every statement that reads it.
 
 ### Running it
 

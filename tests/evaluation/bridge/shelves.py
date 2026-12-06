@@ -8,6 +8,7 @@ from collections.abc import Iterator
 
 import pytest
 
+from groundwork.bundle import sketches
 from groundwork.core import errors
 from groundwork.core import values
 from groundwork.evaluation.bridge import corpus
@@ -106,6 +107,29 @@ def test_cached(folder: pathlib.Path) -> None:
     assert written(rebuilt.root) == written(first.root)
     with pytest.raises(errors.Invalid):
         store.shelf(file, "both")
+
+
+def test_sketched(folder: pathlib.Path) -> None:
+    """A build asked to sketch is its own, and sketches every table.
+
+    Args:
+        folder: The corpus's parent folder.
+    """
+    found = corpus.Corpus(folder / "corpus")
+    store = shelves.Shelves(folder / "shelves")
+    file = found.file("shop")
+    plain = store.shelf(file, "table")
+    sketched = store.shelf(file, "table", sketch=True)
+    assert sketched is not plain
+    tables = [
+        concept
+        for concept in sketched.concepts.values()
+        if concept.binding is not None
+    ]
+    assert tables and all(sketches.recorded(table) for table in tables)
+    assert not any(
+        sketches.recorded(concept) for concept in plain.concepts.values()
+    )
 
 
 def test_sealed(folder: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
