@@ -782,13 +782,20 @@ def compose(
     Returns:
         The writer, refusing a provider that egress forbids.
     """
+    deadline = chosen.deadline
     return model.Model(
         chosen.model,
         chosen.provider,
         settings.models.egress,
         settings.models.temperature,
         turn,
-        model.Serving(chosen.endpoint, chosen.thinking, chosen.window),
+        model.Serving(
+            chosen.endpoint,
+            chosen.thinking,
+            chosen.window,
+            chosen.reply,
+            None if deadline is None else deadline.total_seconds(),
+        ),
     )
 
 

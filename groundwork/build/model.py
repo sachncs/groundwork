@@ -29,6 +29,16 @@ window by default and silently drops the start of a longer prompt.
 Other models take neither setting, and setting one for them is
 refused.
 
+Any model may be given a reply cap and a deadline. The cap is the
+most tokens one reply may hold, sent as the request's maximum output
+tokens, which litellm hands Ollama as "num_predict", so a runaway
+generation stops instead of running on. The deadline is the most
+seconds one turn may take: litellm is given it as its own timeout,
+and the turn is abandoned when it passes. Whatever stops a turn, a
+deadline or the provider failing, is raised as a
+groundwork.core.errors.Error, so a caller that catches the family
+sees every failure of the model and nothing else escapes.
+
 The runner that executes a turn is injected. The default, Adk,
 imports google-adk only when it runs, so the library is needed only
 where a real model is called.
@@ -102,6 +112,10 @@ class Request:
             to ask it to; None leaves the model's default.
         window: The context window, in tokens, to load an Ollama
             model with; None leaves Ollama's default.
+        reply: The most tokens the reply may hold; None leaves the
+            provider's default.
+        deadline: The most seconds the turn may take; None waits
+            as long as the provider does.
     """
 
     provider: str
@@ -112,6 +126,8 @@ class Request:
     endpoint: str | None = None
     thinking: bool | None = None
     window: int | None = None
+    reply: int | None = None
+    deadline: float | None = None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -150,20 +166,26 @@ Runner = Callable[[Request], Reply]
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Serving:
-    """Where a litellm model is served and how it is asked.
+    """Where a model is served and how it is asked.
 
     Attributes:
-        endpoint: The URL the model is served at; litellm's own
-            default when None.
+        endpoint: The URL a litellm model is served at; litellm's
+            own default when None.
         thinking: False to ask an Ollama model not to think, True
             to ask it to; None leaves the model's default.
         window: The context window, in tokens, to load an Ollama
             model with; None leaves Ollama's default.
+        reply: The most tokens one reply may hold; None leaves the
+            provider's default.
+        deadline: The most seconds one turn may take; None waits as
+            long as the provider does.
     """
 
     endpoint: str | None = None
     thinking: bool | None = None
     window: int | None = None
+    reply: int | None = None
+    deadline: float | None = None
 
     def tuned(self) -> bool:
         """Reports whether any setting only Ollama takes is set.
@@ -327,6 +349,8 @@ class Model:
             endpoint=self.serving.endpoint,
             thinking=self.serving.thinking,
             window=self.serving.window,
+            reply=self.serving.reply,
+            deadline=self.serving.deadline,
         )
 
     def write(
@@ -347,6 +371,8 @@ class Model:
         Raises:
             groundwork.core.errors.Invalid: A schema was given and the
                 reply is not a JSON object holding its required keys.
+            groundwork.core.errors.Error: The model failed or ran past
+                its deadline.
         """
         reply = self.runner(self.request(prompt, schema))
         self.runs.append(
@@ -510,8 +536,25 @@ class Adk:
         Returns:
             The final response text and the temperature the model
             request carried.
+
+        Raises:
+            groundwork.core.errors.Invalid: The provider's package is
+                missing.
+            groundwork.core.errors.Error: The turn ran past the
+                request's deadline, or the provider failed in any
+                other way.
         """
-        return asyncio.run(self.turn(request))
+        turn = asyncio.wait_for(self.turn(request), request.deadline)
+        try:
+            return asyncio.run(turn)
+        except TimeoutError as error:
+            limit = request.deadline
+            within = "in time" if limit is None else f"within {limit:g}s"
+            raise errors.Error(f"the model gave no reply {within}") from error
+        except errors.Error:
+            raise
+        except Exception as error:
+            raise errors.Error(f"the model failed: {error!r}") from error
 
     def resolve(self, request: Request) -> Any:
         """Chooses the model value an LlmAgent takes.
@@ -529,8 +572,8 @@ class Adk:
         list from the package instead of fetching it, so nothing the
         turn does leaves the machine. That setting goes into the
         process environment before litellm is imported. A thinking
-        switch is passed on as Ollama's "think", and a window as its
-        "num_ctx".
+        switch is passed on as Ollama's "think", a window as its
+        "num_ctx", and a deadline as litellm's own timeout.
 
         Returns:
             The model string for Vertex providers, or an AnthropicLlm
@@ -559,6 +602,8 @@ class Adk:
             options["think"] = request.thinking
         if request.window is not None:
             options["num_ctx"] = request.window
+        if request.deadline is not None:
+            options["timeout"] = request.deadline
         module = self.require("google.adk.models.lite_llm", "litellm")
         return module.LiteLlm(model=request.model, **options)
 
@@ -591,6 +636,10 @@ class Adk:
         Args:
             request: The turn to execute.
 
+        The temperature is always asked for, and a reply cap as the
+        maximum output tokens, which ADK hands litellm as its maximum
+        completion tokens.
+
         Returns:
             The joined text of the final response and the temperature
             the last model request carried.
@@ -617,13 +666,14 @@ class Adk:
         options: dict[str, Any] = {}
         if request.schema is not None:
             options["output_schema"] = shape(request.schema)
+        generation: dict[str, Any] = {"temperature": request.temperature}
+        if request.reply is not None:
+            generation["max_output_tokens"] = request.reply
         agent = agents.LlmAgent(
             name=AGENT,
             model=self.resolve(request),
             instruction=INSTRUCTION,
-            generate_content_config=types.GenerateContentConfig(
-                temperature=request.temperature
-            ),
+            generate_content_config=types.GenerateContentConfig(**generation),
             before_model_callback=observe,
             **options,
         )

@@ -1168,6 +1168,9 @@ def solve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     The model is models.agent, at models.temperature, under the
     configuration's egress rule. Every reply is kept under the cache
     folder, so a rerun asks the model only what it has not answered.
+    A reply cap shapes a reply, so it is part of each reply's key
+    when it is set; the deadline is not, since a reply that came in
+    time is the same whatever the deadline was.
     Writes solve.json and solve.md to the output folder, with the
     bundles and renamed copies it built under work/ beside them.
 
@@ -1189,16 +1192,15 @@ def solve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
         if parts.models is not None
         else wiring.compose(settings, chosen)
     )
-    writer = memo.Memo(
-        model,
-        pathlib.Path(arguments.cache),
-        {
-            "provider": chosen.provider,
-            "temperature": settings.models.temperature,
-            "thinking": chosen.thinking,
-            "window": chosen.window,
-        },
-    )
+    shaping: dict[str, object] = {
+        "provider": chosen.provider,
+        "temperature": settings.models.temperature,
+        "thinking": chosen.thinking,
+        "window": chosen.window,
+    }
+    if chosen.reply is not None:
+        shaping["reply"] = chosen.reply
+    writer = memo.Memo(model, pathlib.Path(arguments.cache), shaping)
     options = solving.Options(
         arms=tuple(dict.fromkeys(arguments.arm or context.ARMS)),
         modes=tuple(dict.fromkeys(arguments.history or bridging.MODES)),

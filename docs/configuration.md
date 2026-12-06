@@ -69,8 +69,10 @@ A model block:
 | `endpoint` | text | none | The URL a `litellm` model is served at, such as `http://localhost:11434`. Unset, litellm's own default applies. Other providers ignore it. |
 | `thinking` | `true` or `false` | none | Only for a `litellm` Ollama model: `false` sends Ollama `think: false`, so a thinking model answers at once instead of reasoning first. Unset, the model's default applies. Set for any other model, it is refused. |
 | `window` | whole number | none | Only for a `litellm` Ollama model: the context window, in tokens, it is loaded with, sent as Ollama's `num_ctx`. Ollama's default is small and it silently drops the start of a longer prompt, so set it above your longest prompt. Set for any other model, it is refused. |
+| `reply` | whole number | none | The most tokens one reply may hold, for any provider. It is sent as the request's maximum output tokens, which litellm passes to Ollama as `num_predict`, so a runaway generation stops instead of running until a timeout. Unset, the provider's default applies. |
+| `deadline` | duration | none | The most time one call to the model may take, such as `300s`. litellm is given it as its own timeout, and the call is abandoned when it passes. The call then fails like any other model failure: a run records it and goes on. Unset, the call waits as long as the provider does. |
 
-**A model on this machine is not egress.** A model served locally never sends a prompt off the machine, so `egress: deny` accepts exactly one kind of model outside Vertex: provider `litellm`, a `model` that starts with `ollama/` or `ollama_chat/`, and an `endpoint` that is either unset or a loopback address (`localhost`, `127.0.0.0/8` or `::1`, over `http` or `https`). Any other host, even one on your own network, is refused. Such a model's turns are pinned to that endpoint, or to `http://localhost:11434` when none is set, so an `OLLAMA_API_BASE` in the environment cannot redirect them, and litellm is told to read its price list from the package instead of fetching it.
+**A model on this machine is not egress. is not egress.** A model served locally never sends a prompt off the machine, so `egress: deny` accepts exactly one kind of model outside Vertex: provider `litellm`, a `model` that starts with `ollama/` or `ollama_chat/`, and an `endpoint` that is either unset or a loopback address (`localhost`, `127.0.0.0/8` or `::1`, over `http` or `https`). Any other host, even one on your own network, is refused. Such a model's turns are pinned to that endpoint, or to `http://localhost:11434` when none is set, so an `OLLAMA_API_BASE` in the environment cannot redirect them, and litellm is told to read its price list from the package instead of fetching it.
 
 ```yaml
 models:
@@ -81,6 +83,8 @@ models:
     endpoint: http://127.0.0.1:11434
     thinking: false
     window: 16384
+    reply: 2048
+    deadline: 300s
   egress: deny
 ```
 
