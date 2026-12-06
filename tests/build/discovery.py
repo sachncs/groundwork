@@ -261,7 +261,7 @@ def test_ranked() -> None:
             discovery.Finding(ACTIVE, ("again",), term, uses=1, support=1),
         ],
     )
-    north, active, path = concepts
+    north, active, path = concepts[0], concepts[1], concepts[2]
     assert (north.title, active.title) == ("North", "Active customers")
     assert north.extensions[discovery.ALTERNATIVES] == [active.path]
     assert discovery.ALTERNATIVES not in path.extensions
