@@ -41,6 +41,9 @@ DIALECT = "sqlite"
 DEADLINE = 30.0
 STEPS = 1000
 FOLDER = "descriptions"
+# PRAGMA table_xinfo marks a virtual table's hidden column with 1. A
+# generated column (2 or 3) is a real column of the table and is kept.
+HIDDEN = 1
 TABLES = (
     "SELECT name, type FROM sqlite_master"
     " WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite!_%'"
@@ -261,7 +264,7 @@ class Sqlite:
         """
         described = self.descriptions(table)
         rows = connection.execute(
-            f"PRAGMA table_info({quote(table)})"
+            f"PRAGMA table_xinfo({quote(table)})"
         ).fetchall()
         columns = tuple(
             values.Column(
@@ -271,6 +274,7 @@ class Sqlite:
                 key=int(row[5]) > 0,
             )
             for row in rows
+            if row[6] != HIDDEN
         )
         return values.Asset(
             source=self.name,

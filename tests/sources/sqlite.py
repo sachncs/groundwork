@@ -224,6 +224,25 @@ def test_unkeyed(folder: pathlib.Path) -> None:
     assert asset(source, "child").columns[0].description == ""
 
 
+def test_generated(folder: pathlib.Path) -> None:
+    """A generated column is surveyed like any other column.
+
+    Args:
+        folder: An empty folder.
+    """
+    file = folder / "derived.sqlite"
+    connection = sqlite3.connect(file)
+    connection.executescript(
+        "CREATE TABLE prices (net REAL, gross REAL"
+        " GENERATED ALWAYS AS (net * 2) VIRTUAL);"
+        "INSERT INTO prices (net) VALUES (1.5);"
+    )
+    connection.close()
+    source = sqlite.Sqlite("derived", file)
+    names = [column.name for column in asset(source, "prices").columns]
+    assert names == ["net", "gross"]
+
+
 def test_dictionary(file: pathlib.Path) -> None:
     """The data dictionary beside the file describes columns.
 
