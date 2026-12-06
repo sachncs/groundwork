@@ -83,7 +83,7 @@ def test_drop(scene: Scene) -> None:
 
 
 def test_rename(scene: Scene) -> None:
-    """A rename reaches the whole table: watch flags more than breaks.
+    """A renamed column is flagged only where SQL names it.
 
     Args:
         scene: The shop and its bundle.
@@ -93,8 +93,7 @@ def test_rename(scene: Scene) -> None:
     )
     assert outcome is not None
     assert outcome.truth == ("t5",)
-    assert set(outcome.truth) < set(outcome.flagged)
-    assert "t1" in outcome.flagged
+    assert outcome.flagged == outcome.truth
 
 
 def test_remap(scene: Scene) -> None:
