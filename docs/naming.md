@@ -102,7 +102,10 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `mutation` | a deliberate defect for self-testing |
 | `adversary` | an agent that attacks |
 | `runner` | where trials execute |
-| `harness` | the evaluation orchestrator |
+| `harness` | a loop that drives steps: the evaluation orchestrator, or retrieval's own loop over its steps (`retrieval.harness`) |
+| `note` | one concept as a reader is shown it, in one of its forms, with the columns its text covers |
+| `brief` | a table's compact form: some or all of its columns, one short line each |
+| `tally` | the weights retrieval's steps have found for one question, over columns, tables and concepts |
 | `gate` | the deploy decision |
 | `report` | the evaluation output |
 | `release` | a deployed revision |
@@ -120,6 +123,8 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `index` | build the search index |
 | `search` | find concepts |
 | `expand` | follow a concept's links to the concepts they reach |
+| `gather` | assemble the notes one question needs, by running retrieval's steps |
+| `fill` | spend a token budget on the notes that add the most weight per token |
 | `answer` | respond to a question |
 | `query` | run read-only SQL or a log filter |
 | `trace` | follow a statement's columns back to their tables |

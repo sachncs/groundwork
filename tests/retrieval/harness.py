@@ -1,0 +1,150 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+"""Tests: retrieval's own loop, step by step, within a budget."""
+
+from groundwork.bundle import definition
+from groundwork.core import values
+from groundwork.retrieval import graph
+from groundwork.retrieval import harness
+from groundwork.retrieval import lookup
+
+FILLER = " ".join(["note"] * 60)
+ASSETS = (
+    values.Asset(
+        source="shop",
+        name="customers",
+        kind="table",
+        columns=(
+            values.Column("id", "INTEGER", key=True),
+            values.Column("name", "TEXT", "The customer's full name."),
+            values.Column("city", "TEXT", "Where the customer lives."),
+            values.Column("segment", "TEXT", "Values: retail, trade"),
+        ),
+    ),
+    values.Asset(
+        source="shop",
+        name="orders",
+        kind="table",
+        columns=(
+            values.Column("id", "INTEGER", key=True),
+            values.Column("customer", "INTEGER"),
+            values.Column("amount", "REAL", "The order's value."),
+        ),
+    ),
+    values.Asset(
+        source="shop",
+        name="audits",
+        kind="table",
+        columns=(values.Column("entry", "TEXT"),),
+    ),
+)
+
+
+def table(name: str, joins: list[dict[str, str]]) -> values.Concept:
+    """Builds a table's concept, its body long enough to need a brief.
+
+    Args:
+        name: The table's name.
+        joins: Its joins, as x-groundwork-joins lists them.
+
+    Returns:
+        The concept.
+    """
+    return values.Concept(
+        path=f"shop/{name}",
+        kind="SQLite Table",
+        title=name,
+        description=f"The table {name}.",
+        body=f"# {name}\n\n{FILLER}",
+        binding=values.Binding("shop", "table", name),
+        extensions={graph.JOINS: joins},
+    )
+
+
+CONCEPTS = (
+    table(
+        "orders",
+        [{"column": "customer", "target": "customers", "field": "id"}],
+    ),
+    table("customers", []),
+    table("audits", []),
+    values.Concept(
+        path="terms/spend",
+        kind="Attested Computation",
+        title="Total spend",
+        description="The sum of orders.amount, over orders.",
+        body=f"# Total spend\n\n{FILLER}",
+        tags=("total spend",),
+        extensions={
+            definition.COMPUTATION: "SELECT SUM(orders.amount) FROM orders",
+            definition.KEY: {
+                "source": "shop",
+                "tables": ["orders"],
+                "columns": ["orders.amount"],
+            },
+        },
+    ),
+)
+QUESTION = "What is the total spend of retail customers in Lisbon?"
+
+
+def made() -> harness.Harness:
+    """Readies the loop over the small shop bundle.
+
+    Returns:
+        The harness, its lookup holding the customers' cities.
+    """
+    found = lookup.Lookup.listed(ASSETS)
+    found.add("customers.city", ["Lisbon", "Porto"])
+    return harness.Harness(CONCEPTS, ASSETS, found)
+
+
+def test_gather() -> None:
+    """Each step runs once, in order, and the notes fit the budget."""
+    gathering = made().gather(QUESTION, 400)
+    names = [step.name for step in gathering.steps]
+    assert names[:4] == ["terms", "search", "values", "expand"]
+    assert names[-2:] == ["joins", "fill"]
+    steps = {step.name: step for step in gathering.steps}
+    assert "Lisbon" in steps["terms"].found
+    assert steps["search"].found[0] == "terms/spend"
+    assert set(steps["values"].found) == {
+        "retail -> customers.segment",
+        "Lisbon -> customers.city",
+    }
+    assert steps["joins"].found == ("customers.id = orders.customer",)
+    assert gathering.spent == steps["fill"].spent <= 400
+    shown = set().union(*(note.covers for note in gathering.notes))
+    assert {
+        "customers.city",
+        "customers.segment",
+        "orders.amount",
+        "orders.customer",
+        "customers.id",
+    } <= shown
+    assert gathering.ranked[0] in {"shop/customers", "terms/spend"}
+    assert made().gather(QUESTION, 400) == gathering
+
+
+def test_budget() -> None:
+    """A small budget shows briefs; a large one the full bodies."""
+    loop = made()
+    small = loop.gather(QUESTION, 60)
+    assert 0 < small.spent <= 60
+    assert all("note note" not in note.text for note in small.notes)
+    large = loop.gather(QUESTION, 5000)
+    assert sum("note note" in note.text for note in large.notes) == 4
+    assert not loop.gather(QUESTION, 0).notes
+
+
+def test_quiet() -> None:
+    """A question no step can place still fills from the tables."""
+    gathering = made().gather("zzz qqq", 1000)
+    assert [step.found for step in gathering.steps[1:3]] == [(), ()]
+    assert {note.path for note in gathering.notes} == {
+        "shop/orders",
+        "shop/customers",
+        "shop/audits",
+    }
+    alone = harness.Harness(CONCEPTS[:1], ASSETS[1:2])
+    assert alone.lookup.index == {}
+    assert alone.covers("nowhere") == frozenset()

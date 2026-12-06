@@ -1,0 +1,484 @@
+# Copyright 2026 The Groundwork Authors. All rights reserved.
+"""Harness: retrieval as a loop of steps, not a single lookup.
+
+One question rarely names the concepts it needs. The harness reads
+the question and runs retrieval's steps in turn, each adding what it
+finds to a shared tally of weights over columns, tables and
+concepts, then fills the token budget from that tally:
+
+1. terms: the question's words, literals and numbers;
+2. search: the concepts the words find, each lending the reciprocal
+   of its rank to itself, to its tables and to the columns a
+   definition's SQL names; and the columns whose names or
+   dictionary words share the question's words;
+3. values: the columns that hold a value the question names;
+4. expand: the concepts the best ones link to, at half their weight,
+   round after round until a round adds nothing or the candidates
+   already overfill the budget;
+5. joins: the shortest join path that connects the best tables, its
+   tables and key columns weighed in;
+6. fill: the notes that cover the most weight per token. Every
+   table weighs at least LEAST, so tokens nothing better claims go
+   to the tables no step reached.
+
+Every step is recorded: what it was handed, what it found, and the
+tokens the candidates it leaves would take. No model takes part; the
+same question always gathers the same notes. Each step is a method
+over a Tally, so an outside agent can drive the same steps one at a
+time, in its own order.
+
+Typical use:
+
+    harness = harness.Harness(concepts, assets, lookup)
+    gathering = harness.gather("schools in Alameda", budget=1000)
+    for note in gathering.notes:
+        print(note.text)
+"""
+
+import dataclasses
+import math
+from collections.abc import Iterable, Sequence
+
+from groundwork.core import values
+from groundwork.retrieval import budget as budgets
+from groundwork.retrieval import graph
+from groundwork.retrieval import lookup as lookups
+from groundwork.retrieval import notes
+from groundwork.retrieval import search
+from groundwork.retrieval import terms
+
+DEPTH = 50
+SPREAD = 10
+ROUNDS = 2
+DISCOUNT = 0.5
+FLOOR = 0.3
+DESCRIBED = 0.5
+VALUE = 1.0
+TABLES = 3
+NEAR = 0.5
+LEAST = 0.01
+BACKGROUND = 0.1
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Step:
+    """One step of the loop, as the record of a gathering keeps it.
+
+    Attributes:
+        name: The step: "terms", "search", "values", "expand",
+            "joins" or "fill".
+        given: What it was handed, for people.
+        found: What it found, for people, best first.
+        spent: The whitespace tokens the notes would take after it:
+            the smallest forms of every candidate, or for fill the
+            notes taken.
+    """
+
+    name: str
+    given: str
+    found: tuple[str, ...]
+    spent: int
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Gathering:
+    """What the loop gathered for one question.
+
+    Attributes:
+        notes: The notes to show, in the order they were taken.
+        ranked: Every candidate concept, best first.
+        steps: Each step the loop ran, in order.
+    """
+
+    notes: tuple[notes.Note, ...]
+    ranked: tuple[str, ...]
+    steps: tuple[Step, ...]
+
+    @property
+    def spent(self) -> int:
+        """The whitespace tokens the notes take."""
+        return sum(note.size for note in self.notes)
+
+
+class Tally:
+    """The weights the steps have found so far, for one question.
+
+    Attributes:
+        weights: The weight of each column, table and concept.
+        steps: The steps run so far, in order.
+    """
+
+    def __init__(self) -> None:
+        """Starts with nothing weighed."""
+        self.weights: dict[str, float] = {}
+        self.steps: list[Step] = []
+
+    def lift(self, name: str, weight: float) -> bool:
+        """Raises one weight to at least a value.
+
+        Args:
+            name: A column, a table as "<table>.*", or a concept ID.
+            weight: The value.
+
+        Returns:
+            True when the weight rose.
+        """
+        if weight <= self.weights.get(name, 0.0):
+            return False
+        self.weights[name] = weight
+        return True
+
+    def table(self, name: str) -> float:
+        """Weighs a table by itself and its best column.
+
+        Args:
+            name: The table's name.
+
+        Returns:
+            The larger of the table's weight and its columns'.
+        """
+        prefix = f"{name}."
+        return max(
+            (
+                weight
+                for key, weight in self.weights.items()
+                if key.startswith(prefix)
+            ),
+            default=0.0,
+        )
+
+
+class Harness:
+    """Retrieval's own loop over one bundle and its source's tables.
+
+    Attributes:
+        search: The lexical search over the bundle's concepts.
+        graph: The links among the concepts.
+        scribe: Writes each concept in the forms it may be shown in.
+        lookup: The values the source's columns hold.
+        columns: Each column's words: its name's, then its
+            description's, as "<table>.<column>".
+        rarity: Each word's inverse document frequency over the
+            columns.
+        reach: What each concept's largest form covers, and the
+            size of its smallest form, by the concept's ID.
+    """
+
+    def __init__(
+        self,
+        concepts: Iterable[values.Concept],
+        assets: Iterable[values.Asset],
+        lookup: lookups.Lookup | None = None,
+        engine: search.Search | None = None,
+    ) -> None:
+        """Readies the steps over one bundle.
+
+        Args:
+            concepts: Every concept in the bundle.
+            assets: The source's tables and views, as a survey reads
+                them.
+            lookup: The value lookup; the data dictionary's listed
+                values alone when None.
+            engine: The search over the concepts, when one is built.
+        """
+        listed = list(concepts)
+        tables = list(assets)
+        self.search = engine or search.Search(listed)
+        self.graph = graph.Graph(listed)
+        self.scribe = notes.Scribe(tables)
+        self.lookup = lookup or lookups.Lookup.listed(tables)
+        self.columns: dict[str, tuple[set[str], set[str]]] = {}
+        for asset in tables:
+            for column in asset.columns:
+                self.columns[f"{asset.name}.{column.name}"] = (
+                    set(terms.words(f"{asset.name} {column.name}")),
+                    set(terms.words(column.description)),
+                )
+        counts: dict[str, int] = {}
+        for name, described in self.columns.values():
+            for word in name | described:
+                counts[word] = counts.get(word, 0) + 1
+        self.reach: dict[str, tuple[frozenset[str], int]] = {}
+        for path, concept in self.search.concepts.items():
+            forms = self.scribe.forms(concept)
+            if forms:
+                self.reach[path] = (forms[-1].covers, forms[0].size)
+        size = len(self.columns)
+        self.rarity = {
+            word: math.log(1 + (size - count + 0.5) / (count + 0.5))
+            for word, count in counts.items()
+        }
+
+    def gather(self, question: str, budget: int) -> Gathering:
+        """Runs the loop for one question within a token budget.
+
+        Args:
+            question: The question's words.
+            budget: The most whitespace tokens the notes may take.
+
+        Returns:
+            The notes, the ranked candidates and each step run.
+        """
+        tally = Tally()
+        read = terms.extract(question)
+        tally.steps.append(
+            Step(
+                "terms",
+                question,
+                read.words + read.literals + read.numbers,
+                0,
+            )
+        )
+        self.find(question, read, tally)
+        self.match(question, tally)
+        for _ in range(ROUNDS):
+            if not self.expand(tally) or self.spent(tally) >= budget:
+                break
+        self.join(tally)
+        for table in self.graph.tables:
+            tally.lift(f"{table}.{notes.EVERY}", LEAST)
+        return self.fill(tally, budget)
+
+    def find(self, question: str, read: terms.Terms, tally: Tally) -> None:
+        """Runs the search step: concepts and columns by their words.
+
+        Args:
+            question: The question's words.
+            read: Its terms.
+            tally: The weights so far; raised in place.
+        """
+        hits = self.search.find(question, limit=DEPTH)
+        for place, hit in enumerate(hits):
+            share = 1.0 / (place + 1)
+            tally.lift(hit.path, share)
+            bound = self.search.concepts[hit.path].binding is not None
+            for name in self.covers(hit.path):
+                if not bound or name.endswith(f".{notes.EVERY}"):
+                    tally.lift(name, share)
+        scores = {
+            column: self.relevance(column, read.words)
+            for column in self.columns
+        }
+        top = max(scores.values(), default=0.0)
+        matched = []
+        for column, score in scores.items():
+            if top and score / top >= FLOOR:
+                tally.lift(column, score / top)
+                matched.append(column)
+        matched.sort(key=lambda column: -scores[column])
+        found = [hit.path for hit in hits[:SPREAD]] + matched[:SPREAD]
+        tally.steps.append(
+            Step(
+                "search",
+                " ".join(read.words),
+                tuple(found),
+                self.spent(tally),
+            )
+        )
+
+    def relevance(self, column: str, words: Sequence[str]) -> float:
+        """Scores how well a column's words meet the question's.
+
+        Args:
+            column: The column, as "<table>.<column>".
+            words: The question's words.
+
+        Returns:
+            The summed rarity of each question word in the column's
+            or its table's name, and DESCRIBED times it for a word
+            only in its description.
+        """
+        name, described = self.columns[column]
+        score = 0.0
+        for word in words:
+            if word in name:
+                score += self.rarity.get(word, 0.0)
+            elif word in described:
+                score += DESCRIBED * self.rarity.get(word, 0.0)
+        return score
+
+    def covers(self, path: str) -> frozenset[str]:
+        """Lists what a concept covers in its largest form.
+
+        Args:
+            path: The concept's ID.
+
+        Returns:
+            Its columns and tables; nothing for an unknown concept.
+        """
+        return self.reach.get(path, (frozenset(), 0))[0]
+
+    def match(self, question: str, tally: Tally) -> None:
+        """Runs the values step: the columns that hold named values.
+
+        A value several columns hold is shared among them.
+
+        Args:
+            question: The question's words.
+            tally: The weights so far; raised in place.
+        """
+        found = self.lookup.find(question)
+        holders: dict[str, int] = {}
+        for match in found:
+            holders[match.text] = holders.get(match.text, 0) + 1
+        for match in found:
+            weight = max(VALUE / holders[match.text], FLOOR)
+            table = match.column.split(".", 1)[0]
+            tally.lift(match.column, weight)
+            tally.lift(f"{table}.{notes.EVERY}", weight)
+        tally.steps.append(
+            Step(
+                "values",
+                question,
+                tuple(f"{match.text} -> {match.column}" for match in found),
+                self.spent(tally),
+            )
+        )
+
+    def expand(self, tally: Tally) -> bool:
+        """Runs one round of the expand step from the best concepts.
+
+        Args:
+            tally: The weights so far; raised in place.
+
+        Returns:
+            True when the round weighed anything new.
+        """
+        best = self.ranked(tally)[:SPREAD]
+        found = []
+        for path in best:
+            lent = tally.weights.get(path, 0.0) * DISCOUNT
+            for other in self.graph.expand(path):
+                if tally.lift(other, lent):
+                    found.append(other)
+                    for name in self.covers(other):
+                        if name.endswith(f".{notes.EVERY}"):
+                            tally.lift(name, lent)
+        tally.steps.append(
+            Step("expand", ", ".join(best), tuple(found), self.spent(tally))
+        )
+        return bool(found)
+
+    def join(self, tally: Tally) -> None:
+        """Runs the joins step over the best tables.
+
+        The tables within NEAR of the best table's weight, at most
+        TABLES of them, are connected by the shortest join path;
+        the tables it passes through and its key columns are weighed
+        at the least weight among those tables.
+
+        Args:
+            tally: The weights so far; raised in place.
+        """
+        weights = {table: tally.table(table) for table in self.graph.tables}
+        ordered = sorted(
+            (table for table in weights if weights[table] > 0),
+            key=lambda table: (-weights[table], table),
+        )
+        top = weights[ordered[0]] if ordered else 0.0
+        chosen = [table for table in ordered if weights[table] >= NEAR * top][
+            :TABLES
+        ]
+        route = self.graph.route(chosen)
+        least = min((weights[table] for table in chosen), default=0.0)
+        for table in route.tables:
+            tally.lift(f"{table}.{notes.EVERY}", least)
+            tally.lift(self.graph.tables[table], least * DISCOUNT)
+        for left, right in route.keys:
+            tally.lift(left, least)
+            tally.lift(right, least)
+        tally.steps.append(
+            Step(
+                "joins",
+                ", ".join(chosen),
+                tuple(f"{left} = {right}" for left, right in route.keys),
+                self.spent(tally),
+            )
+        )
+
+    def ranked(self, tally: Tally) -> list[str]:
+        """Ranks the candidate concepts by what they weigh.
+
+        Args:
+            tally: The weights so far.
+
+        Returns:
+            Each concept with any weight, or any weighed table or
+            column, best first: its own weight plus the weight of
+            what its largest form covers; ties by ID.
+        """
+        weights = tally.weights
+        scores = {}
+        for path in self.search.concepts:
+            covered = self.covers(path)
+            score = weights.get(path, 0.0) + sum(
+                weights.get(name, 0.0) for name in covered
+            )
+            if score > 0:
+                scores[path] = score
+        return sorted(scores, key=lambda path: (-scores[path], path))
+
+    def candidates(self, tally: Tally) -> list[notes.Note]:
+        """Writes every candidate concept in each of its forms.
+
+        Args:
+            tally: The weights so far.
+
+        Returns:
+            The forms of each ranked concept, the best first; a
+            table's smallest form shows only its weighed columns.
+        """
+        focus = {
+            name
+            for name, weight in tally.weights.items()
+            if weight > 0 and not name.endswith(f".{notes.EVERY}")
+        }
+        found: list[notes.Note] = []
+        for path in self.ranked(tally)[:DEPTH]:
+            found += self.scribe.forms(self.search.concepts[path], focus)
+        return found
+
+    def spent(self, tally: Tally) -> int:
+        """Counts the tokens the candidates would take at the least.
+
+        Args:
+            tally: The weights so far.
+
+        Returns:
+            The sum, over every candidate, of its smallest form
+            without a focus.
+        """
+        return sum(
+            self.reach.get(path, (frozenset(), 0))[1]
+            for path in self.ranked(tally)[:DEPTH]
+        )
+
+    def fill(self, tally: Tally, budget: int) -> Gathering:
+        """Runs the fill step and closes the record of the steps.
+
+        Args:
+            tally: The weights the steps found.
+            budget: The most whitespace tokens the notes may take.
+
+        Returns:
+            The gathering.
+        """
+        weights = dict(tally.weights)
+        for column in self.columns:
+            table = column.split(".", 1)[0]
+            share = BACKGROUND * tally.weights.get(f"{table}.{notes.EVERY}", 0)
+            weights[column] = max(weights.get(column, 0.0), share)
+        taken = budgets.fill(self.candidates(tally), weights, budget)
+        tally.steps.append(
+            Step(
+                "fill",
+                str(budget),
+                tuple(note.path for note in taken),
+                sum(note.size for note in taken),
+            )
+        )
+        return Gathering(
+            notes=tuple(taken),
+            ranked=tuple(self.ranked(tally)),
+            steps=tuple(tally.steps),
+        )
