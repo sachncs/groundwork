@@ -4,6 +4,7 @@
 import dataclasses
 from collections.abc import Sequence
 
+from groundwork.bundle import sketches
 from groundwork.core import values
 from groundwork.sources import fingerprints
 from groundwork.watch import changes
@@ -11,6 +12,7 @@ from groundwork.watch import classify
 from tests.watch import fakes
 
 ORDERS = fakes.table("acme.sales.orders", ("id", "INT64"))
+STATUS = values.Sketch("status", 100, 10, 2, "a", codes=(("x", 60), ("y", 30)))
 
 
 def compare(
@@ -158,3 +160,60 @@ def test_unbound() -> None:
     """Concepts without a binding are ignored."""
     term = values.Concept(path="glossary/pat", kind="Reference")
     assert kinds(compare([term], [ORDERS])) == ["added"]
+
+
+def test_redefined() -> None:
+    """A sketched column whose values moved is redefined, once."""
+    listed = sketches.record([STATUS])
+    concept = fakes.bound("sales/orders", ORDERS, sketches=listed)
+    moved = dataclasses.replace(STATUS, digest="b")
+    marks = {ORDERS.name: fingerprints.fingerprint(ORDERS)}
+    found = classify.compare(
+        [concept], [ORDERS], marks, {}, {ORDERS.name: [moved]}
+    )
+    [change] = found
+    assert change.kind is changes.Kind.REDEFINED
+    assert change.columns == ("status",)
+    assert change.detail == "values moved: status rewritten in place"
+    again = dataclasses.replace(ORDERS, created=fakes.NOW)
+    marks = {ORDERS.name: fingerprints.fingerprint(again)}
+    found = classify.compare(
+        [concept], [again], marks, {}, {ORDERS.name: [moved]}
+    )
+    assert kinds(found) == ["recreated"]
+    assert not compare([concept], [ORDERS])
+
+
+def test_weigh() -> None:
+    """Growth is no redefinition; moved codes, nulls or scale are."""
+    grown = dataclasses.replace(
+        STATUS, rows=200, nulls=20, digest="b", codes=(("x", 120), ("y", 60))
+    )
+    assert not classify.weigh(STATUS, grown)
+    assert not classify.weigh(STATUS, STATUS)
+    nulls = dataclasses.replace(grown, nulls=100)
+    assert classify.weigh(STATUS, nulls) == "nulls moved"
+    gone = dataclasses.replace(grown, codes=(("x", 120), ("z", 60)))
+    assert classify.weigh(STATUS, gone) == "codes moved"
+    shifted = dataclasses.replace(grown, codes=(("x", 60), ("y", 120)))
+    assert classify.weigh(STATUS, shifted) == "codes moved"
+    uncoded = dataclasses.replace(grown, codes=())
+    assert classify.weigh(STATUS, uncoded) == "codes moved"
+    amount = values.Sketch("amount", 100, 0, 90, "a", 1.0, 11.0)
+    larger = dataclasses.replace(amount, rows=120, digest="b", high=13.0)
+    assert not classify.weigh(amount, larger)
+    cents = dataclasses.replace(larger, low=100.0, high=1100.0)
+    assert classify.weigh(amount, cents) == "scale changed"
+    flat = dataclasses.replace(larger, low=5.0, high=5.0)
+    assert not classify.weigh(amount, flat)
+    assert not classify.rescaled(STATUS, grown)
+
+
+def test_redefinitions() -> None:
+    """Only columns sketched both before and now are compared."""
+    moved = dataclasses.replace(STATUS, digest="b")
+    renamed = dataclasses.replace(moved, column="state")
+    assert classify.redefinitions({"status": STATUS}, [moved, renamed]) == [
+        ("status", "rewritten in place")
+    ]
+    assert classify.share(1, 0) == 0.0

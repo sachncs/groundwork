@@ -2,7 +2,8 @@
 """Watcher: reconciling the bundle with the sources it describes.
 
 A reconcile surveys each source, fingerprints what it holds,
-re-checks the claims that are due, classifies every change, finds
+re-checks the claims that are due, sketches again the columns whose
+concepts record sketches and are due, classifies every change, finds
 who depends on it and routes it to a lane. The fact lane writes
 through the bundle; the review lane's proposals are collected for a
 person. Each reconcile adds a dated entry to log.md and keeps its
@@ -38,6 +39,7 @@ import pathlib
 from collections.abc import Callable, Mapping, Sequence
 
 from groundwork.bundle import bundle
+from groundwork.bundle import sketches
 from groundwork.core import errors
 from groundwork.core import lineage
 from groundwork.core import seams
@@ -286,8 +288,10 @@ class Watcher:
     ) -> Survey:
         """Surveys, fingerprints, profiles and classifies one source.
 
-        Claims are re-checked only for concepts whose lease is due,
-        so a renewal always follows a fresh check.
+        Claims are re-checked, and recorded sketches taken again,
+        only for concepts whose lease is due, so a renewal always
+        follows a fresh check. A source that cannot sketch is never
+        asked to.
 
         Args:
             source: The source.
@@ -303,6 +307,7 @@ class Watcher:
         marks = {entry.name: source.fingerprint(entry) for entry in assets}
         bound = []
         profiles: dict[str, values.Profile] = {}
+        sketched: dict[str, Sequence[values.Sketch]] = {}
         confirmed = []
         for concept in concepts:
             binding = concept.binding
@@ -315,11 +320,17 @@ class Watcher:
             ):
                 continue
             confirmed.append(concept.path)
+            if not leases.due(concept, now):
+                continue
+            held = present[binding.name]
             due = claims(concept)
-            if due and leases.due(concept, now):
-                held = present[binding.name]
+            if due:
                 profiles[binding.name] = source.profile(held, due)
-        found = classify.compare(bound, assets, marks, profiles)
+            if sketches.recorded(concept) and isinstance(
+                source, seams.Sketcher
+            ):
+                sketched[binding.name] = source.sketch(held)
+        found = classify.compare(bound, assets, marks, profiles, sketched)
         if asset is not None:
             found = tuple(
                 change

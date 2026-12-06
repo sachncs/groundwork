@@ -6,9 +6,9 @@ reviewed: a schema table gains added or retyped columns, a removed
 asset's concept is deprecated, and a broken claim makes its concept
 stale at once. Everything else goes to the review lane as a proposal:
 anything touching a human-reviewed concept, deletions, renames,
-joins, metrics, re-drafted text and broken claims. A broken claim is
-in both lanes: the fact lane marks the concept stale, and a reviewer
-is asked to fix or drop the claim.
+joins, metrics, re-drafted text, redefined columns and broken
+claims. A broken claim is in both lanes: the fact lane marks the
+concept stale, and a reviewer is asked to fix or drop the claim.
 
 Only an edit that rewrites the body moves generated. A deprecation,
 a stale mark or a recorded fingerprint is trivial and never does, so
@@ -46,7 +46,12 @@ REVIEW = "review"
 PRODUCER = "groundwork/watch"
 METRIC = "Attested Computation"
 REVIEWED = frozenset(
-    (changes.Kind.ADDED, changes.Kind.RENAMED, changes.Kind.MEANING)
+    (
+        changes.Kind.ADDED,
+        changes.Kind.RENAMED,
+        changes.Kind.MEANING,
+        changes.Kind.REDEFINED,
+    )
 )
 
 
@@ -236,6 +241,9 @@ def propose(
             f"{claim.kind} on {claim.column}" for claim in change.claims
         )
         text += f" Fix or drop the claims: {broken}."
+    if change.columns:
+        named = ", ".join(change.columns)
+        text += f" Check what the values of {named} now mean."
     if dependents:
         text += " Affects " + ", ".join(dependents) + "."
     return text

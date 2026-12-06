@@ -10,9 +10,11 @@ import tempfile
 import pytest
 
 from groundwork.bundle import bundle
+from groundwork.bundle import sketches
 from groundwork.bundle import trust
 from groundwork.core import errors
 from groundwork.core import values
+from groundwork.watch import changes
 from groundwork.watch import schema
 from groundwork.watch import watcher
 from tests.watch import fakes
@@ -221,6 +223,41 @@ def test_claims() -> None:
     )
     odd = values.Concept(path="x", kind="T", extensions={watcher.CLAIMS: 1})
     assert not watcher.claims(odd)
+
+
+def test_redefined() -> None:
+    """A column whose values moved is proposed, with what reads it."""
+    before = values.Sketch("id", 3, 0, 3, "a")
+    listed = sketches.record([before])
+    orders = dataclasses.replace(
+        fakes.bound("sales/orders", ORDERS, sketches=listed),
+        body=schema.update("# Orders\n", ORDERS.columns),
+    )
+    customers = dataclasses.replace(
+        fakes.bound("sales/customers", CUSTOMERS, sketches=listed),
+        lease=fakes.NOW + 5 * DAY,
+    )
+    source = fakes.Sketching(ORDERS, CUSTOMERS)
+    source.sketches[ORDERS.name] = (dataclasses.replace(before, digest="b"),)
+    plain = fakes.Fake(ORDERS, CUSTOMERS)
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        shelf = bundle.Bundle(root)
+        shelf.publish([orders, customers])
+        report = watcher.Watcher(
+            [source], shelf, lambda: fakes.NOW, questions=QUESTIONS
+        ).reconcile()
+        kept = shelf.read("sales/orders")
+        quiet = watcher.Watcher([plain], shelf, lambda: fakes.NOW).reconcile()
+    [change] = report.changes
+    assert change.kind is changes.Kind.REDEFINED
+    assert change.columns == ("id",)
+    assert "id rewritten in place" in change.detail
+    assert source.sketched == [ORDERS.name]
+    assert report.dependents[0].questions == ("top",)
+    assert report.dependents[0].columns == ("acme.sales.orders.id",)
+    assert "values of id now mean" in report.proposals[0]
+    assert kept.lease is None and not quiet.changes
 
 
 def test_unknown() -> None:

@@ -37,12 +37,14 @@ Every command takes `--config` (default `groundwork.yaml`). Exit codes: `0` on s
 - **group behind run.invoker**: the server's own tokens. The server does not exchange Google sign-ins outside user mode, so only clients handed a token (such as the evaluation harness) can call it.
 - **service**: `server.development.principal` for every request, and only with `server.development.enabled: true`; otherwise every request is refused.
 
-**watch.** A reconcile surveys each source, fingerprints what it holds, re-checks the claims that are due, classifies each change, finds every concept, metric and evaluation question that depends on it, and routes it:
+**watch.** A reconcile surveys each source, fingerprints what it holds, re-checks the claims that are due, sketches again the columns of tables whose concepts record sketches and are due (see `sketch` in [configuration](configuration.md#sources)), classifies each change, finds every concept, metric and evaluation question that depends on it, and routes it:
 
 | Lane | Gets | Effect |
 |---|---|---|
 | Fact | Added or retyped columns, a removed asset, a broken claim, on concepts no person has reviewed | Written to the bundle at once. A removed asset's concept is deprecated; a broken claim marks its concept stale. |
-| Review | Anything touching a human-reviewed concept, deletions, renames, joins, metrics, re-drafted text, broken claims | Printed as a proposal for a person. |
+| Review | Anything touching a human-reviewed concept, deletions, renames, joins, metrics, re-drafted text, redefined columns, broken claims | Printed as a proposal for a person. |
+
+A column is redefined when it keeps its name but its values move. With the table's row count unchanged, any change to the values counts, since they were rewritten in place. Once rows were added or removed, only a move growth would not make counts: a recorded code gone, a code's or the nulls' share of rows moving by more than a tenth, or the range of numbers growing or shrinking tenfold. Its impact is every statement whose lineage reads the column.
 
 `--asset A` reconciles only the asset `A` (a fully qualified name, such as `acme.sales.orders`): every source is surveyed, so a rename is still recognized, but only changes to that asset are routed. It cannot be combined with a source name, and it reads no drift lines. The state file records it under `triggered`, not as a full reconcile.
 
