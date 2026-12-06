@@ -406,14 +406,17 @@ class Harness:
         Returns:
             Each concept with any weight, or any weighed table or
             column, best first: its own weight plus the weight of
-            what its largest form covers; ties by ID.
+            what its largest form covers, summed exactly so the
+            order a set yields them in never moves a score; ties by
+            ID.
         """
         weights = tally.weights
         scores = {}
         for path in self.search.concepts:
             covered = self.covers(path)
-            score = weights.get(path, 0.0) + sum(
-                weights.get(name, 0.0) for name in covered
+            score = math.fsum(
+                [weights.get(path, 0.0)]
+                + [weights.get(name, 0.0) for name in covered]
             )
             if score > 0:
                 scores[path] = score
