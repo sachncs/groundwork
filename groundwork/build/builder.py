@@ -23,6 +23,11 @@ When the history comes with a check, each shape is checked first:
 one whose names do not resolve is a failure and is not drafted.
 Without a check, shapes are drafted and reported as unchecked.
 
+A source can also opt in to sketches: each table's concept records a
+summary of every column's values, from a source that can sketch, so
+watch can tell later when a column keeps its name but changes what
+it holds. Sensitive columns and restricted tables are never sketched.
+
 Definitions can also be discovered with no model, as two steps each
 source switches on by itself. Mining reads past questions with their
 SQL, lifts out the subsets, paths and derived values they share, and
@@ -77,6 +82,7 @@ from groundwork.build import mining
 from groundwork.bundle import bundle as bundles
 from groundwork.bundle import definition
 from groundwork.bundle import okf
+from groundwork.bundle import sketches
 from groundwork.bundle import trust
 from groundwork.bundle import validation
 from groundwork.core import errors
@@ -107,8 +113,8 @@ class Failure:
         source: The source's name, or the pack's for a pack step.
         asset: The asset's name, or empty for a source-wide step. For
             a pack step, the concept ID, or empty for the whole pack.
-        step: "survey", "draft", "joins", "history", "metrics",
-            "discovery", "publish" or "packs".
+        step: "survey", "draft", "sketch", "joins", "history",
+            "metrics", "discovery", "publish" or "packs".
         message: What went wrong, for people.
     """
 
@@ -329,11 +335,14 @@ class Steps:
         dictionary: True to propose definitions from its data
             dictionary, value profiles and keys, with no model and
             no query history.
+        sketch: True to record a sketch of every column's values in
+            each table's concept, when the source can sketch.
     """
 
     history: History | None = None
     past: Callable[[], Sequence[mining.Entry]] | None = None
     dictionary: bool = False
+    sketch: bool = False
 
 
 class Builder:
@@ -515,8 +524,9 @@ class Builder:
     ) -> None:
         """Drafts one asset's concept with its binding and joins.
 
-        The draft and the joins see the columns the packs' rules mark
-        sensitive; the binding's fingerprint is the source's own.
+        The draft, the joins and the sketches see the columns the
+        packs' rules mark sensitive; the binding's fingerprint is the
+        source's own.
 
         Args:
             source: The source that holds the asset.
@@ -541,6 +551,7 @@ class Builder:
                 Failure(source.name, asset.name, "draft", describe(failure))
             )
             return
+        concept = self.sketch(source, asset, concept, tally)
         try:
             outcome = self.joiner(source).join(
                 self.drafter.mark(asset), assets
@@ -567,6 +578,48 @@ class Builder:
                 },
             )
         tally.concepts.append(concept)
+
+    def sketch(
+        self,
+        source: seams.Source,
+        asset: values.Asset,
+        concept: values.Concept,
+        tally: Tally,
+    ) -> values.Concept:
+        """Records the sketches of an asset's columns in its concept.
+
+        Args:
+            source: The source that holds the asset.
+            asset: The asset, as the source surveyed it.
+            concept: Its drafted concept.
+            tally: The running record; a failure is added to it.
+
+        Returns:
+            The concept with its sketches, or as it was when the
+            source did not opt in, cannot sketch, sketched nothing
+            or failed.
+        """
+        if not self.optional(source).sketch:
+            return concept
+        if not isinstance(source, seams.Sketcher):
+            return concept
+        try:
+            found = source.sketch(self.drafter.mark(asset))
+        except Exception as failure:
+            # The concept is still written, without sketches.
+            tally.failures.append(
+                Failure(source.name, asset.name, "sketch", describe(failure))
+            )
+            return concept
+        if not found:
+            return concept
+        return dataclasses.replace(
+            concept,
+            extensions={
+                **concept.extensions,
+                sketches.KEY: sketches.record(found),
+            },
+        )
 
     def settle(
         self, tally: Tally, existing: Mapping[str, values.Concept]

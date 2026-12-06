@@ -16,6 +16,7 @@ from groundwork.build import joins
 from groundwork.build import mining
 from groundwork.bundle import bundle
 from groundwork.bundle import definition
+from groundwork.bundle import sketches
 from groundwork.bundle import validation
 from groundwork.core import errors
 from groundwork.core import seams
@@ -751,3 +752,61 @@ def test_taken(monkeypatch: pytest.MonkeyPatch) -> None:
         assert {failure.message for failure in report.failures} == {
             "bigquery/customers repeats"
         }
+
+
+class Unsketched(sqlite.Sqlite):
+    """A SQLite source whose sketch breaks outside the error family."""
+
+    def sketch(self, asset: values.Asset) -> list[values.Sketch]:
+        """Breaks.
+
+        Args:
+            asset: The table.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError(f"cannot sketch {asset.name}")
+
+
+def test_sketched() -> None:
+    """Tables record their columns' sketches, never a sensitive one."""
+    with tempfile.TemporaryDirectory() as folder:
+        home = pathlib.Path(folder)
+        source = shop(home)
+        steps = builder.Steps(sketch=True)
+        report = discovering(home / "on", source, steps).build()
+        customers = bundle.Bundle(home / "on").read("bigquery/customers")
+        recorded = sketches.recorded(customers)
+        assert report.clean()
+        assert "pan" not in recorded and "name" in recorded
+        assert recorded["status"].distinct == 2
+        report = discovering(home / "off", source, builder.Steps()).build()
+        plain = bundle.Bundle(home / "off").read("bigquery/customers")
+        assert sketches.KEY not in plain.extensions
+        broken = Unsketched("shop", str(home / "shop.sqlite"))
+        report = discovering(home / "broken", broken, steps).build()
+        kept = bundle.Bundle(home / "broken").read("bigquery/customers")
+        assert "sketch" in {failure.step for failure in report.failures}
+        assert sketches.KEY not in kept.extensions
+
+
+def test_unsketchable() -> None:
+    """A source that cannot sketch is never asked to."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        source = fakes.Warehouse(fakes.sales())
+        built = builder.Builder(
+            [source],
+            drafts.Drafter(fakes.Scribe(), "groundwork", fakes.clock),
+            joins.Joiner,
+            bundle.Bundle(root),
+            validation.validate,
+            steps={source.name: builder.Steps(sketch=True)},
+        )
+        report = built.build()
+        assert report.clean()
+        assert all(
+            sketches.KEY not in concept.extensions
+            for concept in bundle.Bundle(root).load()
+        )
