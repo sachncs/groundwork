@@ -175,6 +175,7 @@ def test_redefined() -> None:
     assert change.kind is changes.Kind.REDEFINED
     assert change.columns == ("status",)
     assert change.detail == "values moved: status rewritten in place"
+    assert change.codes == (changes.Recoding("status", ("x", "y")),)
     again = dataclasses.replace(ORDERS, created=fakes.NOW)
     marks = {ORDERS.name: fingerprints.fingerprint(again)}
     found = classify.compare(
@@ -207,6 +208,26 @@ def test_weigh() -> None:
     flat = dataclasses.replace(larger, low=5.0, high=5.0)
     assert not classify.weigh(amount, flat)
     assert not classify.rescaled(STATUS, grown)
+
+
+def test_recoding() -> None:
+    """Codes keep their rows by count, or by share once rows moved."""
+    remapped = dataclasses.replace(
+        STATUS, digest="b", codes=(("x", 60), ("z", 30))
+    )
+    assert classify.recoding(STATUS, remapped) == changes.Recoding(
+        "status", ("x",), ("y", "z")
+    )
+    grown = dataclasses.replace(
+        STATUS, rows=200, nulls=20, codes=(("x", 125), ("y", 55))
+    )
+    assert classify.recoding(STATUS, grown) == changes.Recoding(
+        "status", ("x", "y")
+    )
+    nulls = dataclasses.replace(remapped, nulls=11)
+    assert classify.recoding(STATUS, nulls) is None
+    uncoded = dataclasses.replace(remapped, codes=())
+    assert classify.recoding(STATUS, uncoded) is None
 
 
 def test_redefinitions() -> None:
