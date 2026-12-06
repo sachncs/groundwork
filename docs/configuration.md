@@ -100,6 +100,7 @@ Each entry is one source. Each kind uses only its own keys; the others keep thei
 | `datasets` | list of text | `[]` | bigquery | Datasets to survey. |
 | `history` | block | see below | all | Query history, off by default. |
 | `discover` | list of `history`, `dictionary` | `[]` | all | The steps that discover definitions with no model. `history` mines the past questions in `history.path`; `dictionary` proposes definitions from the data dictionary, value profiles and keys. Each is switched on by itself. |
+| `sketch` | true/false | `false` | all | Record, at build, a sketch of every column's values in each table's concept: the row and null counts, how many distinct values there are with a hash of them all, the bounds of numbers and, for a column of few values, each value's short hash with its count. Watch sketches the table again when the concept's lease is due, and proposes a column whose values moved under an unchanged name as redefined. Only a source that can sketch (`sqlite`) does; sensitive columns and restricted tables never are. Sketching reads every value. |
 | `project` | text | none | logs | Required for logs. The project whose logs are read. |
 | `logs` | list of text | `[]` | logs | Log names to bind. Empty binds every log. |
 | `bucket` | text | none | storage | The bucket that relative prefixes sit in. |
