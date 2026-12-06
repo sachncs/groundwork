@@ -120,6 +120,23 @@ def test_harness(bench: Bench) -> None:
         scoring.rank("x", bare, "harness")
 
 
+def test_fair(bench: Bench) -> None:
+    """Words no arm can place rank and show nothing, in every arm.
+
+    Args:
+        bench: Both arms and the gold.
+    """
+    nonsense = "zzqx wibble frobnicate"
+    for shelf, arm in (
+        (bench.table, shelves.TABLE),
+        (bench.span, shelves.BRIDGE),
+        (bench.span, shelves.HARNESS),
+    ):
+        assert not scoring.rank(nonsense, shelf, arm)
+        for budget in scoring.BUDGETS:
+            assert not scoring.show(nonsense, shelf, arm, budget)
+
+
 def test_covers(bench: Bench) -> None:
     """Definitions cover their lineage, tables every column, else none.
 

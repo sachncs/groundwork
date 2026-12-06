@@ -137,14 +137,19 @@ def test_budget() -> None:
 
 
 def test_quiet() -> None:
-    """A question no step can place still fills from the tables."""
+    """A question no step can place gathers and ranks nothing."""
     gathering = made().gather("zzz qqq", 1000)
     assert [step.found for step in gathering.steps[1:3]] == [(), ()]
-    assert {note.path for note in gathering.notes} == {
-        "shop/orders",
-        "shop/customers",
-        "shop/audits",
-    }
+    assert not gathering.notes
+    assert not gathering.ranked
+
+
+def test_found() -> None:
+    """Only what the steps reached is ranked or shown, at any budget."""
+    gathering = made().gather("Which customers live in Lisbon?", 5000)
+    assert "shop/audits" not in gathering.ranked
+    assert "shop/audits" not in {note.path for note in gathering.notes}
+    assert "shop/customers" in gathering.ranked
     alone = harness.Harness(CONCEPTS[:1], ASSETS[1:2])
     assert alone.lookup.index == {}
     assert alone.covers("nowhere") == frozenset()
