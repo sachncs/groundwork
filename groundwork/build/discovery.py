@@ -84,6 +84,9 @@ class Finding:
             makes them alternatives.
         uses: How many past queries used it; 0 when it was not
             found in query history.
+        support: How many distinct past queries used it, a query
+            asked twice counted once; 0 when it was not found in
+            query history.
         questions: The past questions that used it, in order.
         origin: "history" or "dictionary".
         note: A sentence for people on what backs the finding,
@@ -97,6 +100,7 @@ class Finding:
     questions: tuple[str, ...] = ()
     origin: str = HISTORY
     note: str = ""
+    support: int = 0
 
 
 def label(unit: units.Unit) -> str:
@@ -172,12 +176,16 @@ def provenance(finding: Finding) -> str:
         finding: The finding.
 
     Returns:
-        A paragraph citing how many past queries used it, or that it
-        was proposed from the data dictionary, with its note.
+        A paragraph citing how many past queries used it and how
+        many of them are distinct, or that it was proposed from the
+        data dictionary, with its note.
     """
     if finding.origin == HISTORY:
         plural = "query" if finding.uses == 1 else "queries"
-        said = f"Used by {finding.uses} past {plural} in query history."
+        said = f"Used by {finding.uses} past {plural} in query history"
+        if finding.support != finding.uses:
+            said += f", {finding.support} of them distinct"
+        said += "."
     else:
         said = "Proposed from the data dictionary, with no query history."
     if finding.note:
@@ -274,13 +282,14 @@ def record(finding: Finding) -> dict[str, object]:
         finding: The finding.
 
     Returns:
-        Its kind, origin, uses and phrase, and its terms and note
-        when it has them, as YAML-native values.
+        Its kind, origin, uses, support and phrase, and its terms
+        and note when it has them, as YAML-native values.
     """
     written: dict[str, object] = {
         "kind": finding.unit.kind,
         "origin": finding.origin,
         "uses": finding.uses,
+        "support": finding.support,
         "phrase": phrase(finding),
     }
     if finding.terms:
@@ -299,7 +308,8 @@ def trace(
     """Keeps each distinct unit once, with its traced lineage.
 
     A unit found more than once keeps the finding with the most
-    uses; a unit whose SQL does not trace is dropped.
+    support, then the most uses; a unit whose SQL does not trace is
+    dropped.
 
     Args:
         findings: The findings, in any order.
@@ -309,12 +319,18 @@ def trace(
 
     Returns:
         Each kept finding with the lineage extension recorded for
-        its SQL, the most used first, then by kind and SQL.
+        its SQL, the best supported first, then the most used, then
+        by kind and SQL.
     """
     chosen: dict[tuple[str, str], Finding] = {}
     for finding in sorted(
         findings,
-        key=lambda found: (-found.uses, found.unit.kind, found.unit.sql),
+        key=lambda found: (
+            -found.support,
+            -found.uses,
+            found.unit.kind,
+            found.unit.sql,
+        ),
     ):
         chosen.setdefault((finding.unit.kind, finding.unit.sql), finding)
     traced = []
@@ -380,7 +396,7 @@ def draft(
 
     Returns:
         One DRAFT Attested Computation per distinct unit whose SQL
-        traces, the most used first. Findings that share a title
+        traces, the best supported first. Findings that share a title
         phrase or a term list each other as alternatives.
     """
     traced = trace(findings, source, dialect, catalog)

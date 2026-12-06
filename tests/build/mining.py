@@ -59,6 +59,7 @@ def test_groups() -> None:
     )
     active = mined["customers.status = 1"]
     assert active.uses == 2
+    assert active.support == 2
     assert active.phrases[0] == "active customers"
     assert active.terms == ("active customers",)
     assert active.questions == (
@@ -66,6 +67,20 @@ def test_groups() -> None:
         "Names of active customers",
     )
     assert active.origin == "history"
+
+
+def test_support() -> None:
+    """A query asked twice supports a unit once."""
+    asked = Entry(
+        "How many active customers are there?",
+        "SELECT COUNT(*) FROM customers WHERE status = 1",
+    )
+    again = Entry(
+        asked.question, "select count(*)  from customers" " where status = 1"
+    )
+    mined = found(asked, again)
+    active = mined["customers.status = 1"]
+    assert (active.uses, active.support) == (2, 1)
 
 
 def test_focus() -> None:

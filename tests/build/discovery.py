@@ -57,8 +57,9 @@ def test_concept() -> None:
         ACTIVE,
         ("active customers", "active", "status"),
         terms=("active customers",),
-        uses=2,
+        uses=3,
         questions=("How many active customers?", "Name them."),
+        support=2,
     )
     (concept,) = draft(finding).values()
     assert concept.path == "definitions/shop/active-customers"
@@ -77,7 +78,8 @@ def test_concept() -> None:
     assert concept.extensions[discovery.EXTENSION] == {
         "kind": "subset",
         "origin": "history",
-        "uses": 2,
+        "uses": 3,
+        "support": 2,
         "phrase": "active customers",
         "terms": ["active customers"],
     }
@@ -85,7 +87,10 @@ def test_concept() -> None:
     recorded = definition.recorded(concept)
     assert recorded is not None and recorded.filtered == ("customers.status",)
     assert definition.origin(concept) == "shop"
-    assert "Used by 2 past queries in query history." in concept.body
+    assert (
+        "Used by 3 past queries in query history, 2 of them distinct."
+        in concept.body
+    )
     assert "- How many active customers?" in concept.body
     assert "```sql\nSELECT * FROM customers" in concept.body
 

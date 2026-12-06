@@ -388,11 +388,11 @@ def distinguish(
 ) -> list[discovery.Finding]:
     """Keeps two findings from sharing a title by accident.
 
-    Findings are taken the most used first. One whose best phrase an
-    earlier finding already holds as its title takes its next free
-    phrase instead, or its unit's label when none is free, unless
-    the phrase is one of its terms: a term two units share makes
-    them alternatives, never a renaming.
+    Findings are taken the best supported first. One whose best
+    phrase an earlier finding already holds as its title takes its
+    next free phrase instead, or its unit's label when none is free,
+    unless the phrase is one of its terms: a term two units share
+    makes them alternatives, never a renaming.
 
     Args:
         found: The findings, each with its phrases ranked.
@@ -406,6 +406,7 @@ def distinguish(
     for position in sorted(
         range(len(found)),
         key=lambda at: (
+            -found[at].support,
             -found[at].uses,
             found[at].unit.kind,
             found[at].unit.sql,
@@ -431,6 +432,19 @@ def distinguish(
     return settled
 
 
+def distinct(used: Iterable[Entry]) -> int:
+    """Counts the distinct queries among past queries.
+
+    Args:
+        used: The past queries.
+
+    Returns:
+        How many distinct statements they hold, ignoring case and
+        spacing, so a query asked twice counts once.
+    """
+    return len({" ".join(entry.sql.casefold().split()) for entry in used})
+
+
 def mine(
     entries: Iterable[Entry],
     catalog: Mapping[str, Iterable[str]],
@@ -450,8 +464,8 @@ def mine(
 
     Returns:
         One finding per distinct unit, in the order first seen, with
-        its phrases, terms, uses and questions. SQL that does not
-        trace against the catalog is skipped.
+        its phrases, terms, uses, support and questions. SQL that
+        does not trace against the catalog is skipped.
     """
     groups: dict[tuple[str, str], tuple[units.Unit, list[Entry]]] = {}
     for entry in entries:
@@ -485,6 +499,7 @@ def mine(
                     ),
                     terms=tuple(sorted(defined)),
                     uses=len(used),
+                    support=distinct(used),
                     questions=tuple(
                         dict.fromkeys(
                             entry.question for entry in used if entry.question
