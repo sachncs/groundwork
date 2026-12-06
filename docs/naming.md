@@ -68,6 +68,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `binding` | the link from a concept to its asset |
 | `fingerprint` | the hash that detects change |
 | `drift` | a sign, seen at runtime, that a source no longer matches the bundle |
+| `sketch` | a summary of one column's values (row and null counts, distinct values and their hash, numbers' bounds), recorded so watch can see the column redefined |
 | `lineage` | the table columns a SQL statement reads, by the part each plays |
 | `unit` | a reusable piece of a statement (a subset, join path, derived value or aggregate) written as a query of its own |
 | `finding` | a unit found without a model, with the phrases people use for it |
@@ -136,6 +137,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `deploy` | ship a release |
 | `reconcile` | compare sources with the bundle |
 | `fingerprint` | compute a fingerprint |
+| `sketch` | summarize the values each column of a table holds |
 | `authorize` | decide access |
 | `refuse` | decline to answer |
 

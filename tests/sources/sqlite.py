@@ -1,6 +1,7 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 """Tests: the SQLite source, on a small database built per test."""
 
+import dataclasses
 import datetime
 import os
 import pathlib
@@ -13,6 +14,7 @@ import pytest
 from groundwork.core import errors
 from groundwork.core import values
 from groundwork.sources import sqlite
+from tests.conformance import sketchers
 from tests.conformance import sources
 
 SCHEMA = """
@@ -137,6 +139,19 @@ def test_conformance(file: pathlib.Path) -> None:
     ]
     source = sqlite.Sqlite("shop", file)
     sources.verify(source, CREDENTIALS, writes)
+    surveyed = source.survey()
+    marked = [
+        dataclasses.replace(
+            found,
+            columns=tuple(
+                dataclasses.replace(column, sensitive=column.name == "name")
+                for column in found.columns
+            ),
+        )
+        for found in surveyed
+    ]
+    restricted = dataclasses.replace(surveyed[0], restricted=True)
+    sketchers.verify(source, [*marked, restricted])
     rows = sqlite3.connect(file).execute("SELECT COUNT(*) FROM orders")
     assert rows.fetchone() == (3,)
 
@@ -443,6 +458,62 @@ def test_claims(file: pathlib.Path) -> None:
     gone = values.Asset(source="shop", name="gone", kind="table")
     with pytest.raises(errors.Drift):
         source.profile(gone, [])
+
+
+def test_sketch(file: pathlib.Path) -> None:
+    """Each column of a table is sketched; views are not.
+
+    Args:
+        file: The database file.
+    """
+    source = sqlite.Sqlite("shop", file)
+    orders = asset(source, "orders")
+    found = {sketch.column: sketch for sketch in source.sketch(orders)}
+    assert list(found) == ["id", "customer", "status", "amount", "placed"]
+    status = found["status"]
+    assert (status.rows, status.nulls, status.distinct) == (3, 0, 2)
+    assert [count for _, count in status.codes] == [2, 1]
+    assert status.low is None and status.high is None
+    amount = found["amount"]
+    assert (amount.low, amount.high) == (4.0, 10.5)
+    assert found["placed"].nulls == 1
+    assert not source.sketch(asset(source, "totals"))
+    connection = sqlite3.connect(file)
+    connection.execute("UPDATE orders SET status = 'shut' WHERE id = 2")
+    connection.commit()
+    connection.close()
+    moved = {sketch.column: sketch for sketch in source.sketch(orders)}
+    assert moved["status"].digest != status.digest
+    assert moved["status"].codes != status.codes
+    assert moved["amount"] == amount
+
+
+def test_summarize() -> None:
+    """Many values keep no codes, and mixed values keep no bounds."""
+    many = sqlite.summarize("n", [(number, 1) for number in range(30)])
+    assert many.distinct == 30 and not many.codes
+    assert (many.low, many.high) == (0.0, 29.0)
+    mixed = sqlite.summarize("m", [(None, 2), (1, 1), ("1", 1)])
+    assert (mixed.rows, mixed.nulls, mixed.distinct) == (4, 2, 2)
+    assert mixed.low is None and len(set(mixed.codes)) == 2
+    assert not sqlite.summarize("e", []).rows
+
+
+def test_unsketched(file: pathlib.Path) -> None:
+    """A table gone since the survey drifts.
+
+    Args:
+        file: The database file.
+    """
+    source = sqlite.Sqlite("shop", file)
+    orders = asset(source, "orders")
+    connection = sqlite3.connect(file)
+    connection.execute("DROP VIEW totals")
+    connection.execute("DROP TABLE orders")
+    connection.commit()
+    connection.close()
+    with pytest.raises(errors.Drift):
+        source.sketch(orders)
 
 
 def test_moment() -> None:
