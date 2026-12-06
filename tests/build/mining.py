@@ -1,6 +1,7 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 """Tests: definitions mined from past questions and their SQL."""
 
+import dataclasses
 import json
 import pathlib
 import tempfile
@@ -117,6 +118,13 @@ def test_admit() -> None:
         "customers.city = 'Paris'"
     ]
     assert not mining.confirmed(mined["customers.status = 0"], {})
+    city = mined["customers.city = 'Paris'"]
+    told = {"customers.city": "The cities customers live in; Paris"}
+    assert "paris" in city.phrases[0] and not city.terms
+    assert not mining.confirmed(city, told)
+    named = dataclasses.replace(city, terms=("cities",))
+    assert not mining.confirmed(named, told)
+    assert mining.confirmed(dataclasses.replace(city, terms=("live",)), told)
 
 
 def test_stem() -> None:
@@ -124,6 +132,8 @@ def test_stem() -> None:
     assert mining.stem("customers") == "customer"
     assert mining.stem("bus") == "bus"
     assert mining.stem("class") == "class"
+    assert mining.stem("cities") == "city"
+    assert mining.stem("city") == "city"
 
 
 def test_focus() -> None:

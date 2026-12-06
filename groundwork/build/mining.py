@@ -21,8 +21,8 @@ One past query is one person's choice, and a definition mined from
 it alone is as likely noise as knowledge. admit lets a finding stand
 as a definition only when at least two distinct past queries use it,
 or when the data dictionary confirms it: the description of a column
-it reads names a word of its terms or title that the column's and
-table's own names do not. A finding not admitted is held back, not
+it reads names a word of a term evidence defines it as, one that the
+column's and table's own names do not. A finding not admitted is held back, not
 thrown away.
 
 read takes the past questions from a file of JSON objects, one per
@@ -531,12 +531,15 @@ def stem(word: str) -> str:
         word: A lowercase word.
 
     Returns:
-        The word without a trailing "s" when it is longer than three
-        letters and does not end in "ss"; else the word.
+        For a word longer than three letters, "ies" written "y", or
+        else a trailing "s" dropped unless it ends in "ss"; any other
+        word as it is.
     """
-    if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
-        return word[:-1]
-    return word
+    if len(word) <= 3 or word.endswith("ss"):
+        return word
+    if word.endswith("ies"):
+        return word[:-3] + "y"
+    return word.removesuffix("s")
 
 
 def confirmed(
@@ -550,15 +553,18 @@ def confirmed(
             documented values included.
 
     Returns:
-        True when a word of its terms or title, other than a common
-        word or a word of its tables' and columns' names, is a word
-        of the description of a column it reads.
+        True when a word of a term evidence defines it as, other
+        than a common word or a word of its tables' and columns'
+        names, is a word of the description of a column it reads.
+        Words are compared without their plural endings.
     """
     names, _ = vocabulary(finding.unit)
-    spoken = set()
-    for name in (*finding.terms, *finding.phrases[:1]):
-        spoken.update(WORD.findall(name.lower()))
-    wanted = {stem(word) for word in spoken - STOP - names}
+    spoken = {
+        word for name in finding.terms for word in WORD.findall(name.lower())
+    }
+    wanted = {stem(word) for word in spoken - STOP} - {
+        stem(word) for word in names
+    }
     told = {
         stem(word)
         for column in finding.unit.columns
