@@ -91,6 +91,9 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `decoy` | a column added to a copy of a database only to make retrieval harder |
 | `hint` | a held-out question's note on what its phrases refer to or how a figure is computed |
 | `novel` | said of a held-out question no past query is near |
+| `literal` | what a question names exactly: a quoted phrase, a run of capitalized words, a date |
+| `lookup` | the index of the values a source's text columns hold, read from the data dictionary and a sample of the source |
+| `route` | the shortest join path that connects some tables |
 | `memo` | a model's reply kept on disk, so a rerun asks the model nothing twice |
 | `determinism` | the share of prompts a model, asked again, answers with the identical reply |
 | `trial` | one question × arm × run |
@@ -116,6 +119,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `validate` | check against the OKF spec |
 | `index` | build the search index |
 | `search` | find concepts |
+| `expand` | follow a concept's links to the concepts they reach |
 | `answer` | respond to a question |
 | `query` | run read-only SQL or a log filter |
 | `trace` | follow a statement's columns back to their tables |
@@ -128,7 +132,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `locate` | find pages in a document |
 | `extract` | pull values from pages |
 | `normalize` | convert units, signs, periods |
-| `check` | apply validation rules |
+| `check` | apply validation rules; for a query, compile it against its source without reading a row |
 | `load` | write facts to BigQuery |
 | `stage` | create trials |
 | `rule` | judge a trial |
