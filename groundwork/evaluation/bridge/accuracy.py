@@ -12,10 +12,12 @@ JSON can hold, and render writes the same as Markdown:
   their bundle was built from, which under the ablated condition is
   every question;
 * accuracy by database, difficulty and shape;
-* paired comparisons, bridge and harness each against table and
-  against bare under each condition, each with its count, effect,
-  95% interval, minimum detectable effect and verdict (see power),
-  so a group too small to decide says so instead of failing;
+* paired comparisons, bridge, harness and agent each against table
+  and against bare under each condition, and the agent arm against
+  the harness and bridge arms under the same condition, each with
+  its count, effect, 95% interval, minimum detectable effect and
+  verdict (see power), so a group too small to decide says so
+  instead of failing;
 * the share of the gap to the evidence ceiling the bridge arm
   closes, (bridge - table) / (evidence - table), on the questions all
   three arms answered;
@@ -52,6 +54,7 @@ ALL = report.ALL
 GROUPS = report.GROUPS
 DIMENSIONS = ("database", "difficulty", "shape")
 SECONDS = (context.TABLE, context.BARE)
+RIVALS = ((solving.AGENT, context.HARNESS), (solving.AGENT, context.BRIDGE))
 JSON = "solve.json"
 MARKDOWN = "solve.md"
 CEILING = "evidence (ceiling)"
@@ -231,7 +234,11 @@ def pair(
 
 
 def comparisons(result: solving.Result) -> list[dict[str, object]]:
-    """Compares the bridge and harness arms with the table and bare.
+    """Compares the arms that read history with the others.
+
+    Each of the bridge, harness and agent arms is compared with the
+    table and bare arms under each condition, and the agent arm with
+    the harness and bridge arms under the same condition.
 
     Args:
         result: The solving result.
@@ -243,24 +250,28 @@ def comparisons(result: solving.Result) -> list[dict[str, object]]:
     split = runs(result.trials)
     found = []
     for mode in result.options.modes:
-        for first in solving.MINES:
+        matches = [
+            (first, arm, harness.NONE)
+            for first in solving.MINES
+            for arm in SECONDS
+        ]
+        matches += [(first, second, mode) for first, second in RIVALS]
+        for first, second, held in matches:
             mined = split.get((solving.ORIGINAL, first, mode), [])
-            for arm in SECONDS:
-                other = split.get((solving.ORIGINAL, arm, harness.NONE), [])
-                if not mined or not other:
-                    continue
-                for group in GROUPS:
-                    chosen = [
-                        trial for trial in mined if grouped(trial, group)
-                    ]
-                    found.append(
-                        {
-                            "first": f"{first} {mode}",
-                            "second": arm,
-                            "group": group,
-                        }
-                        | pair(chosen, other, result.options)
-                    )
+            other = split.get((solving.ORIGINAL, second, held), [])
+            if not mined or not other:
+                continue
+            named = second if held == harness.NONE else f"{second} {held}"
+            for group in GROUPS:
+                chosen = [trial for trial in mined if grouped(trial, group)]
+                found.append(
+                    {
+                        "first": f"{first} {mode}",
+                        "second": named,
+                        "group": group,
+                    }
+                    | pair(chosen, other, result.options)
+                )
     return found
 
 
@@ -382,7 +393,7 @@ def summarize(result: solving.Result) -> dict[str, object]:
 
     Returns:
         The summary: the run, the counts, every table and every
-        trial.
+        trial, with each tool call of an agent arm's trial.
     """
     options = result.options
     asked = {
@@ -398,6 +409,7 @@ def summarize(result: solving.Result) -> dict[str, object]:
             "databases": list(options.databases),
             "renamed": options.renamed,
             "budget": options.budget,
+            "steps": options.steps,
             "deadline": options.deadline,
             "limit": options.limit,
             "seed": options.seed,
@@ -436,6 +448,15 @@ def summarize(result: solving.Result) -> dict[str, object]:
                 "spent": trial.spent,
                 "sql": trial.sql,
                 "detail": trial.detail,
+                "trace": [
+                    {
+                        "tool": step.name,
+                        "given": step.given,
+                        "tokens": step.tokens,
+                        "note": step.note,
+                    }
+                    for step in trial.trace
+                ],
             }
             for trial in result.trials
         ],

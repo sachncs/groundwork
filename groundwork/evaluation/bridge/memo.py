@@ -5,9 +5,12 @@ A Memo stands in front of a writer. Each reply is stored in a file
 named by the SHA-256 of the model, the options that shape a reply
 (such as its provider, temperature and thinking switch), the prompt
 and the schema; asking the same again reads the file instead of the
-model. A long run can so be stopped at any point and started again,
-in as many chunks as needed, and only the prompts not yet answered
-reach the model.
+model. A reply to anything else asked of the same model, such as a
+turn of a conversation, is kept the same way through recall, by
+everything that shapes it: there, the whole conversation and the
+tools the model may call. A long run can so be stopped at any point
+and started again, in as many chunks as needed, and only the prompts
+not yet answered reach the model.
 
 Replies are never shared between models: each model keeps its own
 folder, every key holds the model's name, and a stored reply is
@@ -36,7 +39,7 @@ import json
 import os
 import pathlib
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from groundwork.core import seams
 
@@ -109,13 +112,21 @@ class Memo:
             The hexadecimal SHA-256 of the model, the options, the
             prompt and the schema.
         """
-        content = {
-            "model": self.name,
-            "options": self.options,
-            "prompt": prompt,
-            "schema": schema,
-        }
-        text = json.dumps(content, sort_keys=True, separators=(",", ":"))
+        return self.digest({"prompt": prompt, "schema": schema})
+
+    def digest(self, content: Mapping[str, object]) -> str:
+        """Names a reply by everything that shapes it.
+
+        Args:
+            content: What was asked, as JSON values; its keys must not
+                be "model" or "options".
+
+        Returns:
+            The hexadecimal SHA-256 of the model, the options and the
+            content, written as sorted, compact JSON.
+        """
+        whole = {"model": self.name, "options": self.options, **content}
+        text = json.dumps(whole, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     def write(
@@ -134,13 +145,50 @@ class Memo:
             groundwork.core.errors.Error: The model failed; nothing
                 is kept.
         """
-        name = self.key(prompt, schema)
+        return self.keep(
+            self.key(prompt, schema),
+            lambda: self.writer.write(prompt, schema),
+        )
+
+    def recall(
+        self, content: Mapping[str, object], ask: Callable[[], str]
+    ) -> str:
+        """Answers anything asked of the model from disk, or asks it.
+
+        Args:
+            content: Everything that shapes the reply, as JSON values,
+                such as a whole conversation and its tools.
+            ask: Asks the model and returns its reply as text.
+
+        Returns:
+            The reply.
+
+        Raises:
+            groundwork.core.errors.Error: The model failed; nothing
+                is kept.
+        """
+        return self.keep(self.digest(content), ask)
+
+    def keep(self, name: str, ask: Callable[[], str]) -> str:
+        """Reads a kept reply, or asks for it and keeps it.
+
+        Args:
+            name: The reply's key.
+            ask: Asks the model and returns its reply.
+
+        Returns:
+            The reply.
+
+        Raises:
+            groundwork.core.errors.Error: The model failed; nothing
+                is kept.
+        """
         file = self.root / name[:SPREAD] / f"{name}.json"
         kept = self.read(file)
         if kept is not None:
             self.hits += 1
             return kept
-        reply = self.writer.write(prompt, schema)
+        reply = ask()
         self.misses += 1
         file.parent.mkdir(parents=True, exist_ok=True)
         partial = file.with_suffix(f".{os.getpid()}.part")

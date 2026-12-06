@@ -1365,6 +1365,47 @@ def test_solve(
     assert run(folder, "solve", str(folder / "absent")) == 2
 
 
+def test_talk(
+    folder: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The agent arm talks through the speaker, then from kept turns.
+
+    Args:
+        folder: The working folder.
+        capsys: Captures the output.
+    """
+    root = bridge.make(folder / "corpus")
+    (folder / "groundwork.yaml").write_text(
+        "version: '0.5'\n"
+        "models:\n"
+        "  agent: {provider: litellm, model: ollama/solver}\n",
+        "utf-8",
+    )
+    moment = datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
+    explorer = solved.Explorer()
+    talking = wiring.Overrides(
+        clock=lambda: moment,
+        models=lambda chosen: solved.Solver(),
+        speaker=explorer,
+    )
+    asking = ["solve", str(root), "--arm", "agent", "--history", "none"]
+    assert run(folder, *asking, "--steps", "3", parts=talking) == 0
+    asked = len(explorer.seen)
+    capsys.readouterr()
+    again = [*asking, "--steps", "3", "--out", "agentagain"]
+    assert run(folder, *again, parts=talking) == 0
+    loaded = json.loads(
+        (folder / "agentagain" / "solve.json").read_text(encoding="utf-8")
+    )
+    assert loaded["options"]["steps"] == 3
+    traced = [trial for trial in loaded["trials"] if trial["trace"]]
+    assert traced and traced[0]["trace"][0]["tool"] == "search"
+    assert "4 replies from the cache, 0 from the model" in (
+        capsys.readouterr().out
+    )
+    assert len(explorer.seen) == asked + 1
+
+
 def test_smoke(
     folder: pathlib.Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

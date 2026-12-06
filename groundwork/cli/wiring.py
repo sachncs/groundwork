@@ -97,6 +97,7 @@ from groundwork.evaluation.arms import agent
 from groundwork.evaluation.arms import full
 from groundwork.evaluation.arms import managed
 from groundwork.evaluation.arms import stripped
+from groundwork.evaluation.bridge import speaker as speakers
 from groundwork.evaluation.families import generator
 from groundwork.evaluation.judges import access as cases
 from groundwork.evaluation.judges import attestation
@@ -238,6 +239,8 @@ class Overrides:
         drift: The source watch reads the server's drift lines
             through, instead of a Logs source over the service's
             stdout log.
+        speaker: Takes the solving model's turns with tools for the
+            agent arm of solve, instead of ADK on models.agent.
     """
 
     sources: Mapping[str, seams.Source] | None = None
@@ -266,6 +269,7 @@ class Overrides:
     directory: directories.Directory | None = None
     models: Writers | None = None
     drift: seams.Source | None = None
+    speaker: speakers.Speak | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -765,6 +769,39 @@ def agency(
     turns = model.Adk() if loader is None else model.Adk(loader)
     chosen = turns.resolve(written.request(""))
     return adk.default(chosen, settings.models.temperature, timeout)
+
+
+def speaker(settings: config.Config, loader: Any = None) -> speakers.Speaker:
+    """Builds the speaker the agent arm of solve talks through.
+
+    The model is models.agent, chosen as any writer is, so egress
+    applies, and handed to ADK as a writer's turn would hand it. Its
+    reply cap and deadline apply to every turn.
+
+    Args:
+        settings: The configuration; models.agent and temperature.
+        loader: Imports a module by its dotted name;
+            importlib.import_module when None.
+
+    Returns:
+        The speaker, at the configured temperature.
+
+    Raises:
+        groundwork.core.errors.Invalid: Egress forbids the model, or
+            its provider's package is missing.
+    """
+    loader = loader or importlib.import_module
+    written = compose(settings, settings.models.agent)
+    chosen = model.Adk(loader).resolve(written.request(""))
+    serving = written.serving
+    return speakers.Speaker(
+        chosen,
+        written.name,
+        written.temperature,
+        serving.reply,
+        serving.deadline,
+        loader,
+    )
 
 
 def compose(

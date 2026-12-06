@@ -55,6 +55,7 @@ from groundwork.evaluation import sensitivity
 from groundwork.evaluation.agents import paraphrase
 from groundwork.evaluation.arms import adk
 from groundwork.evaluation.bridge import accuracy
+from groundwork.evaluation.bridge import agent
 from groundwork.evaluation.bridge import context
 from groundwork.evaluation.bridge import corpus as corpora
 from groundwork.evaluation.bridge import determinism
@@ -181,8 +182,8 @@ def reach(command: argparse.ArgumentParser) -> None:
     command.add_argument(
         "--arm",
         action="append",
-        choices=context.ARMS,
-        help="an arm to ask through; all five by default",
+        choices=solving.ARMS,
+        help="an arm to ask through; all but agent by default",
     )
     command.add_argument(
         "--history",
@@ -209,6 +210,12 @@ def reach(command: argparse.ArgumentParser) -> None:
         type=int,
         default=context.BUDGET,
         help="the notes tokens every arm shares",
+    )
+    command.add_argument(
+        "--steps",
+        type=int,
+        default=agent.STEPS,
+        help="the most tool calls the agent arm makes per question",
     )
     command.add_argument(
         "--deadline",
@@ -1181,13 +1188,17 @@ def solve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     time is the same whatever the deadline was.
     Writes solve.json and solve.md to the output folder, with the
     bundles and renamed copies it built under work/ beside them.
+    With --arm agent the same model also drives retrieval's steps as
+    tools, each of its turns kept under the cache folder too, keyed
+    on the whole conversation.
     With --repeat N, N of the prompts asked are drawn at random,
     asked of the model again past the cache, and the share of
     identical replies is reported.
 
     Args:
         arguments: The parsed command line.
-        parts: The overrides; the clock, and models for the writer.
+        parts: The overrides; the clock, models for the writer and
+            speaker for the agent arm's turns.
 
     Returns:
         Zero once the report is written.
@@ -1219,6 +1230,7 @@ def solve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
         databases=tuple(dict.fromkeys(arguments.database or ())),
         renamed=arguments.renamed,
         budget=arguments.budget,
+        steps=arguments.steps,
         deadline=arguments.deadline,
         limit=arguments.limit,
         seed=arguments.seed,
@@ -1244,7 +1256,12 @@ def solve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
                 flush=True,
             )
 
-    result = solving.run(source, sample, options, folder / "work", tell)
+    speak = None
+    if agent.AGENT in options.arms:
+        talker = parts.speaker or wiring.speaker(settings)
+        speak = agent.Cached(talker, writer)
+    work = folder / "work"
+    result = solving.run(source, sample, options, work, tell, speak)
     if arguments.repeat:
         repeated = sample.repeat(model)
         result = dataclasses.replace(result, repeated=repeated)
