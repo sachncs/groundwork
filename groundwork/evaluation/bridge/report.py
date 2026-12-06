@@ -10,8 +10,9 @@ interval, minimum detectable effect and verdict; the haystack and
 replay tables; the noisy questions with their reasons; and every
 trial. render writes the same as Markdown, and write saves both.
 
-The arms are compared within each history condition, the bridge arm
-first. The bridge arm is also compared across conditions, full and
+The arms are compared within each history condition: bridge against
+table, harness against table, and harness against bridge. The arms
+that mine history are also compared across conditions, full and
 ablated against none and full against ablated, grouped by each
 question's own novelty, so a win that comes only from reusing a near
 copy of a past query shows.
@@ -46,6 +47,11 @@ CROSS = (
     (harness.FULL, harness.NONE),
     (harness.ABLATED, harness.NONE),
     (harness.FULL, harness.ABLATED),
+)
+PAIRS = (
+    (shelves.BRIDGE, shelves.TABLE),
+    (shelves.HARNESS, shelves.TABLE),
+    (shelves.HARNESS, shelves.BRIDGE),
 )
 JSON = "bridge.json"
 MARKDOWN = "bridge.md"
@@ -278,67 +284,80 @@ def comparisons(result: harness.Result) -> list[dict[str, object]]:
         result: The harness result.
 
     Returns:
-        One row per comparison, metric and group, then recall at
-        five by database, difficulty and shape.
+        One row per comparison of PAIRS, metric and group, then
+        recall at five by database, difficulty and shape against the
+        table arm; then each arm that mines history across the
+        conditions of CROSS.
     """
     options = result.options
     split = runs(result.trials)
     rows = []
     for mode in options.modes:
-        bridge = split.get((shelves.BRIDGE, mode), [])
-        table = split.get((shelves.TABLE, mode), [])
-        if not bridge or not table:
-            continue
-        for metric in METRICS:
+        for one, two in PAIRS:
+            first = split.get((one, mode), [])
+            second = split.get((two, mode), [])
+            if not first or not second:
+                continue
+            for metric in METRICS:
+                for group in GROUPS:
+                    rows.append(
+                        {
+                            "first": f"{one} {mode}",
+                            "second": f"{two} {mode}",
+                            "group": group,
+                        }
+                        | pair(
+                            [
+                                trial
+                                for trial in first
+                                if grouped(trial, group)
+                            ],
+                            second,
+                            metric,
+                            options.seed,
+                            options.resamples,
+                        )
+                    )
+            if two == shelves.TABLE:
+                rows += stratified(first, second, mode, options)
+    for arm in shelves.MINES:
+        for one, two in CROSS:
+            first = split.get((arm, one), [])
+            second = split.get((arm, two), [])
+            if not first or not second:
+                continue
             for group in GROUPS:
                 rows.append(
                     {
-                        "first": f"{shelves.BRIDGE} {mode}",
-                        "second": f"{shelves.TABLE} {mode}",
-                        "group": group,
+                        "first": f"{arm} {one}",
+                        "second": f"{arm} {two}",
+                        "group": f"{group} (own)",
                     }
                     | pair(
-                        [trial for trial in bridge if grouped(trial, group)],
-                        table,
-                        metric,
+                        [
+                            trial
+                            for trial in first
+                            if grouped(trial, group, True)
+                        ],
+                        second,
+                        PRIMARY,
                         options.seed,
                         options.resamples,
                     )
                 )
-        rows += stratified(bridge, table, mode, options)
-    for one, two in CROSS:
-        first = split.get((shelves.BRIDGE, one), [])
-        second = split.get((shelves.BRIDGE, two), [])
-        if not first or not second:
-            continue
-        for group in GROUPS:
-            rows.append(
-                {
-                    "first": f"{shelves.BRIDGE} {one}",
-                    "second": f"{shelves.BRIDGE} {two}",
-                    "group": f"{group} (own)",
-                }
-                | pair(
-                    [trial for trial in first if grouped(trial, group, True)],
-                    second,
-                    PRIMARY,
-                    options.seed,
-                    options.resamples,
-                )
-            )
     return rows
 
 
 def stratified(
-    bridge: Sequence[harness.Trial],
+    first: Sequence[harness.Trial],
     table: Sequence[harness.Trial],
     mode: str,
     options: harness.Options,
 ) -> list[dict[str, object]]:
-    """Compares the arms' recall at five within each stratum.
+    """Compares an arm's recall at five with the table arm's by stratum.
 
     Args:
-        bridge: The bridge arm's trials under one condition.
+        first: One arm's trials under one condition.
         table: The table arm's trials under the same condition.
         mode: The condition.
         options: What was run.
@@ -347,19 +366,20 @@ def stratified(
         One row per stratum value of database, difficulty and shape.
     """
     rows = []
+    name = first[0].arm
     for dimension in DIMENSIONS[:3]:
-        values = sorted({str(getattr(trial, dimension)) for trial in bridge})
+        values = sorted({str(getattr(trial, dimension)) for trial in first})
         for value in values:
             rows.append(
                 {
-                    "first": f"{shelves.BRIDGE} {mode}",
+                    "first": f"{name} {mode}",
                     "second": f"{shelves.TABLE} {mode}",
                     "group": f"{dimension} {value}",
                 }
                 | pair(
                     [
                         trial
-                        for trial in bridge
+                        for trial in first
                         if str(getattr(trial, dimension)) == value
                     ],
                     table,

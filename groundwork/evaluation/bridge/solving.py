@@ -9,15 +9,15 @@ SQLite query from it, and the query runs read-only against the
 database and is ruled on against the gold rows (see execution).
 
 The table, evidence and bare arms read no history, so each runs once.
-The bridge arm runs once per history condition, built exactly as the
-bridge harness builds it: from no past query, from all of them, or
-from all but those near the question.
+The bridge and harness arms run once per history condition, from the
+bundle the bridge harness builds: from no past query, from all of
+them, or from all but those near the question.
 
 On request each database is also renamed (see rename): its tables
 and columns become tokens, its gold SQL, history and dictionary are
 rewritten to match, and the bare and bridge arms run again on the
-copy. A gold whose rewrite does not return the same rows is left out
-of the renamed runs, and listed.
+copy, and so does the harness arm. A gold whose rewrite does not
+return the same rows is left out of the renamed runs, and listed.
 
 Every reply comes from the writer it is handed. A model that fails
 on one question, or runs past its deadline, leaves that question
@@ -53,7 +53,8 @@ from groundwork.sources import sqlite
 ORIGINAL = "original"
 RENAMED = "renamed"
 VARIANTS = (ORIGINAL, RENAMED)
-RENAMES = (context.BARE, context.BRIDGE)
+RENAMES = (context.BARE, context.BRIDGE, context.HARNESS)
+MINES = shelves.MINES
 UNANSWERED = "unanswered"
 OUTCOMES = (*execution.OUTCOMES, UNANSWERED)
 
@@ -64,11 +65,11 @@ class Options:
 
     Attributes:
         arms: The arms, from context.ARMS.
-        modes: The bridge arm's history conditions, from
-            harness.MODES.
+        modes: The bridge and harness arms' history conditions,
+            from harness.MODES.
         databases: The databases to ask about; all when empty.
-        renamed: True to run the bare and bridge arms on a renamed
-            copy as well.
+        renamed: True to run the bare, bridge and harness arms on a
+            renamed copy as well.
         budget: The whitespace tokens every arm's notes share.
         deadline: The most seconds a query may run.
         limit: The most sound questions asked per database, in file
@@ -320,15 +321,15 @@ def runs(arms: Sequence[str], modes: Sequence[str]) -> list[tuple[str, str]]:
 
     Args:
         arms: The arms.
-        modes: The bridge arm's history conditions.
+        modes: The history conditions of the arms that mine history.
 
     Returns:
-        The bridge arm once per condition; every other arm once,
-        under "none".
+        The bridge and harness arms once per condition; every other
+        arm once, under "none".
     """
     found = []
     for arm in arms:
-        if arm == context.BRIDGE:
+        if arm in MINES:
             found += [(arm, mode) for mode in modes]
         else:
             found.append((arm, harness.NONE))
@@ -369,7 +370,7 @@ def ask(
         options.budget,
     )
     read = harness.subset(mode, setting.history, case.overlap)
-    kept = {past.name for past in read} if arm == context.BRIDGE else set()
+    kept = {past.name for past in read} if arm in MINES else set()
     near = bool(set(case.overlap.near) & kept)
     try:
         reply = writer.write(shown.prompt(record.question))
@@ -423,7 +424,7 @@ def solve(
             shelf = None
             if arm in shelves.ARMS:
                 records = harness.subset(mode, setting.history, case.overlap)
-                read = records if arm == context.BRIDGE else ()
+                read = records if arm in MINES else ()
                 shelf = store.shelf(setting.file, arm, read)
             trial = ask(setting, case, (arm, mode), shelf, writer, options)
             tell(trial)

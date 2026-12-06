@@ -34,6 +34,12 @@ its table; any other concept covers none. A table counts as covered,
 * Bridge recall is link recall at five over the columns of the gold
   mappings the question names, when it names any.
 
+The harness arm retrieves from the bridge arm's own shelf, by
+retrieval's loop of steps rather than one search: its ranked
+concepts are scored like any arm's, and the notes it gathers within
+each budget are scored as the budget recall. It sees the question's
+words and nothing else.
+
 For example:
 
     >>> from groundwork.evaluation.bridge import scoring
@@ -53,6 +59,7 @@ from groundwork.evaluation.bridge import gold
 from groundwork.evaluation.bridge import hint
 from groundwork.evaluation.bridge import shelves
 from groundwork.retrieval import budget as budgets
+from groundwork.retrieval import harness as harnesses
 from groundwork.retrieval import notes
 
 TOPS = (1, 5, 10)
@@ -148,7 +155,7 @@ def covers(
     )
 
 
-def shown(found: Iterable[notes.Note]) -> frozenset[str]:
+def union(found: Iterable[notes.Note]) -> frozenset[str]:
     """Lists the columns some notes cover together.
 
     Args:
@@ -255,33 +262,92 @@ def recover(
     return (HIT if recovered else MISS), ""
 
 
-def rank(text: str, shelf: shelves.Shelf) -> list[values.Concept]:
+def loop(shelf: shelves.Shelf) -> harnesses.Harness:
+    """Reads a shelf's loop of retrieval steps.
+
+    Args:
+        shelf: The shelf.
+
+    Returns:
+        Its harness.
+
+    Raises:
+        groundwork.core.errors.Invalid: The shelf was built without
+            one.
+    """
+    if shelf.harness is None:
+        raise errors.Invalid(f"the shelf at {shelf.root} has no harness")
+    return shelf.harness
+
+
+def rank(
+    text: str, shelf: shelves.Shelf, arm: str = shelves.BRIDGE
+) -> list[values.Concept]:
     """Retrieves concepts for a question's words.
 
     Args:
         text: The question.
         shelf: The shelf to search.
+        arm: The arm; the harness arm ranks by its loop of steps,
+            run at the largest of BUDGETS, every other by search.
 
     Returns:
         Up to DEPTH concepts, best first.
     """
+    if arm == shelves.HARNESS:
+        gathered = loop(shelf).gather(text, max(BUDGETS))
+        return [shelf.concepts[path] for path in gathered.ranked[:DEPTH]]
     return [
         shelf.concepts[hit.path]
         for hit in shelf.search.find(text, limit=DEPTH)
     ]
 
 
-def score(settled: gold.Gold, shelf: shelves.Shelf) -> Score:
+def show(
+    text: str,
+    shelf: shelves.Shelf,
+    arm: str,
+    budget: int,
+    ranked: Sequence[values.Concept] | None = None,
+) -> list[notes.Note]:
+    """Gathers the notes one arm shows a reader within a budget.
+
+    Args:
+        text: The question.
+        shelf: The shelf to retrieve from.
+        arm: The arm; the harness arm gathers by its loop of steps,
+            every other fills the budget from its ranked concepts.
+        budget: The most whitespace tokens the notes may take.
+        ranked: The arm's ranked concepts, when already retrieved.
+
+    Returns:
+        The notes, in the order they were taken.
+    """
+    if arm == shelves.HARNESS:
+        return list(loop(shelf).gather(text, budget).notes)
+    if ranked is None:
+        ranked = rank(text, shelf, arm)
+    return packed(ranked, shelf, budget)
+
+
+def score(
+    settled: gold.Gold, shelf: shelves.Shelf, arm: str = shelves.BRIDGE
+) -> Score:
     """Scores one sound question against one shelf's retrieval.
+
+    Only the question's words reach retrieval; its SQL and evidence
+    are read here, after, to score what came back.
 
     Args:
         settled: The sound question.
         shelf: The shelf to retrieve from.
+        arm: The arm, which decides how the shelf is retrieved from.
 
     Returns:
         The score.
     """
-    ranked = rank(settled.record.question, shelf)
+    question = settled.record.question
+    ranked = rank(question, shelf, arm)
     wanted = gold.wanted(settled.found)
 
     def within(concepts: Iterable[values.Concept]) -> float:
@@ -313,7 +379,7 @@ def score(settled: gold.Gold, shelf: shelves.Shelf) -> Score:
         recall=tuple(within(ranked[:top]) for top in TOPS),
         cover=within(first) == 1.0,
         budget=tuple(
-            recall(wanted, shown(packed(ranked, shelf, limit)))
+            recall(wanted, union(show(question, shelf, arm, limit, ranked)))
             for limit in BUDGETS
         ),
         evidence=evidence,

@@ -8,6 +8,7 @@ from collections.abc import Iterator
 
 import pytest
 
+from groundwork.core import errors
 from groundwork.core import values
 from groundwork.evaluation.bridge import corpus
 from groundwork.evaluation.bridge import gold
@@ -100,6 +101,25 @@ def test_score(bench: Bench) -> None:
     assert scoring.score(plain, bench.span).evidence == scoring.NONE
 
 
+def test_harness(bench: Bench) -> None:
+    """The harness arm ranks and fills by its own loop of steps.
+
+    Args:
+        bench: Both arms and the gold.
+    """
+    first = bench.golds["t1"]
+    looped = scoring.score(first, bench.span, "harness")
+    assert looped.recall[1] == 1.0
+    assert looped.budget == (1.0, 1.0)
+    ranked = scoring.rank(first.record.question, bench.span, "harness")
+    assert [concept.path for concept in ranked[:10]] == list(looped.retrieved)
+    shown = scoring.show(first.record.question, bench.span, "harness", 40)
+    assert 0 < sum(note.size for note in shown) <= 40
+    bare = dataclasses.replace(bench.span, harness=None)
+    with pytest.raises(errors.Invalid, match="no harness"):
+        scoring.rank("x", bare, "harness")
+
+
 def test_covers(bench: Bench) -> None:
     """Definitions cover their lineage, tables every column, else none.
 
@@ -135,7 +155,7 @@ def test_packed(bench: Bench) -> None:
         taken = scoring.packed(ranked, bench.table, limit)
         assert 0 < sum(note.size for note in taken) <= limit
     assert not scoring.packed(ranked, bench.table, 0)
-    covered = scoring.shown(whole)
+    covered = scoring.union(whole)
     assert {"customers.status", "orders.amount"} <= covered
 
 

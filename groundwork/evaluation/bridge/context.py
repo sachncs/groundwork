@@ -15,6 +15,10 @@ not fit, and a definition with a line on each table it reads:
   of one concept per table, with the data dictionary's words;
 * "bridge": the concepts retrieved from the bundle that also holds
   definitions, mined from history or proposed from the dictionary;
+* "harness": the notes retrieval's own loop of steps gathers from
+  the bridge arm's bundle: search, the columns that hold the values
+  the question names, the links of the best concepts and the join
+  path between the best tables, filled into the same budget;
 * "evidence": the suite's own hint for the question. This is a
   ceiling, there only to show how far a perfect hint would go; the
   product never has it;
@@ -53,9 +57,10 @@ from groundwork.sources import sqlite
 
 TABLE = shelves.TABLE
 BRIDGE = shelves.BRIDGE
+HARNESS = shelves.HARNESS
 EVIDENCE = "evidence"
 BARE = "bare"
-ARMS = (TABLE, BRIDGE, EVIDENCE, BARE)
+ARMS = (TABLE, BRIDGE, HARNESS, EVIDENCE, BARE)
 CEILING = EVIDENCE
 BUDGET = 2000
 PLAIN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -171,10 +176,13 @@ def size(text: str) -> int:
     return len(text.split())
 
 
-def retrieved(question: str, shelf: shelves.Shelf, budget: int) -> list[str]:
+def retrieved(
+    arm: str, question: str, shelf: shelves.Shelf, budget: int
+) -> list[str]:
     """Shows the notes a bundle retrieves for a question.
 
     Args:
+        arm: The retrieving arm.
         question: The question's words.
         shelf: The bundle to retrieve from.
         budget: The most whitespace tokens the notes may take.
@@ -182,8 +190,7 @@ def retrieved(question: str, shelf: shelves.Shelf, budget: int) -> list[str]:
     Returns:
         Each note's text, in the order the fill took them.
     """
-    ranked = scoring.rank(question, shelf)
-    return [note.text for note in scoring.packed(ranked, shelf, budget)]
+    return [note.text for note in scoring.show(question, shelf, arm, budget)]
 
 
 def gather(
@@ -200,7 +207,7 @@ def gather(
         arm: The arm, one of ARMS.
         question: The question's words.
         text: The database's schema, as schema writes it.
-        shelf: The bundle the table and bridge arms retrieve from.
+        shelf: The bundle the retrieving arms retrieve from.
         evidence: The suite's hint, which only the evidence arm
             shows.
         budget: The most whitespace tokens the notes may take.
@@ -215,10 +222,10 @@ def gather(
     if arm not in ARMS:
         raise errors.Invalid(f"arm {arm!r} is not one of {ARMS}")
     notes: list[str] = []
-    if arm in (TABLE, BRIDGE):
+    if arm in shelves.ARMS:
         if shelf is None:
             raise errors.Invalid(f"the {arm} arm needs a bundle")
-        notes = retrieved(question, shelf, budget)
+        notes = retrieved(arm, question, shelf, budget)
     elif arm == EVIDENCE and 0 < size(evidence) <= budget:
         notes = [evidence.strip()]
     return Context(arm, text, tuple(notes))

@@ -24,6 +24,10 @@ changes on a copy to see whether watch flags what really breaks. The
 replay's bundle sketches every column's values, so watch can see a
 code remapped under an unchanged column name.
 
+The harness arm retrieves from the very shelf the bridge arm builds
+under each condition, so its bundle never differs from the bridge
+arm's; only how it retrieves does.
+
 Typical use:
 
     result = harness.run(corpus, harness.Options(), folder)
@@ -275,7 +279,7 @@ def score(
                         intrinsic=NOVEL if overlap.novel() else NEAR,
                         shape=settled.shape,
                         difficulty=settled.record.difficulty,
-                        score=scoring.score(settled, shelf),
+                        score=scoring.score(settled, shelf, arm),
                     )
                 )
     return trials
@@ -327,7 +331,7 @@ def stack(
             for arm in options.arms:
                 shelf = store.shelf(copy.file, arm, records)
                 recalls = tuple(
-                    scoring.score(settled, shelf).recall[
+                    scoring.score(settled, shelf, arm).recall[
                         scoring.TOPS.index(scoring.COVER)
                     ]
                     for settled in scene.sound
