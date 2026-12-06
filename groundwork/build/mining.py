@@ -22,7 +22,10 @@ it alone is as likely noise as knowledge. admit lets a finding stand
 as a definition only when at least two distinct past queries use it,
 or when the data dictionary confirms it: the description of a column
 it reads names a word of a term evidence defines it as, one that the
-column's and table's own names do not. A finding not admitted is held back, not
+column's and table's own names do not. A value code of one column,
+such as "status = 1", is never admitted: a filter value belongs to
+its column, not to a concept of its own, so it helps any question
+that touches the column. A finding not admitted is held back, not
 thrown away.
 
 read takes the past questions from a file of JSON objects, one per
@@ -573,6 +576,19 @@ def confirmed(
     return bool(wanted & told)
 
 
+def coded(unit: units.Unit) -> bool:
+    """Reports whether a unit is a value code of one column.
+
+    Args:
+        unit: The unit.
+
+    Returns:
+        True for a subset whose condition reads a single column, such
+        as "status = 1" or "weight IS NULL OR weight = 0".
+    """
+    return unit.kind == "subset" and len(unit.columns) == 1
+
+
 def admit(
     found: Iterable[discovery.Finding], described: Mapping[str, str]
 ) -> tuple[tuple[discovery.Finding, ...], tuple[discovery.Finding, ...]]:
@@ -586,12 +602,15 @@ def admit(
     Returns:
         The findings admitted, those at least two distinct past
         queries support or the dictionary confirms, then those held
-        back, each in the order given.
+        back, each in the order given. A value code of one column is
+        always held back: it belongs to its column.
     """
     admitted = []
     held = []
     for finding in found:
-        if finding.support >= SUPPORT or confirmed(finding, described):
+        if coded(finding.unit):
+            held.append(finding)
+        elif finding.support >= SUPPORT or confirmed(finding, described):
             admitted.append(finding)
         else:
             held.append(finding)

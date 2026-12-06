@@ -104,19 +104,42 @@ def test_admit() -> None:
             "How many customers are in segment 3?",
             "SELECT COUNT(*) FROM customers WHERE segment = 3",
         ),
+        Entry(
+            "How many lapsed customers are there?",
+            "SELECT COUNT(*) FROM customers WHERE status = 0 OR region = 9",
+            "lapsed customers refers to status = 0 OR region = 9",
+        ),
+        Entry(
+            "Customers of Paris or region 4",
+            "SELECT name FROM customers WHERE city = 'Paris' OR region = 4",
+        ),
+        Entry(
+            "Key accounts",
+            "SELECT name FROM customers WHERE segment = 3 OR region = 1",
+        ),
+        Entry(
+            "How many key accounts?",
+            "SELECT COUNT(*) FROM customers WHERE 1 = region OR segment = 3",
+        ),
     )
     described = {
-        "customers.status": "0 = dormant, 1 = active",
+        "customers.status": "0 = lapsed, 1 = active",
         "customers.city": "The city of the customer",
     }
     admitted, held = mining.admit(mined.values(), described)
     assert [finding.unit.text for finding in admitted] == [
-        "customers.status = 0",
-        "customers.segment = 3",
+        "customers.region = 9 OR customers.status = 0",
+        "customers.region = 1 OR customers.segment = 3",
     ]
     assert [finding.unit.text for finding in held] == [
-        "customers.city = 'Paris'"
+        "customers.status = 0",
+        "customers.city = 'Paris'",
+        "customers.segment = 3",
+        "customers.city = 'Paris' OR customers.region = 4",
     ]
+    dormant = mined["customers.status = 0"]
+    assert mining.confirmed(dormant, {"customers.status": "0 = dormant"})
+    assert mining.coded(dormant.unit)
     assert not mining.confirmed(mined["customers.status = 0"], {})
     city = mined["customers.city = 'Paris'"]
     told = {"customers.city": "The cities customers live in; Paris"}

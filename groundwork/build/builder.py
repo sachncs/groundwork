@@ -708,8 +708,9 @@ class Builder:
         the columns the packs' rules mark sensitive, and neither
         drafts a definition that reads one or reads a restricted
         asset. A mined definition is drafted only when mining admits
-        it: enough distinct past queries support it, or the data
-        dictionary confirms it; every mined unit, admitted or not, is
+        it: it is no value code of one column, and enough distinct
+        past queries support it or the data dictionary confirms it;
+        every mined unit, admitted or not, is
         listed in the concept of each table whose columns it reads,
         and one not admitted under each definition sharing its words.
         The packs' redaction patterns are applied to the past

@@ -268,8 +268,7 @@ def test_ranked() -> None:
     listed = active.body.split("# Alternatives", 1)[1]
     assert listed.index("[North]") < listed.index("- Lapsed")
     assert (
-        "Used by 1 distinct past query, too few to stand as a definition."
-        in listed
+        "Used by 1 distinct past query, not a definition of its own." in listed
     )
     assert "Used by 5 distinct past queries." in listed
     assert "Again" not in active.body

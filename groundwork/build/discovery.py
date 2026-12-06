@@ -15,8 +15,8 @@ picking one. Both are drafted, each lists the other under the
 x-groundwork-alternatives extension, and each body links to the
 other, so a reader and retrieval's link walk always see both until
 a person decides. Alternatives are listed the best supported first,
-and a unit too little supported to stand as a definition is still
-listed, unlinked, under each definition that shares its words.
+and a unit that does not stand as a definition is still listed,
+unlinked, under each definition that shares its words.
 
 Each definition's SQL is its computation, and the lineage traced
 from it is recorded as for any definition. A unit whose SQL does not
@@ -239,7 +239,8 @@ def mention(finding: Finding, path: str, shared: Sequence[str]) -> str:
     Returns:
         Its title, linked when it is drafted; the phrases shared;
         what it defines; and how many distinct past queries support
-        it, when it was found in query history.
+        it, when it was found in query history, saying so when it is
+        not drafted.
     """
     name = entitle(finding)
     if path:
@@ -249,7 +250,7 @@ def mention(finding: Finding, path: str, shared: Sequence[str]) -> str:
     if finding.origin == HISTORY:
         plural = "query" if finding.support == 1 else "queries"
         line += f" Used by {finding.support} distinct past {plural}"
-        line += "." if path else ", too few to stand as a definition."
+        line += "." if path else ", not a definition of its own."
     return line
 
 

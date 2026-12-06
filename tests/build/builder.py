@@ -616,7 +616,6 @@ def test_discovered() -> None:
         found = set(report.discovered)
         assert {
             "definitions/shop/active-customers",
-            "definitions/shop/active-customers-2",
             "definitions/shop/gross-value",
             "definitions/shop/gone-customers",
             "definitions/shop/member-customers",
@@ -633,10 +632,13 @@ def test_discovered() -> None:
         assert "- `regions.label = 'North'`" in regions.body
         assert "north" in regions.tags
         assert "gross value" in concepts["bigquery/orders"].tags
+        assert "definitions/shop/active-customers-2" not in found
         first = concepts["definitions/shop/active-customers"]
-        second = concepts["definitions/shop/active-customers-2"]
-        assert first.extensions[discovery.ALTERNATIVES] == [second.path]
-        assert second.extensions[discovery.ALTERNATIVES] == [first.path]
+        assert discovery.ALTERNATIVES not in first.extensions
+        assert "customers rows where customers.region = 1" in first.body
+        assert "- `customers.region = 1`: active customers (2)" in (
+            concepts["bigquery/customers"].body
+        )
         assert first.extensions["runtime"] == "sqlite"
         assert definition.origin(first) == "shop"
         assert first.status is values.Status.DRAFT
@@ -644,7 +646,7 @@ def test_discovered() -> None:
         assert first.generated.by == "groundwork/discovery"
         engine = search.Search(list(concepts.values()))
         hits = {hit.path for hit in engine.find("active customers")}
-        assert {first.path, second.path} <= hits
+        assert {first.path, "bigquery/customers"} <= hits
         texts = [
             file.read_text(encoding="utf-8")
             for file in root.rglob("*")
