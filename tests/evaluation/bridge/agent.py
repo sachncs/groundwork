@@ -402,9 +402,11 @@ def gathered(
             history, as a broken build path would.
 
     Returns:
-        The text of every turn the reader was shown.
+        The text of every turn the reader was shown, and of every
+        step of each trace: the tool, its arguments and its note.
     """
     reader = Reader()
+    traced: list[str] = []
     for settled in scene.sound + scene.noisy:
         overlap = scene.overlaps.get(settled.record.name, novelty.Overlap())
         records = harness.subset(harness.ABLATED, scene.history, overlap)
@@ -417,8 +419,11 @@ def gathered(
         shelf = store.shelf(scene.file, shelves.HARNESS, records)
         talker = agent.Agent(reader, budget=100_000, cap=60)
         tools = agent.Tools.over(shelf, scene.file)
-        talker.talk(settled.record.question, "", tools)
-    return "\n".join(reader.seen)
+        talk = talker.talk(settled.record.question, "", tools)
+        traced += [
+            f"{step.name} {step.given} {step.note}" for step in talk.steps
+        ]
+    return "\n".join(reader.seen + traced)
 
 
 def test_sealed() -> None:
