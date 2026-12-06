@@ -13,6 +13,11 @@ writes empty text, so every description is the database's own and
 no tag is invented; the clock is fixed, so a rebuild writes the same
 files.
 
+A build asked to sketch also records a sketch of every column's
+values in each table's concept, so a replay can see a column
+redefined; sketching reads every value, so only the builds that need
+it do.
+
 A build sees the database file and the past questions it is handed,
 and nothing else: never a held-out question. Shelves builds each
 distinct pair of database and past questions once, by the hash of
@@ -132,7 +137,12 @@ def entries(records: Sequence[corpus.Record]) -> tuple[mining.Entry, ...]:
     )
 
 
-def key(file: pathlib.Path, arm: str, records: Sequence[corpus.Record]) -> str:
+def key(
+    file: pathlib.Path,
+    arm: str,
+    records: Sequence[corpus.Record],
+    sketch: bool = False,
+) -> str:
     """Names one build by everything it reads.
 
     Args:
@@ -140,10 +150,12 @@ def key(file: pathlib.Path, arm: str, records: Sequence[corpus.Record]) -> str:
         arm: The arm.
         records: The past questions it is handed; the table arm
             reads none, so they do not count for it.
+        sketch: Whether it sketches the columns' values.
 
     Returns:
         The hexadecimal SHA-256 of the file's path, size and time of
-        change, the arm and the past questions.
+        change, the arm and the past questions, and of the sketching
+        when it sketches.
     """
     status = file.stat()
     read = records if arm == BRIDGE else ()
@@ -156,7 +168,7 @@ def key(file: pathlib.Path, arm: str, records: Sequence[corpus.Record]) -> str:
             [record.name, record.question, record.sql, record.evidence]
             for record in read
         ],
-    ]
+    ] + (["sketch"] if sketch else [])
     text = json.dumps(content, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -166,6 +178,7 @@ def build(
     arm: str,
     records: Sequence[corpus.Record],
     root: pathlib.Path,
+    sketch: bool = False,
 ) -> Shelf:
     """Builds one arm's bundle from one database.
 
@@ -176,6 +189,7 @@ def build(
         records: The past questions the bridge arm mines; ignored by
             the table arm.
         root: An empty folder to write the bundle in.
+        sketch: True to record a sketch of every column's values.
 
     Returns:
         The shelf.
@@ -188,8 +202,12 @@ def build(
     steps = {}
     if arm == BRIDGE:
         steps[source.name] = builder.Steps(
-            past=(lambda: past) if past else None, dictionary=True
+            past=(lambda: past) if past else None,
+            dictionary=True,
+            sketch=sketch,
         )
+    elif sketch:
+        steps[source.name] = builder.Steps(sketch=True)
     shelf = bundles.Bundle(root)
     made = builder.Builder(
         [source],
@@ -238,6 +256,7 @@ class Shelves:
         file: pathlib.Path,
         arm: str,
         records: Sequence[corpus.Record] = (),
+        sketch: bool = False,
     ) -> Shelf:
         """Builds one arm's bundle, or returns it when already built.
 
@@ -245,6 +264,7 @@ class Shelves:
             file: The database file.
             arm: "table" or "bridge".
             records: The past questions the bridge arm mines.
+            sketch: True to record a sketch of every column's values.
 
         Returns:
             The shelf.
@@ -261,11 +281,11 @@ class Shelves:
                 raise errors.Invalid(
                     f"question {record.name} is held out, not history"
                 )
-        name = key(file, arm, records)
+        name = key(file, arm, records, sketch)
         if name not in self.built:
             root = self.folder / name[:LENGTH]
             if root.exists():
                 shutil.rmtree(root)
             root.mkdir(parents=True)
-            self.built[name] = build(file, arm, records, root)
+            self.built[name] = build(file, arm, records, root, sketch)
         return self.built[name]

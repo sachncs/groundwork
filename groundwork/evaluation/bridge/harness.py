@@ -20,7 +20,9 @@ question's own label is kept as well, whatever the condition.
 
 On request, the harness also rebuilds each database with decoy
 columns, to see how recall holds as the haystack grows, and replays
-changes on a copy to see whether watch flags what really breaks.
+changes on a copy to see whether watch flags what really breaks. The
+replay's bundle sketches every column's values, so watch can see a
+code remapped under an unchanged column name.
 
 Typical use:
 
@@ -384,7 +386,10 @@ def run(
             straws.extend(stack(scene, options, store, folder / "haystack"))
         if options.replay:
             shelf = store.shelf(
-                scene.file, shelves.BRIDGE, plain(options, scene.history)
+                scene.file,
+                shelves.BRIDGE,
+                plain(options, scene.history),
+                sketch=True,
             )
             for kind in replay.KINDS:
                 outcome = replay.replay(
