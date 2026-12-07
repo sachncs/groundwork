@@ -12,6 +12,7 @@ from groundwork.core import values
 from groundwork.retrieval import graph
 from groundwork.retrieval import harness
 from groundwork.retrieval import lookup
+from groundwork.retrieval import terms
 
 FILLER = " ".join(["note"] * 60)
 ASSETS = (
@@ -285,3 +286,46 @@ def test_seeds() -> None:
     assert runs[0] == runs[1]
     first = json.loads(runs[0])[-1]["ranked"]
     assert first[:2] == ["terms/apiaries/0", "farm/apiaries"]
+
+
+def test_answer() -> None:
+    """A question's cue weighs the date or name column it implies."""
+    tables = (
+        values.Asset(
+            source="shop",
+            name="members",
+            kind="table",
+            columns=(
+                values.Column("id", "INTEGER", key=True),
+                values.Column("forename", "TEXT"),
+                values.Column("joined", "DATE"),
+                values.Column("dob", "TEXT"),
+                values.Column("city", "TEXT"),
+            ),
+        ),
+        values.Asset(
+            source="shop",
+            name="audits",
+            kind="table",
+            columns=(values.Column("entry", "TEXT"),),
+        ),
+    )
+    loop = harness.Harness([table("members", []), table("audits", [])], tables)
+    tally = harness.Tally()
+    tally.lift("members.*", 1.0)
+    loop.answer(
+        terms.extract("What is the name of members who joined in 1999?"), tally
+    )
+    step = tally.steps[-1]
+    assert step.name == "answer"
+    assert step.given == "date, name"
+    assert set(step.found) == {
+        "members.forename",
+        "members.joined",
+        "members.dob",
+    }
+    assert tally.weights["members.dob"] == harness.CUE
+    quiet = harness.Tally()
+    quiet.lift("members.*", 1.0)
+    loop.answer(terms.extract("How many members live in Porto?"), quiet)
+    assert quiet.steps[-1].found == ()

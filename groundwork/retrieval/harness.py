@@ -16,9 +16,12 @@ concepts, then fills the token budget from that tally:
 4. expand: the concepts the best ones link to, at half their weight,
    round after round until a round adds nothing or the candidates
    already overfill the budget;
-5. joins: the shortest join path that connects the best tables, its
+5. answer: the columns a question implies but does not name, such
+   as the date that tells someone's age or the name to report, in
+   the best tables, when the question's words cue them;
+6. joins: the shortest join path that connects the best tables, its
    tables and key columns weighed in;
-6. fill: the notes that cover the most weight per token, from the
+7. fill: the notes that cover the most weight per token, from the
    concepts the steps reached and nothing else: a table no step
    reached is never shown, so the loop is held to what it found,
    as a ranked list is.
@@ -39,6 +42,7 @@ Typical use:
 
 import dataclasses
 import math
+import re
 from collections.abc import Iterable, Sequence
 
 from groundwork.core import values
@@ -59,6 +63,21 @@ VALUE = 1.0
 TABLES = 3
 NEAR = 0.5
 BACKGROUND = 0.1
+CUE = 0.5
+YEAR = re.compile(r"^(1[89]|20)\d\d$")
+DATE = "date"
+NAME = "name"
+CUES = {
+    DATE: frozenset("""
+        age old older oldest young younger youngest born birth birthday
+        when date year month day recent latest earliest newest
+        """.split()),
+    NAME: frozenset("name called named title".split()),
+}
+SHAPES = {
+    DATE: frozenset("date time year birth birthday dob day month".split()),
+    NAME: frozenset("name title forename surname".split()),
+}
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -67,7 +86,7 @@ class Step:
 
     Attributes:
         name: The step: "terms", "search", "values", "expand",
-            "joins" or "fill".
+            "answer", "joins" or "fill".
         given: What it was handed, for people.
         found: What it found, for people, best first.
         spent: The whitespace tokens the notes would take after it:
@@ -235,6 +254,7 @@ class Harness:
         for _ in range(ROUNDS):
             if not self.expand(tally) or self.spent(tally) >= budget:
                 break
+        self.answer(read, tally)
         self.join(tally)
         return self.fill(tally, budget)
 
@@ -359,6 +379,46 @@ class Harness:
             Step("expand", ", ".join(best), tuple(found), self.spent(tally))
         )
         return bool(found)
+
+    def answer(self, read: terms.Terms, tally: Tally) -> None:
+        """Runs the answer step: the columns a question implies.
+
+        A question asks for a kind of answer without naming the
+        column that holds it: how old someone is, or when something
+        happened, is read from a date; who or what is reported by a
+        name. When the question's words, or a year it states, cue
+        such a kind, the columns of that kind in the TABLES best
+        tables are weighed at CUE times their table's weight: those
+        whose name says so, or, for a date, whose type does.
+
+        Args:
+            read: The question's terms.
+            tally: The weights so far; raised in place.
+        """
+        asked = set(read.words)
+        if any(YEAR.match(number) for number in read.numbers):
+            asked.add("year")
+        kinds = [kind for kind, cues in CUES.items() if asked & cues]
+        weights = {table: tally.table(table) for table in self.scribe.assets}
+        best = sorted(
+            (table for table in weights if weights[table] > 0),
+            key=lambda table: (-weights[table], table),
+        )[:TABLES]
+        found = []
+        for table in best:
+            for column in self.scribe.assets[table].columns:
+                said = set(terms.words(column.name))
+                typed = column.kind.lower()
+                if any(
+                    said & SHAPES[kind] or (kind == DATE and DATE in typed)
+                    for kind in kinds
+                ):
+                    name = f"{table}.{column.name}"
+                    if tally.lift(name, CUE * weights[table]):
+                        found.append(name)
+        tally.steps.append(
+            Step("answer", ", ".join(kinds), tuple(found), self.spent(tally))
+        )
 
     def join(self, tally: Tally) -> None:
         """Runs the joins step over the best tables.
