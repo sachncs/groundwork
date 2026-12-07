@@ -217,12 +217,32 @@ def matches(
     )
 
 
+def folded(asset: values.Asset) -> dict[str, list[int]]:
+    """Indexes an asset's columns by their folded names.
+
+    Args:
+        asset: The asset.
+
+    Returns:
+        The places of its columns that are not nested fields, by
+        folded name, in the asset's order.
+    """
+    found: dict[str, list[int]] = {}
+    for place, column in enumerate(asset.columns):
+        if not nested(column):
+            found.setdefault(norm(column.name), []).append(place)
+    return found
+
+
 def candidates(
     asset: values.Asset, assets: Sequence[values.Asset]
 ) -> list[Join]:
     """Lists the inferred join candidates for an asset.
 
     Columns that already carry a declared reference are skipped.
+    Each parent's columns are looked up by folded name, so a wide
+    source costs no more than its columns, never their pairs; the
+    candidates are those matches would find, in the same order.
 
     Args:
         asset: The child asset.
@@ -232,18 +252,34 @@ def candidates(
         Each candidate as an inferred join not yet proven.
     """
     declared = {reference.column for reference in asset.references}
+    parents = [parent for parent in assets if parent.name != asset.name]
+    indexes = [folded(parent) for parent in parents]
+    heads = [stems(parent.name) for parent in parents]
     found: list[Join] = []
     for child in asset.columns:
         if child.name in declared or nested(child):
             continue
-        for parent in assets:
-            if parent.name == asset.name:
-                continue
-            for column in parent.columns:
-                if not nested(column) and matches(child, parent, column):
-                    found.append(
-                        Join(child.name, parent.name, column.name, "inferred")
-                    )
+        name = norm(child.name)
+        for parent, index, roots in zip(parents, indexes, heads):
+            places: set[int] = set()
+            if name in roots:
+                places.update(index.get("id", ()))
+                places.update(index.get(name, ()))
+            if name != "id":
+                places.update(
+                    place
+                    for place in index.get(name, ())
+                    if keylike(parent.columns[place])
+                )
+            found += [
+                Join(
+                    child.name,
+                    parent.name,
+                    parent.columns[place].name,
+                    "inferred",
+                )
+                for place in sorted(places)
+            ]
     return found
 
 

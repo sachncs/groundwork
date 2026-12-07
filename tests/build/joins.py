@@ -187,3 +187,47 @@ def test_section() -> None:
     assert "- `store` -> other.stores `id` (inferred, draft)" in text
     assert joins.section([], paths) == ""
     assert "status" not in joins.extension(accepted)[0]
+
+
+def test_indexed() -> None:
+    """Looking columns up by name finds what every pair would, in order.
+
+    The candidates over a wide mix of names, keys and nested fields
+    equal those a check of every column pair against matches finds.
+    """
+    names = (
+        "id",
+        "customer_id",
+        "customerid",
+        "customer",
+        "order_key",
+        "Order-Key",
+        "code",
+        "region_code",
+        "info.id",
+        "orders_id",
+        "note",
+    )
+    tables = [
+        asset(
+            name,
+            *(
+                values.Column(column, "STRING", key=place % 4 == 0)
+                for place, column in enumerate(names[offset:] + names[:offset])
+            ),
+        )
+        for offset, name in enumerate(
+            ("acme.sales.customers", "acme.sales.orders", "acme.sales.regions")
+        )
+    ]
+    for child in tables:
+        pairs = [
+            joins.Join(column.name, parent.name, other.name, "inferred")
+            for column in child.columns
+            if not joins.nested(column)
+            for parent in tables
+            if parent.name != child.name
+            for other in parent.columns
+            if not joins.nested(other) and joins.matches(column, parent, other)
+        ]
+        assert pairs and joins.candidates(child, tables) == pairs
