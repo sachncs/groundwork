@@ -8,6 +8,9 @@ concept or grows a taken note to its next larger form, and adds the
 weight of each column or table it covers that nothing taken so far
 covers, and of its concept when it is new. A move that does not fit
 is skipped and the fill goes on, so one large note never ends it.
+Since a ratio can pass over the one heavy note that weighs most, the
+fill is tried again seeded with each of the heaviest notes, and the
+fill that covers the most weight is kept.
 Once no move adds weight, the tokens left over grow the notes taken,
 one form at a time, the move that shows the most new columns per
 token first, so a large budget shows the fuller forms and a small
@@ -29,9 +32,11 @@ Typical use:
 """
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from groundwork.retrieval import notes
+
+SEEDS = 3
 
 
 def group(found: Sequence[notes.Note]) -> dict[str, list[notes.Note]]:
@@ -85,6 +90,12 @@ def fill(
     larger form. The move that adds the most weight per added token
     and fits is made; moves that do not fit are skipped.
 
+    Taking the best ratio first can leave out the one heavy note that
+    matters most, once light notes have used the budget up. So the
+    fill is run again seeded with each of the SEEDS heaviest notes,
+    and the fill whose notes cover the most weight in all is kept;
+    the unseeded fill wins a tie.
+
     Args:
         found: The candidate notes, best ranked first; those that
             share a path are forms of one concept, of which at most
@@ -98,8 +109,36 @@ def fill(
         the largest of its forms the leftover tokens allowed.
     """
     forms = group(found)
-    chosen: dict[str, notes.Note] = {}
-    spent = 0
+    chosen, spent = greedy(forms, weights, budget, {})
+    most = total(chosen.values(), weights)
+    for seed in seeds(forms, weights, budget):
+        tried, used = greedy(forms, weights, budget, {seed.path: seed})
+        weighed = total(tried.values(), weights)
+        if weighed > most:
+            chosen, spent, most = tried, used, weighed
+    return grow(chosen, forms, budget - spent)
+
+
+def greedy(
+    forms: Mapping[str, Sequence[notes.Note]],
+    weights: Mapping[str, float],
+    budget: int,
+    start: Mapping[str, notes.Note],
+) -> tuple[dict[str, notes.Note], int]:
+    """Makes the move that adds the most weight per token, until none.
+
+    Args:
+        forms: Each concept's forms, the smallest first.
+        weights: The weight of each column, table and concept.
+        budget: The most whitespace tokens the notes may take.
+        start: The notes taken before the first move.
+
+    Returns:
+        The notes taken, by concept ID in the order first taken, and
+        the tokens they take.
+    """
+    chosen = dict(start)
+    spent = sum(note.size for note in chosen.values())
     while True:
         covered = set(chosen).union(*(note.covers for note in chosen.values()))
         best: notes.Note | None = None
@@ -120,11 +159,59 @@ def fill(
             if added > ratio:
                 best, ratio = larger[0], added
         if best is None:
-            break
+            return chosen, spent
         held = chosen.get(best.path)
         spent += best.size - (held.size if held else 0)
         chosen[best.path] = best
-    return grow(chosen, forms, budget - spent)
+
+
+def seeds(
+    forms: Mapping[str, Sequence[notes.Note]],
+    weights: Mapping[str, float],
+    budget: int,
+) -> list[notes.Note]:
+    """Picks the notes that weigh the most on their own.
+
+    Args:
+        forms: Each concept's forms, the smallest first.
+        weights: The weight of each column, table and concept.
+        budget: The most whitespace tokens the notes may take.
+
+    Returns:
+        Up to SEEDS notes, the heaviest first: for each concept, its
+        smallest form among the heaviest that fit the budget. Ties
+        go to the concept met first; a note that weighs nothing is
+        never a seed.
+    """
+    heaviest = []
+    for order, listed in enumerate(forms.values()):
+        fitting = [form for form in listed if form.size <= budget]
+        if not fitting:
+            continue
+        weighed = [gain(form, set(), weights) for form in fitting]
+        top = max(weighed)
+        if top > 0:
+            form = fitting[weighed.index(top)]
+            heaviest.append((-top, order, form))
+    heaviest.sort(key=lambda entry: entry[:2])
+    return [form for _, _, form in heaviest[:SEEDS]]
+
+
+def total(taken: Iterable[notes.Note], weights: Mapping[str, float]) -> float:
+    """Measures the weight some notes cover together.
+
+    Args:
+        taken: The notes.
+        weights: The weight of each column, table and concept.
+
+    Returns:
+        The summed weight of every column, table and concept they
+        cover, each once, summed exactly.
+    """
+    covered: set[str] = set()
+    for note in taken:
+        covered |= note.covers | {note.path}
+    return math.fsum(weights.get(name, 0.0) for name in sorted(covered))
 
 
 def grow(

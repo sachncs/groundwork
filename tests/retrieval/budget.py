@@ -83,3 +83,34 @@ def test_weigh() -> None:
         "c": 1 / 3,
         "t.z": 1 / 3,
     }
+
+
+def test_seed() -> None:
+    """A heavy note the best ratio would crowd out is kept by a seed."""
+    light = note("light", 6, "t.a")
+    other = note("other", 6, "t.b")
+    heavy = note("heavy", 10, "t.c")
+    weights = {"t.a": 3.1, "t.b": 3.1, "t.c": 5.0}
+    assert budget.fill([light, other, heavy], weights, 11) == [heavy]
+    assert budget.fill([light, other, heavy], weights, 12) == [light, other]
+
+
+def test_seeds() -> None:
+    """Seeds are the heaviest notes that fit and weigh anything."""
+    forms = budget.group(
+        [
+            note("a", 2, "t.a"),
+            note("a", 9, "t.a", "t.b"),
+            note("b", 3, "t.c"),
+            note("c", 2, "t.z"),
+            note("d", 50, "t.d"),
+        ]
+    )
+    weights = {"t.a": 1.0, "t.b": 1.0, "t.c": 0.5, "t.d": 9.0}
+    assert [seed.path for seed in budget.seeds(forms, weights, 10)] == [
+        "a",
+        "b",
+    ]
+    assert budget.seeds(forms, weights, 10)[0].size == 9
+    both = [note("a", 1, "t.a"), note("b", 1, "t.a", "t.c")]
+    assert budget.total(both, weights) == 1.5
