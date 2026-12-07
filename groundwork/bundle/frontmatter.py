@@ -26,6 +26,7 @@ import yaml
 from groundwork.core import errors
 
 FENCE = "---"
+Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 
 class Duplicate(errors.Invalid):
@@ -85,7 +86,7 @@ def parse(text: str) -> Header:
         Shape: The document is not a mapping with text keys.
         groundwork.core.errors.Invalid: The text is not valid YAML.
     """
-    loader = yaml.SafeLoader(text)
+    loader = Loader(text)
     try:
         node = loader.get_single_node()
         if node is None:
