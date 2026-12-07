@@ -56,7 +56,7 @@ The tools follow the server's access rules (see [security](security.md)). Each r
 
 ### In the evaluation
 
-The `agent` arm of `groundwork solve` hands the same steps to the solving model as function tools: `search`, `concept`, `expand`, `values`, `joins` and `check`. The model calls them in its own order and ends with its query. The loop runs every call, charges every answer to the budget, refuses a call past the step cap or the budget, and records each call in the trial's trace (see [the agent arm](evaluation.md#the-agent-arm)).
+The `agent` arm of `groundwork solve` hands the same steps to the solving model as function tools: `search`, `concept`, `expand`, `values`, `joins` and `check`. The model calls them in its own order and ends with its query. The loop runs every call, charges every answer to the budget, skips a call past the step cap or the budget, and records each call in the trial's trace (see [the agent arm](evaluation.md#the-agent-arm)).
 
 ## How the evaluation compares them
 

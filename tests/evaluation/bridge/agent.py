@@ -199,14 +199,14 @@ def test_budget(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
         QUESTION, "", agent.Tools.over(shelf, file)
     )
     assert talk.spent <= 20
-    assert [step.note for step in talk.steps] == ["", agent.REFUSED]
+    assert [step.note for step in talk.steps] == ["", agent.SKIPPED]
     last = script.seen[-1]
     assert last[1] == []
     assert last[0][-1].text == f"{agent.DECLINED}\n{agent.CLOSED}"
 
 
 def test_cap(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
-    """Past the step cap a call is refused, and so is one unasked for.
+    """Past the step cap a call is skipped, and so is one unasked for.
 
     Args:
         shop: The bundle and the database.
@@ -217,7 +217,7 @@ def test_cap(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
     talk = agent.Agent(script, cap=2).talk(
         QUESTION, "", agent.Tools.over(shelf, file)
     )
-    assert [step.note for step in talk.steps] == ["", "", agent.REFUSED]
+    assert [step.note for step in talk.steps] == ["", "", agent.SKIPPED]
     assert talk.reply == "" and not talk.failure
     assert script.seen[-1][1] == []
     assert script.seen[-1][0][-1].text.endswith(agent.CLOSED)
@@ -241,7 +241,7 @@ def test_refusals(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
     talk = agent.Agent(script).talk(
         QUESTION, "", agent.Tools.over(shelf, file)
     )
-    assert [step.note for step in talk.steps] == [agent.FAILED] * 3
+    assert [step.note for step in talk.steps] == [agent.REFUSED] * 3
     answers = [turn.text for turn in script.seen[-1][0] if turn.role == "tool"]
     assert "concept 'shop/ghosts' not found" in answers[0]
     assert "missing a required argument: 'query'" in answers[1]

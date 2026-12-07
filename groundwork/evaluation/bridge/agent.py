@@ -28,7 +28,9 @@ The loop is held to what binds every arm:
   not the model's failure, and stops the run.
 
 Every call is recorded in the trace: the tool, its arguments, the
-tokens charged and whether it was refused or failed. Cached keeps
+tokens charged, and whether it was refused, answered with the tool's
+reason, or skipped, never run because it came past the step cap or
+the budget. Cached keeps
 each of the model's turns in a memo, keyed on the whole conversation
 and the tools offered, so a rerun asks the model only what it has
 not answered.
@@ -63,7 +65,7 @@ STEPS = 8
 FLOOR = 8
 GIVEN = 200
 REFUSED = "refused"
-FAILED = "failed"
+SKIPPED = "skipped"
 DECLINED = "not run: the step cap or the budget is spent"
 CLOSED = "No more tool calls: reply with the SQLite query now."
 GUIDE = (
@@ -90,9 +92,11 @@ class Step:
         given: Its arguments, as compact JSON, cut to GIVEN
             characters.
         tokens: The tokens its answer was charged.
-        note: "" when it answered; "failed" when it refused, such as
-            for a concept that does not exist; "refused" when it was
-            not run, past the step cap or the budget.
+        note: "" when it answered; REFUSED when the tool refused
+            it and answered the model with its reason, such as for
+            a concept that does not exist or arguments it does not
+            take; SKIPPED when it was never run, past the step cap
+            or the budget.
     """
 
     name: str
@@ -493,13 +497,13 @@ class Agent:
             turns.append(move)
             if not move.calls or not offered:
                 trace += [
-                    Step(call.name, given(call), 0, REFUSED)
+                    Step(call.name, given(call), 0, SKIPPED)
                     for call in move.calls
                 ]
                 return Talk(move.text, tuple(trace), spent)
             for call in move.calls:
                 if not self.open(spent, trace):
-                    trace.append(Step(call.name, given(call), 0, REFUSED))
+                    trace.append(Step(call.name, given(call), 0, SKIPPED))
                     turns.append(
                         speakers.Turn(speakers.TOOL, DECLINED, name=call.name)
                     )
@@ -517,7 +521,7 @@ class Agent:
                     return Talk("", tuple(trace), spent, broke)
                 tokens = notes.size(text)
                 spent += tokens
-                note = FAILED if refused else ""
+                note = REFUSED if refused else ""
                 trace.append(Step(call.name, given(call), tokens, note))
                 turns.append(
                     speakers.Turn(speakers.TOOL, text, name=call.name)
