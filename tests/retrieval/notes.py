@@ -1,6 +1,8 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 """Tests: the forms a concept takes, and the columns each covers."""
 
+import re
+
 from groundwork.bundle import definition
 from groundwork.core import values
 from groundwork.retrieval import notes
@@ -91,3 +93,22 @@ def test_other() -> None:
     assert notes.named('SELECT t."A b" FROM t', "a B")
     assert not notes.named("SELECT ids FROM t", "id")
     assert notes.shorten("a b c", 2) == "a b ..."
+
+
+def test_named() -> None:
+    """A name is found whole, in any case, as a pattern finds it."""
+    texts = (
+        "SELECT a_b, Ab, x.ab FROM ab_c",
+        "ab",
+        "(ab)",
+        "abab ab1 _ab ab_",
+        "Ünïcode ab ünïcode",
+        "",
+        'SELECT "A B" FROM t WHERE ab=1',
+    )
+    names = ("ab", "AB", "a b", "a_b", "ünïcode", "b", "x.ab", "", "_")
+    for text in texts:
+        for name in names:
+            pattern = r"(?<![\w])" + re.escape(name) + r"(?![\w])"
+            expected = re.search(pattern, text, re.IGNORECASE) is not None
+            assert notes.named(text, name) == expected, (text, name)

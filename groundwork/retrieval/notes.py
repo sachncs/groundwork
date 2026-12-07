@@ -43,7 +43,6 @@ Typical use:
 """
 
 import dataclasses
-import re
 from collections.abc import Collection, Iterable, Sequence
 
 from groundwork.bundle import definition
@@ -112,10 +111,32 @@ def named(text: str, column: str) -> bool:
 
     Returns:
         True when the name appears, in any case, with no letter,
-        digit or underscore on either side.
+        digit or underscore on either side. No pattern is compiled,
+        so a table of thousands of columns costs no more than
+        reading its text once per column.
     """
-    pattern = r"(?<![\w])" + re.escape(column) + r"(?![\w])"
-    return re.search(pattern, text, re.IGNORECASE) is not None
+    lowered, wanted = text.lower(), column.lower()
+    start = lowered.find(wanted)
+    while start >= 0:
+        end = start + len(wanted)
+        if not (start and word(lowered[start - 1])) and not (
+            end < len(lowered) and word(lowered[end])
+        ):
+            return True
+        start = lowered.find(wanted, start + 1)
+    return False
+
+
+def word(character: str) -> bool:
+    """Reports whether a character can be part of a name.
+
+    Args:
+        character: One character.
+
+    Returns:
+        True for a letter, a digit or an underscore.
+    """
+    return character.isalnum() or character == "_"
 
 
 def qualify(table: str, columns: Iterable[str]) -> frozenset[str]:
