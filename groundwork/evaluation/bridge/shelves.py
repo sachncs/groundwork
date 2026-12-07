@@ -27,7 +27,10 @@ A build sees the database file and the past questions it is handed,
 and nothing else: never a held-out question. Shelves builds each
 distinct pair of database and past questions once, by the hash of
 both, so the many builds an ablation asks for that share a history
-are built a single time. A run done with a bundle may let it go,
+are built a single time, and the builds of one database file share
+the dictionary's proposals and each unit's traced lineage (see
+builder.Memo), which no history changes. A run done with a bundle may
+let it go,
 its folder removed, so a long run over large databases holds only
 the bundles it still needs.
 
@@ -195,6 +198,7 @@ def build(
     records: Sequence[corpus.Record],
     root: pathlib.Path,
     sketch: bool = False,
+    memo: builder.Memo | None = None,
 ) -> Shelf:
     """Builds one arm's bundle from one database.
 
@@ -206,6 +210,8 @@ def build(
             the table arm.
         root: An empty folder to write the bundle in.
         sketch: True to record a sketch of every column's values.
+        memo: What the builds of this database file share; None to
+            work everything out afresh.
 
     Returns:
         The shelf, with no harness.
@@ -221,6 +227,7 @@ def build(
             past=(lambda: past) if past else None,
             dictionary=True,
             sketch=sketch,
+            memo=memo,
         )
     elif sketch:
         steps[source.name] = builder.Steps(sketch=True)
@@ -280,6 +287,7 @@ class Shelves:
             per database file.
         failures: What every build reported failing, for people,
             kept when its shelf is let go.
+        memos: What the builds of each database file share, by file.
     """
 
     def __init__(self, folder: pathlib.Path) -> None:
@@ -292,6 +300,7 @@ class Shelves:
         self.built: dict[str, Shelf] = {}
         self.lookups: dict[pathlib.Path, lookups.Lookup] = {}
         self.failures: set[str] = set()
+        self.memos: dict[pathlib.Path, builder.Memo] = {}
 
     def shelf(
         self,
@@ -333,7 +342,8 @@ class Shelves:
             if root.exists():
                 shutil.rmtree(root)
             root.mkdir(parents=True)
-            self.built[name] = build(file, built, records, root, sketch)
+            memo = self.memos.setdefault(file, builder.Memo())
+            self.built[name] = build(file, built, records, root, sketch, memo)
             self.failures.update(self.built[name].failures)
         if arm == HARNESS and self.built[name].harness is None:
             self.built[name] = looped(self.built[name], self.lookup(file))

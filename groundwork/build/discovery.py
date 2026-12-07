@@ -51,7 +51,7 @@ Typical use:
 import collections
 import dataclasses
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 
 from groundwork.build import units
 from groundwork.bundle import definition
@@ -330,6 +330,7 @@ def trace(
     source: str,
     dialect: str,
     catalog: Mapping[str, Iterable[str]],
+    memo: MutableMapping[str, Mapping[str, object] | None] | None = None,
 ) -> list[tuple[Finding, Mapping[str, object]]]:
     """Keeps each distinct unit once, with its traced lineage.
 
@@ -342,6 +343,10 @@ def trace(
         source: The configured name of the source.
         dialect: The SQL dialect of the source.
         catalog: The column names of each table, by its name.
+        memo: Each SQL's recorded lineage, or None when it does not
+            trace, kept for builds of the same source, dialect and
+            catalog; read and extended in place. None to trace every
+            unit afresh.
 
     Returns:
         Each kept finding with the lineage extension recorded for
@@ -359,23 +364,45 @@ def trace(
         ),
     ):
         chosen.setdefault((finding.unit.kind, finding.unit.sql), finding)
+    kept = {} if memo is None else memo
     traced = []
     for finding in chosen.values():
-        bare = values.Concept(
-            path="",
-            kind=KIND,
-            extensions={definition.RUNTIME: dialect},
-        )
-        try:
-            derived = definition.derive(
-                bare, finding.unit.sql, catalog, source
-            )
-        except errors.Invalid:
-            continue
-        recorded = derived.extensions[definition.KEY]
-        assert isinstance(recorded, Mapping)  # derive writes a mapping.
-        traced.append((finding, recorded))
+        sql = finding.unit.sql
+        if sql not in kept:
+            kept[sql] = recorded(sql, source, dialect, catalog)
+        found = kept[sql]
+        if found is not None:
+            traced.append((finding, found))
     return traced
+
+
+def recorded(
+    sql: str,
+    source: str,
+    dialect: str,
+    catalog: Mapping[str, Iterable[str]],
+) -> Mapping[str, object] | None:
+    """Traces one unit's SQL to the lineage a definition records.
+
+    Args:
+        sql: The unit's SQL.
+        source: The configured name of the source.
+        dialect: The SQL dialect of the source.
+        catalog: The column names of each table, by its name.
+
+    Returns:
+        The lineage extension, or None when the SQL does not trace.
+    """
+    bare = values.Concept(
+        path="", kind=KIND, extensions={definition.RUNTIME: dialect}
+    )
+    try:
+        derived = definition.derive(bare, sql, catalog, source)
+    except errors.Invalid:
+        return None
+    found = derived.extensions[definition.KEY]
+    assert isinstance(found, Mapping)  # derive writes a mapping.
+    return found
 
 
 def rivals(found: Sequence[Finding]) -> list[dict[int, list[str]]]:
@@ -478,6 +505,31 @@ def draft(
         supported first.
     """
     traced = trace(findings, source, dialect, catalog)
+    return write(traced, source, dialect, event, held)
+
+
+def write(
+    traced: Sequence[tuple[Finding, Mapping[str, object]]],
+    source: str,
+    dialect: str,
+    event: values.Event,
+    held: Iterable[Finding] = (),
+) -> list[values.Concept]:
+    """Writes a definition concept for each unit already traced.
+
+    Args:
+        traced: Each distinct finding with its recorded lineage, as
+            trace returns them.
+        source: The configured name of the source they are about.
+        dialect: The SQL dialect of the source, recorded as the
+            definition's runtime.
+        event: The generated event every draft carries.
+        held: Findings that do not stand as definitions, listed only
+            as alternatives of those that share their words.
+
+    Returns:
+        The concepts, as draft describes them.
+    """
     found = [finding for finding, _ in traced]
     drafted = {(finding.unit.kind, finding.unit.sql) for finding in found}
     everyone = found + [

@@ -144,6 +144,26 @@ def test_dropped(folder: pathlib.Path) -> None:
     assert store.reported() == ("a build failed",)
 
 
+def test_shared(folder: pathlib.Path) -> None:
+    """Builds of one file share a memo and build what afresh builds.
+
+    Args:
+        folder: The corpus's parent folder.
+    """
+    found = corpus.Corpus(folder / "corpus")
+    file = found.file("shop")
+    past = found.history("shop")
+    store = shelves.Shelves(folder / "shelves")
+    store.shelf(file, "bridge", past[:1])
+    memo = store.memos[file]
+    assert memo.proposals and memo.traced
+    shared = store.shelf(file, "bridge", past)
+    assert list(store.memos) == [file] and store.memos[file] is memo
+    fresh = shelves.Shelves(folder / "fresh").shelf(file, "bridge", past)
+    assert shared.concepts == fresh.concepts
+    assert written(shared.root) == written(fresh.root)
+
+
 def test_sketched(folder: pathlib.Path) -> None:
     """A build asked to sketch is its own, and sketches every table.
 

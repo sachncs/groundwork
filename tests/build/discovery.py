@@ -273,3 +273,30 @@ def test_ranked() -> None:
     assert "Used by 5 distinct past queries." in listed
     assert "Again" not in active.body
     assert active.links == (north.path,)
+
+
+def test_memo() -> None:
+    """A memo of traced SQL drafts what tracing afresh drafts."""
+    broken = units.Unit(
+        "subset",
+        "SELECT nope FROM customers",
+        "nope",
+        ("customers",),
+        ("customers.nope",),
+    )
+    findings = [
+        discovery.Finding(ACTIVE, ("active customers",)),
+        discovery.Finding(PATH, ("orders of customers",)),
+        discovery.Finding(broken, ("nothing",)),
+    ]
+    memo: dict[str, Mapping[str, object] | None] = {}
+    first = discovery.trace(findings, "shop", "sqlite", SCHEMA, memo)
+    assert set(memo) == {ACTIVE.sql, PATH.sql, broken.sql}
+    assert memo[broken.sql] is None
+    again = discovery.trace(findings, "shop", "sqlite", {}, memo)
+    assert (
+        again == first == discovery.trace(findings, "shop", "sqlite", SCHEMA)
+    )
+    assert discovery.write(first, "shop", "sqlite", EVENT) == (
+        discovery.draft(findings, "shop", "sqlite", SCHEMA, EVENT)
+    )

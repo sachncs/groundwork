@@ -37,6 +37,10 @@ coded values and flags, and follows the keys the joins step accepted,
 so a source with no query history still gets definitions. Both write
 draft Attested Computations under definitions/<source>/, each with
 its SQL, its lineage and the alternatives its words also name.
+Builds that read one source many times, as an evaluation's ablations
+do, can share a Memo: the dictionary step's proposals and each unit's
+traced lineage are then worked out once per source, not once per
+build.
 
 The loaded domain packs come in with the drafter. Their glossary and
 metric concepts are published as people wrote them, under glossary/
@@ -69,6 +73,7 @@ Typical use:
 import dataclasses
 import datetime
 import difflib
+import hashlib
 import re
 from collections.abc import Callable, Mapping, Sequence
 
@@ -322,6 +327,25 @@ class History:
     check: Callable[[str], bool] | None = None
 
 
+class Memo:
+    """What builds of one source share, so each is worked out once.
+
+    A memo belongs to one source as it stands: hand it only to
+    builds of that source, never across a change to its data.
+
+    Attributes:
+        proposals: The dictionary step's proposals, by a digest of
+            the assets, joins and dialect they were made from.
+        traced: Each unit's recorded lineage, by its SQL; None for
+            SQL that does not trace.
+    """
+
+    def __init__(self) -> None:
+        """Creates an empty memo."""
+        self.proposals: dict[str, tuple[discovery.Finding, ...]] = {}
+        self.traced: dict[str, Mapping[str, object] | None] = {}
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class Steps:
     """The optional steps of one source's build, each switched alone.
@@ -337,12 +361,46 @@ class Steps:
             no query history.
         sketch: True to record a sketch of every column's values in
             each table's concept, when the source can sketch.
+        memo: What builds of this source share; None to work
+            everything out afresh.
     """
 
     history: History | None = None
     past: Callable[[], Sequence[mining.Entry]] | None = None
     dictionary: bool = False
     sketch: bool = False
+    memo: Memo | None = None
+
+
+def proposed(
+    source: seams.Source,
+    assets: Sequence[values.Asset],
+    joined: Sequence[tuple[str, joins.Join]],
+    spoken: str,
+    memo: Memo | None,
+) -> tuple[discovery.Finding, ...]:
+    """Proposes the dictionary's definitions, once per memo.
+
+    Args:
+        source: The source.
+        assets: Its assets, marked and scrubbed.
+        joined: Each join the build accepted, with its child asset.
+        spoken: The SQL dialect of the source.
+        memo: What builds of the source share; None to propose
+            afresh.
+
+    Returns:
+        What dictionary.propose returns for the same arguments.
+    """
+    if memo is None:
+        return dictionary.propose(source, assets, joined, spoken)
+    text = repr((source.name, tuple(assets), tuple(joined), spoken))
+    key = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if key not in memo.proposals:
+        memo.proposals[key] = dictionary.propose(
+            source, assets, joined, spoken
+        )
+    return memo.proposals[key]
 
 
 class Builder:
@@ -807,7 +865,7 @@ class Builder:
         if steps.dictionary:
             joined = tally.joined.get(source.name, [])
             try:
-                found += dictionary.propose(source, marked, joined, spoken)
+                found += proposed(source, marked, joined, spoken, steps.memo)
             except Exception as failure:
                 tally.failures.append(
                     Failure(source.name, "", "discovery", describe(failure))
@@ -817,7 +875,7 @@ class Builder:
         )
         taken = {concept.path for concept in tally.concepts}
         taken.update(entry.path for entry in tally.adopted)
-        for concept in discovery.draft(
+        traced = discovery.trace(
             [
                 finding
                 for finding in found
@@ -826,8 +884,10 @@ class Builder:
             source.name,
             spoken,
             tables,
-            event,
-            held,
+            None if steps.memo is None else steps.memo.traced,
+        )
+        for concept in discovery.write(
+            traced, source.name, spoken, event, held
         ):
             if concept.path in taken:
                 tally.failures.append(
