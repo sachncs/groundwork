@@ -174,9 +174,11 @@ def test_talk(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
         "check",
     ]
     answers = [turn for turn in script.seen[-1][0] if turn.role == "tool"]
+    assert len(answers) == len(talk.steps)
     for answer, step in zip(answers, talk.steps):
         assert answer.text.endswith(f"[{step.name}: {step.tokens} tokens]")
         assert notes.size(answer.text) == step.tokens
+        assert step.text == answer.text
     assert "'North' -> customers.region (database)" in answers[1].text
     assert answers[-1].text.startswith("compiles")
     assert talk.steps[4].given == '{"tables":"orders"}'
@@ -200,6 +202,8 @@ def test_budget(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
     )
     assert talk.spent <= 20
     assert [step.note for step in talk.steps] == ["", agent.SKIPPED]
+    assert notes.size(talk.steps[0].text) == talk.steps[0].tokens > 0
+    assert talk.steps[1].text == agent.DECLINED
     last = script.seen[-1]
     assert last[1] == []
     assert last[0][-1].text == f"{agent.DECLINED}\n{agent.CLOSED}"
@@ -218,6 +222,8 @@ def test_cap(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
         QUESTION, "", agent.Tools.over(shelf, file)
     )
     assert [step.note for step in talk.steps] == ["", "", agent.SKIPPED]
+    assert all(step.text.startswith("- ") for step in talk.steps[:2])
+    assert talk.steps[2].text == ""
     assert talk.reply == "" and not talk.failure
     assert script.seen[-1][1] == []
     assert script.seen[-1][0][-1].text.endswith(agent.CLOSED)
@@ -243,6 +249,10 @@ def test_refusals(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
     )
     assert [step.note for step in talk.steps] == [agent.REFUSED] * 3
     answers = [turn.text for turn in script.seen[-1][0] if turn.role == "tool"]
+    assert [step.text for step in talk.steps] == answers
+    assert [step.tokens for step in talk.steps] == [
+        notes.size(answer) for answer in answers
+    ]
     assert "concept 'shop/ghosts' not found" in answers[0]
     assert "missing a required argument: 'query'" in answers[1]
     assert "no tool named 'guess'" in answers[2]
@@ -392,7 +402,7 @@ class Reader:
 
 def gathered(
     scene: harness.Scene, store: shelves.Shelves, leak: bool = False
-) -> str:
+) -> tuple[str, str]:
     """Has the reader talk through every held-out question, ablated.
 
     Args:
@@ -402,8 +412,9 @@ def gathered(
             history, as a broken build path would.
 
     Returns:
-        The text of every turn the reader was shown, and of every
-        step of each trace: the tool, its arguments and its note.
+        The text of every turn the reader was shown, and the text of
+        every step of each trace: the tool, its arguments, its note
+        and the text it handed back.
     """
     reader = Reader()
     traced: list[str] = []
@@ -421,9 +432,10 @@ def gathered(
         tools = agent.Tools.over(shelf, scene.file)
         talk = talker.talk(settled.record.question, "", tools)
         traced += [
-            f"{step.name} {step.given} {step.note}" for step in talk.steps
+            f"{step.name} {step.given} {step.note} {step.text}"
+            for step in talk.steps
         ]
-    return "\n".join(reader.seen + traced)
+    return "\n".join(reader.seen), "\n".join(traced)
 
 
 def test_sealed() -> None:
@@ -433,18 +445,22 @@ def test_sealed() -> None:
     The reader then searches, reads every note it finds in full and
     follows every link, over the very bundle the bridge arm builds
     without the question's near past queries. The marker held-out
-    SQL and hints carry appears in nothing it was shown; handed to a
-    build as history, it would.
+    SQL and hints carry appears in nothing it was shown and in no
+    step of any trace, whose text is what the tools handed back;
+    handed to a build as history, it would, and the trace alone
+    would show it.
     """
     with tempfile.TemporaryDirectory() as root:
         folder = pathlib.Path(root)
         found = corpus.Corpus(bridge.make(folder / "corpus"))
         scene = harness.stage(found, "shop")
-        text = gathered(scene, shelves.Shelves(folder / "shelves"))
-        assert "[concept:" in text and bridge.CANARY not in text
+        seen, traced = gathered(scene, shelves.Shelves(folder / "shelves"))
+        assert "[concept:" in traced
+        text = f"{seen}\n{traced}"
+        assert bridge.CANARY not in text
         for entry in scene.sound + scene.noisy:
             assert entry.record.sql not in text
             if entry.record.evidence:
                 assert entry.record.evidence not in text
-        leaked = gathered(scene, shelves.Shelves(folder / "leaked"), True)
+        _, leaked = gathered(scene, shelves.Shelves(folder / "leaked"), True)
         assert bridge.CANARY in leaked

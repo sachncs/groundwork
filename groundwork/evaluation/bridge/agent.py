@@ -28,9 +28,10 @@ The loop is held to what binds every arm:
   not the model's failure, and stops the run.
 
 Every call is recorded in the trace: the tool, its arguments, the
-tokens charged, and whether it was refused, answered with the tool's
+tokens charged, whether it was refused, answered with the tool's
 reason, or skipped, never run because it came past the step cap or
-the budget. Cached keeps
+the budget, and the text the model was handed back. The trace thus
+holds every word the tools showed the model. Cached keeps
 each of the model's turns in a memo, keyed on the whole conversation
 and the tools offered, so a rerun asks the model only what it has
 not answered.
@@ -97,12 +98,16 @@ class Step:
             a concept that does not exist or arguments it does not
             take; SKIPPED when it was never run, past the step cap
             or the budget.
+        text: What the model was handed back: the tool's answer or
+            refusal, as charged; DECLINED for a call skipped while
+            tools were offered; "" for one made when none were.
     """
 
     name: str
     given: str
     tokens: int = 0
     note: str = ""
+    text: str = ""
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -503,7 +508,10 @@ class Agent:
                 return Talk(move.text, tuple(trace), spent)
             for call in move.calls:
                 if not self.open(spent, trace):
-                    trace.append(Step(call.name, given(call), 0, SKIPPED))
+                    skipped = Step(
+                        call.name, given(call), 0, SKIPPED, DECLINED
+                    )
+                    trace.append(skipped)
                     turns.append(
                         speakers.Turn(speakers.TOOL, DECLINED, name=call.name)
                     )
@@ -522,7 +530,7 @@ class Agent:
                 tokens = notes.size(text)
                 spent += tokens
                 note = REFUSED if refused else ""
-                trace.append(Step(call.name, given(call), tokens, note))
+                trace.append(Step(call.name, given(call), tokens, note, text))
                 turns.append(
                     speakers.Turn(speakers.TOOL, text, name=call.name)
                 )

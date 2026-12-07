@@ -490,7 +490,8 @@ def probed(source: corpus.Corpus, folder: pathlib.Path) -> str:
 
     Returns:
         The text of every turn the reader was shown, of every step
-        of each trace, and of each trial's detail.
+        of each trace with the text it handed back, and of each
+        trial's detail.
     """
     reader = agents.Reader()
     options = solving.Options(
@@ -502,7 +503,7 @@ def probed(source: corpus.Corpus, folder: pathlib.Path) -> str:
     result = solving.run(source, Solver(), options, folder / "w", speak=reader)
     assert {trial.mode for trial in result.trials} == {harness.ABLATED}
     traced = [
-        f"{step.name} {step.given} {step.note}"
+        f"{step.name} {step.given} {step.note} {step.text}"
         for trial in result.trials
         for step in trial.trace
     ]

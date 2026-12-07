@@ -454,6 +454,7 @@ def summarize(result: solving.Result) -> dict[str, object]:
                         "given": step.given,
                         "tokens": step.tokens,
                         "note": step.note,
+                        "text": step.text,
                     }
                     for step in trial.trace
                 ],

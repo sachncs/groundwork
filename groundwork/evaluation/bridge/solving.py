@@ -131,8 +131,9 @@ class Trial:
             agent arm's tool answers.
         sql: The query the model wrote.
         detail: Why it failed, for people.
-        trace: Each tool call the agent arm's model made, in order;
-            empty for every other arm.
+        trace: Each tool call the agent arm's model made, in order,
+            with the text it was handed back; empty for every other
+            arm.
     """
 
     database: str

@@ -179,7 +179,7 @@ def test_comparisons() -> None:
 
 def test_agent() -> None:
     """The agent arm is paired with the arms that share its bundle."""
-    step = agent.Step("search", '{"query":"x"}', 7)
+    step = agent.Step("search", '{"query":"x"}', 7, text="- orders (table)")
     agents = tuple(
         dataclasses.replace(
             trial(place, "agent", "full", "wrong" if place else "correct"),
@@ -211,7 +211,13 @@ def test_agent() -> None:
     assert not [row for row in rows if row["second"] == "harness full"]
     traced = find(summary["trials"], arm="agent", id="q0")
     assert traced["trace"] == [
-        {"tool": "search", "given": '{"query":"x"}', "tokens": 7, "note": ""}
+        {
+            "tool": "search",
+            "given": '{"query":"x"}',
+            "tokens": 7,
+            "note": "",
+            "text": "- orders (table)",
+        }
     ]
     options = summary["options"]
     assert isinstance(options, dict) and options["steps"] == agent.STEPS
