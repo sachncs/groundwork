@@ -15,15 +15,20 @@ its table; any other concept covers none. A table counts as covered,
   concepts cover together, for k of 1, 5 and 10.
 * Exact cover is whether the first five cover every gold column.
 * Budget recall is the same share for the notes a reader is shown
-  within a budget of whitespace tokens: 1000 and 2000 tokens, the
-  same for every arm, so an arm cannot win by returning more or
-  larger concepts. Every arm fills the budget the same way (see
+  within a budget of whitespace tokens: 1000 and 2000 tokens unless
+  others are asked for, the same for every arm, so an arm cannot win
+  by returning more or larger concepts. Under the "found" schema
+  (see outline) the schema the notes reach shares that budget, and
+  counts as covering what it shows: the notes and the schema are
+  fitted together, the notes' budget cut by what the pair ran over
+  until they fit. Every arm fills the budget the same way (see
   retrieval.budget): the notes that cover the most weight per token,
   each concept weighed by its rank, a table shown as a brief of its
   columns when its body does not fit. No arm pads its budget with
   tables its retrieval did not reach. A note covers what its text
   shows: a table's columns, or the columns a definition's SQL
-  names.
+  names. The gold columns covered and the tokens taken are kept for
+  each budget, so two arms can be compared column by column.
 * Evidence recovery asks whether the first five recover what the
   question's evidence (its hint) names, as hint reads it over the
   gold SQL's tables. When it states a formula, a definition among
@@ -58,6 +63,7 @@ from groundwork.core import values
 from groundwork.evaluation.bridge import corpus
 from groundwork.evaluation.bridge import gold
 from groundwork.evaluation.bridge import hint
+from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import shelves
 from groundwork.retrieval import budget as budgets
 from groundwork.retrieval import harness as harnesses
@@ -81,8 +87,8 @@ class Score:
         recall: Link recall at each of TOPS.
         cover: True when the first COVER concepts cover every gold
             column.
-        budget: The recall of the notes shown within each of
-            BUDGETS.
+        budget: The recall of the context shown within each
+            budget, in the order the budgets were asked for.
         evidence: "hit" or "miss" when the evidence names a formula
             or a column, "unscored" when it names neither, and
             "none" when the question has no evidence.
@@ -92,6 +98,10 @@ class Score:
             largest of TOPS.
         reason: Why the evidence is unscored, as hint gives it; ""
             otherwise.
+        covered: The gold columns the context covers within each
+            budget, sorted.
+        spent: The whitespace tokens the context takes within each
+            budget: the notes', and the schema's under "found".
     """
 
     recall: tuple[float, ...]
@@ -101,6 +111,8 @@ class Score:
     bridged: float | None = None
     retrieved: tuple[str, ...] = ()
     reason: str = ""
+    covered: tuple[tuple[str, ...], ...] = ()
+    spent: tuple[int, ...] = ()
 
 
 def held(source: corpus.Corpus, database: str) -> tuple[corpus.Record, ...]:
@@ -282,7 +294,10 @@ def loop(shelf: shelves.Shelf) -> harnesses.Harness:
 
 
 def rank(
-    text: str, shelf: shelves.Shelf, arm: str = shelves.BRIDGE
+    text: str,
+    shelf: shelves.Shelf,
+    arm: str = shelves.BRIDGE,
+    budget: int = max(BUDGETS),
 ) -> list[values.Concept]:
     """Retrieves concepts for a question's words.
 
@@ -290,13 +305,15 @@ def rank(
         text: The question.
         shelf: The shelf to search.
         arm: The arm; the harness arm ranks by its loop of steps,
-            run at the largest of BUDGETS, every other by search.
+            every other by search.
+        budget: The budget the harness arm's loop runs at, the
+            largest of those scored.
 
     Returns:
         Up to DEPTH concepts, best first.
     """
     if arm == shelves.HARNESS:
-        gathered = loop(shelf).gather(text, max(BUDGETS))
+        gathered = loop(shelf).gather(text, budget)
         return [shelf.concepts[path] for path in gathered.ranked[:DEPTH]]
     return [
         shelf.concepts[hit.path]
@@ -331,8 +348,82 @@ def show(
     return packed(ranked, shelf, budget)
 
 
+def framed(
+    text: str,
+    shelf: shelves.Shelf,
+    arm: str,
+    budget: int,
+    ranked: Sequence[values.Concept] | None = None,
+) -> tuple[list[notes.Note], str]:
+    """Fits an arm's notes and the schema they reach into one budget.
+
+    The notes are filled first at the whole budget; while they and
+    the schema they reach together run over it, the notes are filled
+    again at a budget smaller by what was run over. Every arm is
+    fitted this way.
+
+    Args:
+        text: The question.
+        shelf: The shelf to retrieve from.
+        arm: The arm.
+        budget: The most whitespace tokens the notes and the schema
+            may take together.
+        ranked: The arm's ranked concepts, when already retrieved.
+
+    Returns:
+        The notes, in the order they were taken, and the schema they
+        reach, as outline draws it; nothing when no notes fit.
+    """
+    if ranked is None and arm != shelves.HARNESS:
+        ranked = rank(text, shelf, arm)
+    limit = budget
+    while limit > 0:
+        taken = show(text, shelf, arm, limit, ranked)
+        drawn = outline.drawn(shelf.assets, union(taken))
+        over = sum(note.size for note in taken) + outline.size(drawn) - budget
+        if over <= 0:
+            return taken, drawn
+        limit -= over
+    return [], ""
+
+
+def measure(
+    text: str,
+    shelf: shelves.Shelf,
+    arm: str,
+    budget: int,
+    schema: str,
+    ranked: Sequence[values.Concept],
+) -> tuple[frozenset[str], int]:
+    """Measures what an arm's context covers within one budget.
+
+    Args:
+        text: The question.
+        shelf: The shelf to retrieve from.
+        arm: The arm.
+        budget: The budget.
+        schema: "full" or "found", as outline describes them.
+        ranked: The arm's ranked concepts.
+
+    Returns:
+        What the notes cover, and under "found" what the schema they
+        reach shows; and the tokens they take together.
+    """
+    if schema == outline.FOUND:
+        taken, drawn = framed(text, shelf, arm, budget, ranked)
+        shown = outline.sighted(shelf.assets, union(taken))
+        spent = sum(note.size for note in taken) + outline.size(drawn)
+        return union(taken) | outline.covers(shown), spent
+    taken = show(text, shelf, arm, budget, ranked)
+    return union(taken), sum(note.size for note in taken)
+
+
 def score(
-    settled: gold.Gold, shelf: shelves.Shelf, arm: str = shelves.BRIDGE
+    settled: gold.Gold,
+    shelf: shelves.Shelf,
+    arm: str = shelves.BRIDGE,
+    limits: Sequence[int] = BUDGETS,
+    schema: str = outline.FULL,
 ) -> Score:
     """Scores one sound question against one shelf's retrieval.
 
@@ -343,13 +434,20 @@ def score(
         settled: The sound question.
         shelf: The shelf to retrieve from.
         arm: The arm, which decides how the shelf is retrieved from.
+        limits: The token budgets the context is scored within.
+        schema: "full" or "found": whether the schema the notes
+            reach shares each budget, as outline describes.
 
     Returns:
         The score.
     """
     question = settled.record.question
-    ranked = rank(question, shelf, arm)
+    ranked = rank(question, shelf, arm, max(limits))
     wanted = gold.wanted(settled.found)
+    shown = [
+        measure(question, shelf, arm, limit, schema, ranked)
+        for limit in limits
+    ]
 
     def within(concepts: Iterable[values.Concept]) -> float:
         """Measures the recall of some retrieved concepts.
@@ -379,12 +477,11 @@ def score(
     return Score(
         recall=tuple(within(ranked[:top]) for top in TOPS),
         cover=within(first) == 1.0,
-        budget=tuple(
-            recall(wanted, union(show(question, shelf, arm, limit, ranked)))
-            for limit in BUDGETS
-        ),
+        budget=tuple(recall(wanted, reached) for reached, _ in shown),
         evidence=evidence,
         bridged=bridged,
         retrieved=tuple(concept.path for concept in ranked[: max(TOPS)]),
         reason=reason,
+        covered=tuple(tuple(sorted(wanted & reached)) for reached, _ in shown),
+        spent=tuple(spent for _, spent in shown),
     )

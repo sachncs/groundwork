@@ -12,7 +12,9 @@ from groundwork.core import errors
 from groundwork.evaluation.bridge import context
 from groundwork.evaluation.bridge import corpus
 from groundwork.evaluation.bridge import harness
+from groundwork.evaluation.bridge import haystack
 from groundwork.evaluation.bridge import novelty
+from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import scoring
 from groundwork.evaluation.bridge import shelves
 from tests.evaluation import bridge
@@ -202,3 +204,129 @@ def test_sealed() -> None:
                 assert entry.record.evidence not in text
         leaked = gathered(scene, shelves.Shelves(folder / "leaked"), True)
         assert bridge.CANARY in leaked
+
+
+def test_decoys() -> None:
+    """A whole run scores among decoys, its schema in the budget.
+
+    Questions that mine the same history are scored together and
+    their bundle let go, yet the trials keep their order.
+    """
+    with tempfile.TemporaryDirectory() as root:
+        folder = pathlib.Path(root)
+        found = corpus.Corpus(bridge.make(folder / "corpus"))
+        options = harness.Options(
+            modes=("ablated", "full"),
+            resamples=50,
+            budgets=(60, 200),
+            schema=outline.FOUND,
+            decoys=haystack.SYNONYM,
+            scale=2,
+        )
+        result = harness.run(found, options, folder / "work")
+        assert [
+            (name, copy.kind, copy.injected, copy.real)
+            for name, copy in result.copies
+        ] == [("shop", "synonym", 18, 9)]
+        assert [
+            (trial.mode, trial.name, trial.arm) for trial in result.trials
+        ] == [
+            (mode, name, arm)
+            for mode in ("ablated", "full")
+            for name in ("t1", "t2", "t5")
+            for arm in shelves.ARMS
+        ]
+        for trial in result.trials:
+            assert len(trial.score.budget) == 2
+            assert all(
+                spent <= limit
+                for spent, limit in zip(trial.score.spent, (60, 200))
+            )
+        held = sorted(
+            path.name for path in (folder / "work/shelves").iterdir()
+        )
+        assert len(held) == 1
+        plain = harness.run(
+            found,
+            dataclasses.replace(options, decoys="", schema=outline.FULL),
+            folder / "plain",
+        )
+        assert not plain.copies
+
+
+def test_checked() -> None:
+    """Options no run can honour are refused before any build."""
+    with tempfile.TemporaryDirectory() as root:
+        folder = pathlib.Path(root)
+        found = corpus.Corpus(bridge.make(folder / "corpus"))
+        for options in (
+            harness.Options(schema="some"),
+            harness.Options(decoys="noise"),
+            harness.Options(decoys="stale", scale=0),
+            harness.Options(budgets=()),
+            harness.Options(budgets=(0, 100)),
+        ):
+            with pytest.raises(errors.Invalid):
+                harness.run(found, options, folder / "work")
+        assert not (folder / "work").exists()
+
+
+def reached(scene: harness.Scene, store: shelves.Shelves) -> str:
+    """Gathers every arm's found-schema context among decoys.
+
+    Args:
+        scene: The shop, its gold settled, over a decoy copy.
+        store: Where bundles are built.
+
+    Returns:
+        The decoy copy's data dictionary, then every prompt each arm
+        shows under the ablated condition, at two budgets.
+    """
+    texts = [
+        file.read_text(encoding="utf-8")
+        for file in sorted((scene.file.parent / "descriptions").iterdir())
+    ]
+    for settled in scene.sound + scene.noisy:
+        overlap = scene.overlaps.get(settled.record.name, novelty.Overlap())
+        records = harness.subset(harness.ABLATED, scene.history, overlap)
+        question = settled.record.question
+        for arm in shelves.ARMS:
+            shelf = store.shelf(scene.file, arm, records)
+            for budget in (60, 2000):
+                found = context.reached(arm, question, shelf, budget=budget)
+                texts.append(found.prompt(question))
+    return "\n".join(texts)
+
+
+def test_unseen() -> None:
+    """No decoy or schema text carries held-out SQL or hints.
+
+    Decoys are named and described from the data dictionary and the
+    columns' names alone, and the schema from the survey, so the
+    marker held-out SQL and hints carry appears in neither, nor in
+    any context shown among them. Written into the dictionary the
+    decoys draw on, the marker does reach them.
+    """
+    with tempfile.TemporaryDirectory() as root:
+        folder = pathlib.Path(root)
+        found = corpus.Corpus(bridge.make(folder / "corpus"))
+        scene = harness.stage(found, "shop")
+        for kind in haystack.KINDS:
+            copy = haystack.inject(scene.file, folder / kind, kind, 3, seed=7)
+            moved = dataclasses.replace(scene, file=copy.file)
+            text = reached(moved, shelves.Shelves(folder / f"{kind}-shelves"))
+            assert "CREATE TABLE" in text and bridge.CANARY not in text
+            for entry in scene.sound + scene.noisy:
+                assert entry.record.sql not in text
+                if entry.record.evidence:
+                    assert entry.record.evidence not in text
+        described = scene.file.parent / "descriptions" / "orders.csv"
+        with described.open("a", encoding="utf-8") as handle:
+            handle.write(f"placed,The {bridge.CANARY} day.,\n")
+        leaked = haystack.inject(
+            scene.file, folder / "leaked", haystack.SYNONYM, 3, seed=7
+        )
+        assert bridge.CANARY in "\n".join(
+            file.read_text(encoding="utf-8")
+            for file in (leaked.file.parent / "descriptions").iterdir()
+        )

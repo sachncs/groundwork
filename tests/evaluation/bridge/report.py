@@ -166,3 +166,60 @@ def test_helpers() -> None:
         )
         is None
     )
+
+
+def test_dominance(result: harness.Result) -> None:
+    """Each candidate's coverage is set against the table arm's.
+
+    Args:
+        result: The harness result.
+    """
+    rows = report.dominance(result)
+    assert len(rows) == 3 * 2 * 2
+    assert {row["arm"] for row in rows} == {"bridge", "harness"}
+    assert {row["budget"] for row in rows} == set(scoring.BUDGETS)
+    for row in rows:
+        assert row["count"] == 3
+        dominated, strict = row["dominated"], row["strict"]
+        assert isinstance(dominated, float) and isinstance(strict, float)
+        assert 0.0 <= strict <= dominated <= 1.0
+        coverage, table, effect = row["coverage"], row["table"], row["effect"]
+        assert isinstance(coverage, float) and isinstance(table, float)
+        assert effect == round(coverage - table, 4)
+    text = report.render(report.summarize(result))
+    assert "## Dominance over the table arm" in text
+    assert "schema full: the whole schema, free" in text
+    assert "## Decoy copies" not in text
+
+
+def test_budgets() -> None:
+    """Any budgets may be scored, each its own metric and column."""
+    assert list(report.metrics((2000, 4000))) == [
+        "recall@5",
+        "cover@5",
+        "budget@2000",
+        "budget@4000",
+        "evidence",
+    ]
+    with tempfile.TemporaryDirectory() as root:
+        folder = pathlib.Path(root)
+        found = corpus.Corpus(bridge.make(folder / "corpus"))
+        options = harness.Options(
+            modes=("none",),
+            resamples=50,
+            budgets=(50, 400),
+            schema="found",
+            decoys="stale",
+            scale=1,
+        )
+        run = harness.run(found, options, folder / "work")
+        summary = report.summarize(run)
+        text = report.render(summary)
+    assert "| R@50 tokens | R@400 tokens |" in text
+    assert "scored among stale decoys at 1x" in text
+    assert "## Decoy copies" in text
+    assert {row["metric"] for row in report.comparisons(run)} >= {
+        "budget@50",
+        "budget@400",
+    }
+    assert report.listed(summary, "copies")[0]["injected"] == 9

@@ -13,6 +13,7 @@ from groundwork.core import values
 from groundwork.evaluation.bridge import corpus
 from groundwork.evaluation.bridge import gold
 from groundwork.evaluation.bridge import hint
+from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import scoring
 from groundwork.evaluation.bridge import shelves
 from groundwork.sources import sqlite
@@ -215,3 +216,38 @@ def test_computes(bench: Bench) -> None:
         extensions={"computation": "SELECT nope FROM orders"},
     )
     assert not scoring.computes(broken, shelf)
+
+
+def test_found(bench: Bench) -> None:
+    """Under "found" every arm's budget pays for its schema alike.
+
+    Args:
+        bench: Both arms and the gold.
+    """
+    first = bench.golds["t1"]
+    wanted = gold.wanted(first.found)
+    limits = (40, 90, 2000)
+    for shelf, arm in (
+        (bench.table, shelves.TABLE),
+        (bench.span, shelves.BRIDGE),
+        (bench.span, shelves.HARNESS),
+    ):
+        found = scoring.score(first, shelf, arm, limits, outline.FOUND)
+        assert len(found.budget) == len(found.covered) == len(limits)
+        for place, limit in enumerate(limits):
+            covered = frozenset(found.covered[place])
+            assert covered <= wanted
+            assert found.budget[place] == scoring.recall(wanted, covered)
+            assert found.spent[place] <= limit
+            taken, drawn = scoring.framed(
+                first.record.question, shelf, arm, limit
+            )
+            spent = sum(note.size for note in taken) + outline.size(drawn)
+            assert found.spent[place] == spent
+        free = scoring.score(first, shelf, arm, limits)
+        assert free.recall == found.recall
+        assert found.budget[-1] == 1.0
+    assert scoring.framed("zzqx wibble", bench.span, shelves.BRIDGE, 50) == (
+        [],
+        "",
+    )

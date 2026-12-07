@@ -27,6 +27,12 @@ The loop is held to what binds every arm:
   the server's tools do. Any other exception is a bug in the code,
   not the model's failure, and stops the run.
 
+Under the "found" schema (see outline) the model starts with no
+schema: each tool's answer is followed by the CREATE TABLE lines of
+the tables and columns it names for the first time, and those lines
+are charged with the answer, so the agent pays for its schema as
+every arm does.
+
 Every call is recorded in the trace: the tool, its arguments, the
 tokens charged, whether it was refused, answered with the tool's
 reason, or skipped, never run because it came past the step cap or
@@ -51,8 +57,10 @@ from collections.abc import Sequence
 
 from groundwork.build import model as models
 from groundwork.core import errors
+from groundwork.core import values
 from groundwork.evaluation.bridge import context
 from groundwork.evaluation.bridge import memo as memos
+from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import shelves
 from groundwork.evaluation.bridge import speaker as speakers
 from groundwork.retrieval import checker as checkers
@@ -420,6 +428,8 @@ class Agent:
         speak: Takes the model's turns.
         budget: The tokens every conversation's tool answers share.
         cap: The most tool calls one conversation may make.
+        assets: The database's tables, when the schema is shown only
+            as the tools reach it; None when it is shown whole.
     """
 
     def __init__(
@@ -427,6 +437,7 @@ class Agent:
         speak: speakers.Speak,
         budget: int = context.BUDGET,
         cap: int = STEPS,
+        assets: Sequence[values.Asset] | None = None,
     ) -> None:
         """Readies the conversations.
 
@@ -434,10 +445,13 @@ class Agent:
             speak: Takes the model's turns.
             budget: The tokens the tool answers share.
             cap: The most tool calls one conversation may make.
+            assets: The database's tables, to show the schema as the
+                tools reach it; None to show it whole up front.
         """
         self.speak = speak
         self.budget = budget
         self.cap = cap
+        self.assets = assets
 
     def opening(self, question: str, schema: str) -> str:
         """Writes the user's message that opens a conversation.
@@ -451,14 +465,36 @@ class Agent:
             the question and how to end.
         """
         guide = GUIDE.format(budget=self.budget, steps=self.cap)
-        parts = [
-            context.INSTRUCTION,
-            f"Schema:\n{schema}",
-            guide,
-            f"Question: {question}",
-            FINISH,
-        ]
+        parts = [context.INSTRUCTION]
+        if schema:
+            parts.append(f"Schema:\n{schema}")
+        parts += [guide, f"Question: {question}", FINISH]
         return "\n\n".join(parts)
+
+    def extend(self, text: str, seen: set[str], left: int) -> str:
+        """Follows a tool's answer with the schema it reached anew.
+
+        Args:
+            text: The answer.
+            seen: What the conversation reached before; what the
+                answer adds is added when it is shown.
+            left: The tokens left; the answer and its schema take no
+                more.
+
+        Returns:
+            The answer, then "Schema:" and the CREATE TABLE lines of
+            the tables and columns it names for the first time, when
+            there are any and they fit; else the answer as it is.
+        """
+        if self.assets is None:
+            return text
+        reached = outline.named(text, self.assets)
+        grown = outline.grown(self.assets, seen, reached)
+        extended = f"{text}\nSchema:\n{grown}"
+        if not grown or notes.size(extended) > left:
+            return text
+        seen.update(reached)
+        return extended
 
     def open(self, spent: int, steps: Sequence[Step]) -> bool:
         """Reports whether the model may still call a tool.
@@ -478,7 +514,8 @@ class Agent:
 
         Args:
             question: The question's words.
-            schema: The database's schema.
+            schema: The schema shown up front; "" when it is shown
+                only as the tools reach it.
             tools: The tools over the arm's bundle and database.
 
         Returns:
@@ -492,6 +529,7 @@ class Agent:
         """
         turns = [speakers.Turn(speakers.USER, self.opening(question, schema))]
         trace: list[Step] = []
+        seen: set[str] = set()
         spent = 0
         offered = self.open(spent, trace)
         while True:
@@ -527,6 +565,7 @@ class Agent:
                     kind = type(failure).__name__
                     broke = f"tool {call.name}: {kind}: {failure}"
                     return Talk("", tuple(trace), spent, broke)
+                text = self.extend(text, seen, self.budget - spent)
                 tokens = notes.size(text)
                 spent += tokens
                 note = REFUSED if refused else ""

@@ -20,6 +20,16 @@ budget and a cap on its calls, and ends with its query (see agent).
 Each call is kept in the trial's trace. It needs a speaker, a model
 that takes turns with tools, and runs only when asked for.
 
+How much schema every arm shows is set once for the run (see
+outline): the whole schema, free, or only the tables and columns
+each arm's own retrieval reached, counted in its budget. The agent
+arm under "found" starts with no schema and is shown, beside each
+tool's answer, the schema of the tables and columns that answer
+names for the first time, charged to the same budget. On request
+every question is also asked of a copy of its database that holds
+one kind of decoy at one scale (see haystack); the gold rows are
+read from the original, and the decoys add columns, never rows.
+
 On request each database is also renamed (see rename): its tables
 and columns become tokens, its gold SQL, history and dictionary are
 rewritten to match, and the bare and bridge arms run again on the
@@ -54,7 +64,9 @@ from groundwork.evaluation.bridge import determinism
 from groundwork.evaluation.bridge import execution
 from groundwork.evaluation.bridge import gold
 from groundwork.evaluation.bridge import harness
+from groundwork.evaluation.bridge import haystack
 from groundwork.evaluation.bridge import novelty
+from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import rename
 from groundwork.evaluation.bridge import shelves
 from groundwork.evaluation.bridge import speaker as speakers
@@ -90,9 +102,14 @@ class Options:
         deadline: The most seconds a query may run.
         limit: The most sound questions asked per database, in file
             order; zero for all.
-        seed: The seed for every resample.
+        seed: The seed for every resample and every decoy.
         resamples: How many bootstrap resamples each comparison
             draws.
+        schema: "full" or "found", as outline describes them.
+        decoys: The kind of decoy every question is asked among,
+            "synonym" or "stale"; "" to ask of the databases as they
+            are.
+        scale: Decoys per real column, when decoys are asked for.
     """
 
     arms: tuple[str, ...] = context.ARMS
@@ -105,6 +122,9 @@ class Options:
     limit: int = 0
     seed: int = 7
     resamples: int = 2000
+    schema: str = outline.FULL
+    decoys: str = ""
+    scale: int = 10
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -127,8 +147,9 @@ class Trial:
         outcome: "correct", "wrong", "error" or "timeout" as
             execution rules; "unanswered" when the model gave no
             reply.
-        spent: The whitespace tokens the arm's notes took, or the
-            agent arm's tool answers.
+        spent: The whitespace tokens charged to the budget: the
+            arm's notes, or the agent arm's tool answers, with the
+            schema shown under "found".
         sql: The query the model wrote.
         detail: Why it failed, for people.
         trace: Each tool call the agent arm's model made, in order,
@@ -261,7 +282,7 @@ def schema(file: pathlib.Path) -> str:
     Returns:
         Its CREATE TABLE statements.
     """
-    return context.schema(sqlite.Sqlite(file.stem, file).survey())
+    return outline.schema(sqlite.Sqlite(file.stem, file).survey())
 
 
 def original(scene: harness.Scene, options: Options) -> Setting:
@@ -299,6 +320,33 @@ def original(scene: harness.Scene, options: Options) -> Setting:
         schema=schema(scene.file),
         history=scene.history,
         cases=tuple(cases),
+    )
+
+
+def decoyed(
+    setting: Setting, folder: pathlib.Path, options: Options
+) -> Setting:
+    """Moves a setting onto a copy of its database with decoys.
+
+    The gold rows were read from the original; the decoys add
+    columns, never rows, so the gold reads the same rows on the copy.
+
+    Args:
+        setting: The setting.
+        folder: Where the copy is written.
+        options: What to run; its decoys, scale and seed apply.
+
+    Returns:
+        The setting over the copy, with the copy's schema; the
+        setting as it is when no decoys were asked for.
+    """
+    if not options.decoys:
+        return setting
+    copy = haystack.inject(
+        setting.file, folder, options.decoys, options.scale, options.seed
+    )
+    return dataclasses.replace(
+        setting, file=copy.file, schema=schema(copy.file)
     )
 
 
@@ -454,14 +502,19 @@ def write(
     """
     record = case.settled.record
     try:
-        shown = context.gather(
-            arm,
-            record.question,
-            setting.schema,
-            shelf,
-            record.evidence,
-            options.budget,
-        )
+        if options.schema == outline.FOUND:
+            shown = context.reached(
+                arm, record.question, shelf, record.evidence, options.budget
+            )
+        else:
+            shown = context.gather(
+                arm,
+                record.question,
+                setting.schema,
+                shelf,
+                record.evidence,
+                options.budget,
+            )
     except errors.Error as failure:
         return execution.Attempt("", UNANSWERED, f"retrieval: {failure}"), 0
     try:
@@ -504,9 +557,16 @@ def converse(
     if shelf is None or models.speak is None:
         raise errors.Invalid("the agent arm needs a bundle and a speaker")
     tools = agent.Tools.over(shelf, setting.file)
-    talker = agent.Agent(models.speak, options.budget, options.steps)
+    found = options.schema == outline.FOUND
+    talker = agent.Agent(
+        models.speak,
+        options.budget,
+        options.steps,
+        shelf.assets if found else None,
+    )
     record = case.settled.record
-    talk = talker.talk(record.question, setting.schema, tools)
+    shown = "" if found else setting.schema
+    talk = talker.talk(record.question, shown, tools)
     if talk.failure:
         tried = execution.Attempt("", UNANSWERED, talk.failure)
     else:
@@ -597,6 +657,14 @@ def run(
         raise errors.Invalid(f"unknown arms or conditions: {unknown}")
     if AGENT in options.arms and speak is None:
         raise errors.Invalid("the agent arm needs a model that takes tools")
+    harness.check(
+        harness.Options(
+            schema=options.schema,
+            decoys=options.decoys,
+            scale=options.scale,
+            budgets=(options.budget,),
+        )
+    )
     models = Models(writer, speak)
     store = shelves.Shelves(folder / "shelves")
     pairs = runs(options.arms, options.modes)
@@ -608,6 +676,7 @@ def run(
         scene = harness.stage(source, database)
         noisy += len(scene.noisy)
         setting = original(scene, options)
+        setting = decoyed(setting, folder / "decoys" / database, options)
         trials += solve(setting, pairs, models, store, options, tell)
         if options.renamed and again:
             copy, left = renamed(
@@ -621,14 +690,6 @@ def run(
         trials=tuple(trials),
         noisy=noisy,
         unrenamed=tuple(dropped),
-        failures=tuple(
-            sorted(
-                {
-                    failure
-                    for shelf in store.built.values()
-                    for failure in shelf.failures
-                }
-            )
-        ),
+        failures=store.reported(),
         skipped=store.skipped(),
     )

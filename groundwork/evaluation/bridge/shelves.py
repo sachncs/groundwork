@@ -27,7 +27,9 @@ A build sees the database file and the past questions it is handed,
 and nothing else: never a held-out question. Shelves builds each
 distinct pair of database and past questions once, by the hash of
 both, so the many builds an ablation asks for that share a history
-are built a single time.
+are built a single time. A run done with a bundle may let it go,
+its folder removed, so a long run over large databases holds only
+the bundles it still needs.
 
 Typical use:
 
@@ -272,9 +274,12 @@ class Shelves:
 
     Attributes:
         folder: Where the bundles are written, one folder each.
-        built: Each built shelf, by the hash of what it read.
+        built: Each built shelf still held, by the hash of what it
+            read.
         lookups: The values each database's columns hold, read once
             per database file.
+        failures: What every build reported failing, for people,
+            kept when its shelf is let go.
     """
 
     def __init__(self, folder: pathlib.Path) -> None:
@@ -286,6 +291,7 @@ class Shelves:
         self.folder = folder
         self.built: dict[str, Shelf] = {}
         self.lookups: dict[pathlib.Path, lookups.Lookup] = {}
+        self.failures: set[str] = set()
 
     def shelf(
         self,
@@ -328,9 +334,38 @@ class Shelves:
                 shutil.rmtree(root)
             root.mkdir(parents=True)
             self.built[name] = build(file, built, records, root, sketch)
+            self.failures.update(self.built[name].failures)
         if arm == HARNESS and self.built[name].harness is None:
             self.built[name] = looped(self.built[name], self.lookup(file))
         return self.built[name]
+
+    def drop(
+        self,
+        file: pathlib.Path,
+        records: Sequence[corpus.Record],
+        sketch: bool = False,
+    ) -> None:
+        """Lets go of the bundle the mining arms built from a history.
+
+        Its folder is removed; asked for again, it is built again.
+        What its build reported failing is kept.
+
+        Args:
+            file: The database file.
+            records: The past questions it was built from.
+            sketch: Whether it sketched the columns' values.
+        """
+        name = key(file, BRIDGE, records, sketch)
+        if self.built.pop(name, None) is not None:
+            shutil.rmtree(self.folder / name[:LENGTH], ignore_errors=True)
+
+    def reported(self) -> tuple[str, ...]:
+        """Lists what any build reported failing, across the run.
+
+        Returns:
+            Each failure once, sorted.
+        """
+        return tuple(sorted(self.failures))
 
     def skipped(self) -> tuple[str, ...]:
         """Lists the columns no lookup could read, across the run.

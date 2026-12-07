@@ -414,6 +414,9 @@ def summarize(result: solving.Result) -> dict[str, object]:
             "limit": options.limit,
             "seed": options.seed,
             "resamples": options.resamples,
+            "schema": options.schema,
+            "decoys": options.decoys,
+            "scale": options.scale,
         },
         "questions": {
             "asked": len(asked),
@@ -582,6 +585,32 @@ def contrasts(summary: Mapping[str, object]) -> str:
     return report.markdown((*header, "verdict"), lines)
 
 
+def shown(summary: Mapping[str, object]) -> str:
+    """Writes the sentence that says what every arm was shown.
+
+    Args:
+        summary: What summarize returned.
+
+    Returns:
+        The sentence, ending in a newline.
+    """
+    budget = report.cell(report.dig(summary, "options", "budget"))
+    kind = report.dig(summary, "options", "decoys")
+    scale = report.dig(summary, "options", "scale")
+    among = f" Asked among {kind} decoys at {scale}x." if kind else ""
+    if report.dig(summary, "options", "schema") == "found":
+        return (
+            "Every arm shows only the tables and columns its own"
+            " retrieval reached, and that schema and its notes share"
+            f" one budget of {budget} tokens; the evidence and bare arms"
+            f" reach none.{among}\n"
+        )
+    return (
+        "Every arm shows the same whole schema, and its notes within"
+        f" the same budget of {budget} tokens.{among}\n"
+    )
+
+
 def render(summary: Mapping[str, object]) -> str:
     """Writes a summary as Markdown tables.
 
@@ -605,11 +634,10 @@ def render(summary: Mapping[str, object]) -> str:
         f" held-out questions ({novel} novel, {near} near their"
         f" history); {noisy} noisy, left out; {unrenamed} left out of"
         " the renamed runs.\n",
-        "Every arm shows the same schema and its notes within the same"
-        " token budget. The evidence arm shows the suite's own hint: it"
-        " is a ceiling, never something the product has. Errors,"
-        " timeouts and questions the model left unanswered count as"
-        " wrong.\n",
+        shown(summary),
+        "The evidence arm shows the suite's own hint: it is a ceiling,"
+        " never something the product has. Errors, timeouts and"
+        " questions the model left unanswered count as wrong.\n",
         "## Accuracy\n",
         accuracies(summary),
         "## Comparisons\n",

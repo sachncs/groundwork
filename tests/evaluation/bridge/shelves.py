@@ -120,6 +120,30 @@ def test_cached(folder: pathlib.Path) -> None:
         store.shelf(file, "both")
 
 
+def test_dropped(folder: pathlib.Path) -> None:
+    """A bundle let go leaves disk and memory, and is built again.
+
+    Args:
+        folder: The corpus's parent folder.
+    """
+    found = corpus.Corpus(folder / "corpus")
+    store = shelves.Shelves(folder / "shelves")
+    file = found.file("shop")
+    past = found.history("shop")
+    span = store.shelf(file, "harness", past)
+    table = store.shelf(file, "table")
+    store.drop(file, past)
+    assert not span.root.exists() and table.root.exists()
+    assert len(store.built) == 1
+    store.drop(file, past)
+    again = store.shelf(file, "bridge", past)
+    assert again.root == span.root and again.root.exists()
+    assert sorted(again.concepts) == sorted(span.concepts)
+    store.failures.add("a build failed")
+    store.drop(file, past)
+    assert store.reported() == ("a build failed",)
+
+
 def test_sketched(folder: pathlib.Path) -> None:
     """A build asked to sketch is its own, and sketches every table.
 

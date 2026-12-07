@@ -6,9 +6,11 @@ JSON can hold: every metric for every arm and history condition,
 separately for all questions, the novel ones and the near ones, each
 with its count; recall at five by database, difficulty, shape and
 novelty; the paired comparisons, each with its count, effect, 95%
-interval, minimum detectable effect and verdict; the haystack and
-replay tables; the noisy questions with their reasons; and every
-trial. render writes the same as Markdown, and write saves both.
+interval, minimum detectable effect and verdict; the dominance of
+each candidate's context over the table arm's at each budget; the
+haystack, decoy copy and replay tables; the noisy questions with
+their reasons; and every trial. render writes the same as Markdown,
+and write saves both.
 
 The arms are compared within each history condition: bridge against
 table, harness against table, and harness against bridge. The arms
@@ -16,6 +18,15 @@ that mine history are also compared across conditions, full and
 ablated against none and full against ablated, grouped by each
 question's own novelty, so a win that comes only from reusing a near
 copy of a past query shows.
+
+Dominance asks, question by question, whether the gold columns a
+candidate's context covers within a budget include every gold column
+the table arm's covers, and whether they include strictly more. It
+is reported for the bridge and harness arms against the table arm,
+per condition and budget: the share of questions dominated, the
+share covered strictly more with its interval, the mean coverage of
+each, the paired difference with its interval, and the tokens each
+context took.
 
 For example:
 
@@ -53,6 +64,7 @@ PAIRS = (
     (shelves.HARNESS, shelves.TABLE),
     (shelves.HARNESS, shelves.BRIDGE),
 )
+CANDIDATES = (shelves.BRIDGE, shelves.HARNESS)
 JSON = "bridge.json"
 MARKDOWN = "bridge.md"
 
@@ -100,13 +112,53 @@ def evidence(score: scoring.Score) -> float | None:
     return 0.0 if score.evidence == scoring.MISS else None
 
 
-METRICS: Mapping[str, tuple[Metric, bool]] = {
-    PRIMARY: (lambda score: score.recall[scoring.TOPS.index(5)], False),
-    "cover@5": (lambda score: float(score.cover), True),
-    "budget@1000": (lambda score: score.budget[0], False),
-    "budget@2000": (lambda score: score.budget[1], False),
-    "evidence": (evidence, True),
-}
+def reader(place: int) -> Metric:
+    """Reads one budget's recall from a score.
+
+    Args:
+        place: The budget's place among those scored.
+
+    Returns:
+        The reader.
+    """
+
+    def read(score: scoring.Score) -> float | None:
+        """Reads the recall within the budget.
+
+        Args:
+            score: A trial's score.
+
+        Returns:
+            The recall.
+        """
+        return score.budget[place]
+
+    return read
+
+
+def metrics(
+    budgets: Sequence[int] = scoring.BUDGETS,
+) -> dict[str, tuple[Metric, bool]]:
+    """Names every metric compared, with whether it is pass or fail.
+
+    Args:
+        budgets: The budgets scored, in order.
+
+    Returns:
+        Recall at five, exact cover, the recall within each budget
+        and evidence recovery, by name.
+    """
+    found: dict[str, tuple[Metric, bool]] = {
+        PRIMARY: (lambda score: score.recall[scoring.TOPS.index(5)], False),
+        "cover@5": (lambda score: float(score.cover), True),
+    }
+    for place, limit in enumerate(budgets):
+        found[f"budget@{limit}"] = (reader(place), False)
+    found["evidence"] = (evidence, True)
+    return found
+
+
+METRICS = metrics()
 
 
 def grouped(trial: harness.Trial, group: str, own: bool = False) -> bool:
@@ -125,11 +177,14 @@ def grouped(trial: harness.Trial, group: str, own: bool = False) -> bool:
     return group == ALL or label == group
 
 
-def tally(trials: Sequence[harness.Trial]) -> dict[str, object]:
+def tally(
+    trials: Sequence[harness.Trial], budgets: Sequence[int]
+) -> dict[str, object]:
     """Summarizes every metric over some trials.
 
     Args:
         trials: The trials of one arm, condition and group.
+        budgets: The budgets scored, in order.
 
     Returns:
         The count and each metric's mean, with evidence recovery
@@ -151,7 +206,7 @@ def tally(trials: Sequence[harness.Trial]) -> dict[str, object]:
         "cover": number(mean([float(score.cover) for score in scores])),
         "budget": {
             str(limit): number(mean([score.budget[place] for score in scores]))
-            for place, limit in enumerate(scoring.BUDGETS)
+            for place, limit in enumerate(budgets)
         },
         "evidence": {
             "hit": outcomes[scoring.HIT],
@@ -196,7 +251,8 @@ def groups(result: harness.Result) -> list[dict[str, object]]:
         for group in GROUPS:
             chosen = [trial for trial in trials if grouped(trial, group)]
             rows.append(
-                {"arm": arm, "mode": mode, "group": group} | tally(chosen)
+                {"arm": arm, "mode": mode, "group": group}
+                | tally(chosen, result.options.budgets)
             )
     return rows
 
@@ -236,22 +292,21 @@ def pair(
     first: Sequence[harness.Trial],
     second: Sequence[harness.Trial],
     metric: str,
-    seed: int,
-    resamples: int,
+    options: harness.Options,
 ) -> dict[str, object]:
     """Compares two runs on the questions both scored.
 
     Args:
         first: The first run's trials.
         second: The second run's trials.
-        metric: The metric's name, from METRICS.
-        seed: The resampling seed.
-        resamples: How many resamples to draw.
+        metric: The metric's name, as metrics names it.
+        options: What was run; its budgets, seed and resamples
+            apply.
 
     Returns:
         The comparison, as a JSON-ready mapping.
     """
-    read, binary = METRICS[metric]
+    read, binary = metrics(options.budgets)[metric]
     others = {(trial.database, trial.name): trial for trial in second}
     ones: list[float] = []
     twos: list[float] = []
@@ -263,7 +318,7 @@ def pair(
         if one is not None and two is not None:
             ones.append(one)
             twos.append(two)
-    found = power.contrast(ones, twos, seed, resamples, binary)
+    found = power.contrast(ones, twos, options.seed, options.resamples, binary)
     paired = found.count > 0
     return {
         "metric": metric,
@@ -298,7 +353,7 @@ def comparisons(result: harness.Result) -> list[dict[str, object]]:
             second = split.get((two, mode), [])
             if not first or not second:
                 continue
-            for metric in METRICS:
+            for metric in metrics(options.budgets):
                 for group in GROUPS:
                     rows.append(
                         {
@@ -314,8 +369,7 @@ def comparisons(result: harness.Result) -> list[dict[str, object]]:
                             ],
                             second,
                             metric,
-                            options.seed,
-                            options.resamples,
+                            options,
                         )
                     )
             if two == shelves.TABLE:
@@ -341,8 +395,7 @@ def comparisons(result: harness.Result) -> list[dict[str, object]]:
                         ],
                         second,
                         PRIMARY,
-                        options.seed,
-                        options.resamples,
+                        options,
                     )
                 )
     return rows
@@ -384,11 +437,92 @@ def stratified(
                     ],
                     table,
                     PRIMARY,
-                    options.seed,
-                    options.resamples,
+                    options,
                 )
             )
     return rows
+
+
+def dominance(result: harness.Result) -> list[dict[str, object]]:
+    """Asks whether each candidate's context covers all the table arm's.
+
+    Args:
+        result: The harness result.
+
+    Returns:
+        One row per condition, budget and candidate arm the run
+        scored with the table arm: the questions paired, the share
+        whose gold columns covered include all the table arm's
+        ("dominated"), the share that include strictly more
+        ("strict", with its interval), each arm's mean coverage and
+        tokens, and the paired difference in coverage with its
+        interval.
+    """
+    options = result.options
+    split = runs(result.trials)
+    rows = []
+    for mode in options.modes:
+        table = {
+            (trial.database, trial.name): trial
+            for trial in split.get((shelves.TABLE, mode), [])
+        }
+        for place, limit in enumerate(options.budgets):
+            for arm in CANDIDATES:
+                paired = [
+                    (trial.score, table[(trial.database, trial.name)].score)
+                    for trial in split.get((arm, mode), [])
+                    if (trial.database, trial.name) in table
+                ]
+                if paired:
+                    rows.append(
+                        {"arm": arm, "mode": mode, "budget": limit}
+                        | dominated(paired, place, options)
+                    )
+    return rows
+
+
+def dominated(
+    paired: Sequence[tuple[scoring.Score, scoring.Score]],
+    place: int,
+    options: harness.Options,
+) -> dict[str, object]:
+    """Measures one candidate's dominance over the table arm.
+
+    Args:
+        paired: Each question's candidate score and table score.
+        place: The budget's place among those scored.
+        options: What was run; its seed and resamples apply.
+
+    Returns:
+        The row's measures, as dominance lists them.
+    """
+    ones = [set(one.covered[place]) for one, _ in paired]
+    twos = [set(two.covered[place]) for _, two in paired]
+    over = [float(two <= one) for one, two in zip(ones, twos)]
+    strict = [float(two < one) for one, two in zip(ones, twos)]
+    shares = power.contrast(
+        strict, [0.0] * len(strict), options.seed, options.resamples, True
+    )
+    found = power.contrast(
+        [one.budget[place] for one, _ in paired],
+        [two.budget[place] for _, two in paired],
+        options.seed,
+        options.resamples,
+    )
+    return {
+        "count": len(paired),
+        "dominated": number(mean(over)),
+        "strict": number(mean(strict)),
+        "strictlow": number(shares.low),
+        "stricthigh": number(shares.high),
+        "coverage": number(mean([one.budget[place] for one, _ in paired])),
+        "table": number(mean([two.budget[place] for _, two in paired])),
+        "effect": number(found.effect),
+        "low": number(found.low),
+        "high": number(found.high),
+        "tokens": number(mean([float(one.spent[place]) for one, _ in paired])),
+        "spent": number(mean([float(two.spent[place]) for _, two in paired])),
+    }
 
 
 def stacks(result: harness.Result) -> list[dict[str, object]]:
@@ -418,6 +552,28 @@ def stacks(result: harness.Result) -> list[dict[str, object]]:
             ),
         }
         for (arm, kind, scale), straws in merged.items()
+    ]
+
+
+def copies(result: harness.Result) -> list[dict[str, object]]:
+    """Lists the decoy copies the trials were scored on.
+
+    Args:
+        result: The harness result.
+
+    Returns:
+        One row per database: the kind of decoy, the scale asked
+        for, and the decoy and real columns of its copy.
+    """
+    return [
+        {
+            "database": database,
+            "kind": copy.kind,
+            "scale": copy.scale,
+            "injected": copy.injected,
+            "real": copy.real,
+        }
+        for database, copy in result.copies
     ]
 
 
@@ -513,7 +669,9 @@ def summarize(result: harness.Result) -> dict[str, object]:
         "groups": groups(result),
         "strata": strata(result),
         "comparisons": comparisons(result),
+        "dominance": dominance(result),
         "haystack": stacks(result),
+        "copies": copies(result),
         "replay": replays(result),
         "overlaps": [
             {
@@ -632,6 +790,50 @@ def headline(summary: Mapping[str, object]) -> str:
     )
 
 
+def limits(summary: Mapping[str, object]) -> list[int]:
+    """Reads the budgets a summary was scored within.
+
+    Args:
+        summary: What summarize returned.
+
+    Returns:
+        The budgets, in order.
+    """
+    found = dig(summary, "options", "budgets")
+    assert isinstance(found, (list, tuple))
+    return [int(limit) for limit in found]
+
+
+def setting(summary: Mapping[str, object]) -> str:
+    """Writes the sentence that says what every context was shown in.
+
+    Args:
+        summary: What summarize returned.
+
+    Returns:
+        The sentence, ending in a newline.
+    """
+    schema = dig(summary, "options", "schema")
+    kind = dig(summary, "options", "decoys")
+    spelled = ", ".join(str(limit) for limit in limits(summary))
+    shown = (
+        "only the tables and columns each arm reached, counted in its"
+        " budget"
+        if schema == "found"
+        else "the whole schema, free"
+    )
+    scale = dig(summary, "options", "scale")
+    among = (
+        f"among {kind} decoys at {scale}x"
+        if kind
+        else "on the databases as they are"
+    )
+    return (
+        f"Budgets of {spelled} tokens; schema {schema}: {shown}; scored"
+        f" {among}.\n"
+    )
+
+
 def retrieval(summary: Mapping[str, object]) -> str:
     """Writes every metric for every arm, condition and group.
 
@@ -641,6 +843,7 @@ def retrieval(summary: Mapping[str, object]) -> str:
     Returns:
         The table.
     """
+    chosen = limits(summary)
     header = (
         "arm",
         "history",
@@ -650,8 +853,7 @@ def retrieval(summary: Mapping[str, object]) -> str:
         "R@5",
         "R@10",
         "cover@5",
-        "R@1000 tokens",
-        "R@2000 tokens",
+        *(f"R@{limit} tokens" for limit in chosen),
         "evidence hit/miss/unscored",
         "evidence rate",
         "bridge R@5 (n)",
@@ -672,7 +874,7 @@ def retrieval(summary: Mapping[str, object]) -> str:
                 row["count"],
                 *(dig(row, "recall", str(top)) for top in scoring.TOPS),
                 row["cover"],
-                *(dig(row, "budget", str(limit)) for limit in scoring.BUDGETS),
+                *(dig(row, "budget", str(limit)) for limit in chosen),
                 outcomes,
                 dig(row, "evidence", "rate"),
                 f"{bridged} ({named})",
@@ -733,6 +935,7 @@ def render(summary: Mapping[str, object]) -> str:
     parts = [
         "# Bridge evaluation\n",
         headline(summary),
+        setting(summary),
         "## Retrieval\n",
         retrieval(summary),
         "## Comparisons\n",
@@ -751,6 +954,61 @@ def render(summary: Mapping[str, object]) -> str:
     return "\n".join(parts + extras(summary))
 
 
+def dominant(rows: Sequence[Mapping[str, object]]) -> str:
+    """Writes the dominance rows as a table with a word on reading it.
+
+    Args:
+        rows: What dominance returned.
+
+    Returns:
+        The explanation and the table.
+    """
+    lines = []
+    for row in rows:
+        lower, upper = cell(row["strictlow"]), cell(row["stricthigh"])
+        low, high = cell(row["low"]), cell(row["high"])
+        coverage, table = cell(row["coverage"]), cell(row["table"])
+        tokens, spent = cell(row["tokens"]), cell(row["spent"])
+        lines.append(
+            (
+                row["mode"],
+                row["budget"],
+                row["arm"],
+                row["count"],
+                row["dominated"],
+                row["strict"],
+                f"[{lower}, {upper}]",
+                f"{coverage} / {table}",
+                row["effect"],
+                f"[{low}, {high}]",
+                f"{tokens} / {spent}",
+            )
+        )
+    return (
+        "Dominated is the share of questions whose context covers every"
+        " gold column the table arm's covers; strict, the share that"
+        " covers strictly more, with its 95% interval. The difference is"
+        " the paired coverage, candidate minus table, with its 95%"
+        " bootstrap interval.\n\n"
+        + markdown(
+            (
+                "history",
+                "budget",
+                "arm",
+                "n",
+                "dominated",
+                "strict",
+                "95% CI",
+                "coverage cand / table",
+                "difference",
+                "95% CI",
+                "tokens cand / table",
+            ),
+            lines,
+        )
+    )
+
+
 def extras(summary: Mapping[str, object]) -> list[str]:
     """Writes the haystack and replay sections, when they ran.
 
@@ -761,6 +1019,19 @@ def extras(summary: Mapping[str, object]) -> list[str]:
         The sections' text, in order.
     """
     parts = []
+    ruled = listed(summary, "dominance")
+    if ruled:
+        parts += ["## Dominance over the table arm\n", dominant(ruled)]
+    made = listed(summary, "copies")
+    if made:
+        named = ("database", "kind", "scale", "injected", "real")
+        parts += [
+            "## Decoy copies\n",
+            markdown(
+                ("database", "decoys", "scale", "injected", "real"),
+                ([row[field] for field in named] for row in made),
+            ),
+        ]
     stacked = listed(summary, "haystack")
     if stacked:
         keys = ("arm", "kind", "scale", "injected", "real", "count", "recall")

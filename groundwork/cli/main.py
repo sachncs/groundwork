@@ -61,7 +61,9 @@ from groundwork.evaluation.bridge import corpus as corpora
 from groundwork.evaluation.bridge import determinism
 from groundwork.evaluation.bridge import execution
 from groundwork.evaluation.bridge import harness as bridging
+from groundwork.evaluation.bridge import haystack
 from groundwork.evaluation.bridge import memo
+from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import report as tables
 from groundwork.evaluation.bridge import shelves
 from groundwork.evaluation.bridge import solving
@@ -209,7 +211,8 @@ def reach(command: argparse.ArgumentParser) -> None:
         "--budget",
         type=int,
         default=context.BUDGET,
-        help="the notes tokens every arm shares",
+        help="the tokens every arm's notes share, and its schema's"
+        " under --schema found",
     )
     command.add_argument(
         "--steps",
@@ -217,6 +220,7 @@ def reach(command: argparse.ArgumentParser) -> None:
         default=agent.STEPS,
         help="the most tool calls the agent arm makes per question",
     )
+    haystacks(command)
     command.add_argument(
         "--deadline",
         type=float,
@@ -270,6 +274,14 @@ def span(command: argparse.ArgumentParser) -> None:
         "--haystack", action="store_true", help="rebuild with decoys"
     )
     command.add_argument(
+        "--budget",
+        action="append",
+        type=int,
+        help="a token budget every arm's context is scored within;"
+        " 1000 and 2000 by default",
+    )
+    haystacks(command)
+    command.add_argument(
         "--replay", action="store_true", help="replay changes on a copy"
     )
     command.add_argument("--seed", type=int, default=7, help="the seed")
@@ -278,6 +290,33 @@ def span(command: argparse.ArgumentParser) -> None:
     )
     command.add_argument(
         "--out", help="the output folder; runs/bridge-<time> by default"
+    )
+
+
+def haystacks(command: argparse.ArgumentParser) -> None:
+    """Describes the schema and decoy arguments bridge and solve share.
+
+    Args:
+        command: The sub-parser; arguments are added to it.
+    """
+    command.add_argument(
+        "--schema",
+        choices=outline.SCHEMAS,
+        default=outline.FULL,
+        help="show every arm the whole schema free, or only what its"
+        " retrieval found, counted in its budget",
+    )
+    command.add_argument(
+        "--decoys",
+        choices=haystack.KINDS,
+        default="",
+        help="ask among decoy columns of this kind, on a copy",
+    )
+    command.add_argument(
+        "--scale",
+        type=int,
+        default=10,
+        help="decoy columns per real column, with --decoys",
     )
 
 
@@ -1159,6 +1198,12 @@ def bridge(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
         replay=arguments.replay,
         seed=arguments.seed,
         resamples=arguments.resamples,
+        budgets=tuple(
+            dict.fromkeys(arguments.budget or bridging.Options().budgets)
+        ),
+        schema=arguments.schema,
+        decoys=arguments.decoys,
+        scale=arguments.scale,
     )
     stamp = clock(parts)().strftime(STAMP)
     folder = pathlib.Path(arguments.out or RUNS / f"bridge-{stamp}")
@@ -1235,6 +1280,9 @@ def solve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
         limit=arguments.limit,
         seed=arguments.seed,
         resamples=arguments.resamples,
+        schema=arguments.schema,
+        decoys=arguments.decoys,
+        scale=arguments.scale,
     )
     stamp = clock(parts)().strftime(STAMP)
     folder = pathlib.Path(arguments.out or RUNS / f"solve-{stamp}")

@@ -18,6 +18,7 @@ from groundwork.core import errors
 from groundwork.evaluation.bridge import agent
 from groundwork.evaluation.bridge import corpus
 from groundwork.evaluation.bridge import harness
+from groundwork.evaluation.bridge import haystack
 from groundwork.evaluation.bridge import memo
 from groundwork.evaluation.bridge import novelty
 from groundwork.evaluation.bridge import shelves
@@ -207,6 +208,40 @@ def test_budget(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
     last = script.seen[-1]
     assert last[1] == []
     assert last[0][-1].text == f"{agent.DECLINED}\n{agent.CLOSED}"
+
+
+def test_grown(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
+    """Under "found" each answer brings the schema it reached, charged.
+
+    Args:
+        shop: The bundle and the database.
+    """
+    shelf, file = shop
+    script = Script(
+        calls(
+            ("concept", {"path": "bigquery/orders"}),
+            ("concept", {"path": "bigquery/orders"}),
+            ("search", {"query": "customers region"}),
+        ),
+        reply(SQL),
+    )
+    talker = agent.Agent(script, budget=400, assets=shelf.assets)
+    talk = talker.talk(QUESTION, "", agent.Tools.over(shelf, file))
+    assert "Schema:" not in script.seen[0][0][0].text
+    first, again, third = talk.steps
+    assert "\nSchema:\nCREATE TABLE orders (" in first.text
+    assert "PRIMARY KEY (id)" in first.text
+    assert "Schema:" not in again.text
+    assert "Schema:\nCREATE TABLE customers (" in third.text
+    assert talk.spent == sum(step.tokens for step in talk.steps) <= 400
+    for step in talk.steps:
+        assert notes.size(step.text) == step.tokens
+    tight = agent.Agent(Script(*script.moves), budget=30, assets=shelf.assets)
+    short = tight.talk(QUESTION, "", agent.Tools.over(shelf, file))
+    assert short.spent <= 30
+    assert talker.extend("nothing here", set(), 100) == "nothing here"
+    whole = agent.Agent(script, budget=400)
+    assert whole.extend("orders", set(), 100) == "orders"
 
 
 def test_cap(shop: tuple[shelves.Shelf, pathlib.Path]) -> None:
@@ -401,7 +436,10 @@ class Reader:
 
 
 def gathered(
-    scene: harness.Scene, store: shelves.Shelves, leak: bool = False
+    scene: harness.Scene,
+    store: shelves.Shelves,
+    leak: bool = False,
+    found: bool = False,
 ) -> tuple[str, str]:
     """Has the reader talk through every held-out question, ablated.
 
@@ -410,6 +448,7 @@ def gathered(
         store: Where bundles are built.
         leak: True to hand every build t5's revealed SQL and hint as
             history, as a broken build path would.
+        found: True to show the schema only as the tools reach it.
 
     Returns:
         The text of every turn the reader was shown, and the text of
@@ -428,7 +467,8 @@ def gathered(
                 if entry.record.name == "t5"
             )
         shelf = store.shelf(scene.file, shelves.HARNESS, records)
-        talker = agent.Agent(reader, budget=100_000, cap=60)
+        assets = shelf.assets if found else None
+        talker = agent.Agent(reader, 100_000, 60, assets)
         tools = agent.Tools.over(shelf, scene.file)
         talk = talker.talk(settled.record.question, "", tools)
         traced += [
@@ -464,3 +504,31 @@ def test_sealed() -> None:
                 assert entry.record.evidence not in text
         _, leaked = gathered(scene, shelves.Shelves(folder / "leaked"), True)
         assert bridge.CANARY in leaked
+
+
+def test_unseen() -> None:
+    """Among decoys, the schema the agent reaches carries no hint.
+
+    The same reader talks over a decoy copy of the shop, shown the
+    schema only as its tools reach it: the marker held-out SQL and
+    hints carry, and that SQL and those hints verbatim, appear in
+    nothing it was shown, schema lines included.
+    """
+    with tempfile.TemporaryDirectory() as root:
+        folder = pathlib.Path(root)
+        found = corpus.Corpus(bridge.make(folder / "corpus"))
+        scene = harness.stage(found, "shop")
+        copy = haystack.inject(
+            scene.file, folder / "copy", haystack.SYNONYM, 3, seed=7
+        )
+        moved = dataclasses.replace(scene, file=copy.file)
+        seen, traced = gathered(
+            moved, shelves.Shelves(folder / "shelves"), found=True
+        )
+        assert "Schema:\nCREATE TABLE" in traced
+        text = f"{seen}\n{traced}"
+        assert bridge.CANARY not in text
+        for entry in scene.sound + scene.noisy:
+            assert entry.record.sql not in text
+            if entry.record.evidence:
+                assert entry.record.evidence not in text

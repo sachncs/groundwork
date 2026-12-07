@@ -24,6 +24,18 @@ changes on a copy to see whether watch flags what really breaks. The
 replay's bundle sketches every column's values, so watch can see a
 code remapped under an unchanged column name.
 
+A whole run can also be scored on a copy of each database that holds
+one kind of decoy at one scale, so every arm, condition and budget
+is measured in the haystack; and under the "found" schema (see
+outline) every arm's budget pays for the schema its notes reach, as
+a warehouse too large to show whole would make it. The gold is
+settled on the original database; the decoys add columns, never
+rows, so every gold query reads the same rows on the copy.
+
+Questions whose history subsets are the same are scored together,
+and their bundle is let go once they are, so an ablated run over a
+large haystack holds only the bundles it is scoring.
+
 The harness arm retrieves from the very shelf the bridge arm builds
 under each condition, so its bundle never differs from the bridge
 arm's; only how it retrieves does.
@@ -43,6 +55,7 @@ from groundwork.evaluation.bridge import corpus as corpora
 from groundwork.evaluation.bridge import gold
 from groundwork.evaluation.bridge import haystack
 from groundwork.evaluation.bridge import novelty
+from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import replay
 from groundwork.evaluation.bridge import scoring
 from groundwork.evaluation.bridge import shelves
@@ -70,6 +83,13 @@ class Options:
         replay: True to replay changes on a copy.
         seed: The seed for every random choice and resample.
         resamples: How many bootstrap resamples each comparison draws.
+        budgets: The token budgets every arm's context is scored
+            within.
+        schema: "full" or "found", as outline describes them.
+        decoys: The kind of decoy every trial is scored among,
+            "synonym" or "stale"; "" to score on the databases as
+            they are.
+        scale: Decoys per real column, when decoys are asked for.
     """
 
     arms: tuple[str, ...] = shelves.ARMS
@@ -80,6 +100,10 @@ class Options:
     replay: bool = False
     seed: int = 7
     resamples: int = 2000
+    budgets: tuple[int, ...] = scoring.BUDGETS
+    schema: str = outline.FULL
+    decoys: str = ""
+    scale: int = 10
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -149,6 +173,8 @@ class Result:
         failures: What any build reported failing, for people.
         skipped: Each column the value lookup could not read, with
             its database and the reason.
+        copies: Each database's decoy copy the trials were scored
+            on, when decoys were asked for.
     """
 
     options: Options
@@ -161,6 +187,7 @@ class Result:
     outcomes: tuple[tuple[str, replay.Outcome], ...] = ()
     failures: tuple[str, ...] = ()
     skipped: tuple[str, ...] = ()
+    copies: tuple[tuple[str, haystack.Stack], ...] = ()
 
 
 def subset(
@@ -250,10 +277,36 @@ def stage(source: corpora.Corpus, database: str) -> Scene:
     )
 
 
+def batches(
+    scene: Scene, mode: str
+) -> list[tuple[tuple[corpora.Record, ...], list[int]]]:
+    """Groups a database's sound questions by the history they mine.
+
+    Args:
+        scene: The database.
+        mode: The history condition.
+
+    Returns:
+        Each distinct history subset, with the places of the
+        questions built from it, in order of first use.
+    """
+    found: dict[tuple[str, ...], tuple[tuple[corpora.Record, ...], list[int]]]
+    found = {}
+    for place, settled in enumerate(scene.sound):
+        overlap = scene.overlaps[settled.record.name]
+        records = subset(mode, scene.history, overlap)
+        named = tuple(record.name for record in records)
+        found.setdefault(named, (records, []))[1].append(place)
+    return list(found.values())
+
+
 def score(
     scene: Scene, options: Options, store: shelves.Shelves
 ) -> list[Trial]:
     """Scores every sound question of one database for every run.
+
+    The questions that mine the same history are scored together,
+    and their bundle is let go once they are.
 
     Args:
         scene: The database.
@@ -261,19 +314,20 @@ def score(
         store: Where bundles are built.
 
     Returns:
-        One trial per question, arm and history condition.
+        One trial per question, arm and history condition, by
+        condition, question and arm.
     """
-    trials = []
-    for mode in options.modes:
-        for settled in scene.sound:
-            overlap = scene.overlaps[settled.record.name]
-            records = subset(mode, scene.history, overlap)
+    placed: dict[tuple[int, int, int], Trial] = {}
+    for turn, mode in enumerate(options.modes):
+        for records, places in batches(scene, mode):
             kept = {record.name for record in records}
-            novel = not set(overlap.near) & kept
-            for arm in options.arms:
-                shelf = store.shelf(scene.file, arm, records)
-                trials.append(
-                    Trial(
+            for place in places:
+                settled = scene.sound[place]
+                overlap = scene.overlaps[settled.record.name]
+                novel = not set(overlap.near) & kept
+                for order, arm in enumerate(options.arms):
+                    shelf = store.shelf(scene.file, arm, records)
+                    placed[(turn, place, order)] = Trial(
                         database=scene.database,
                         name=settled.record.name,
                         arm=arm,
@@ -282,10 +336,43 @@ def score(
                         intrinsic=NOVEL if overlap.novel() else NEAR,
                         shape=settled.shape,
                         difficulty=settled.record.difficulty,
-                        score=scoring.score(settled, shelf, arm),
+                        score=scoring.score(
+                            settled,
+                            shelf,
+                            arm,
+                            options.budgets,
+                            options.schema,
+                        ),
                     )
-                )
-    return trials
+            if records:
+                store.drop(scene.file, records)
+    return [placed[place] for place in sorted(placed)]
+
+
+def decoyed(
+    scene: Scene, options: Options, folder: pathlib.Path
+) -> tuple[Scene, haystack.Stack | None]:
+    """Moves a database's scoring onto its decoy copy, when asked.
+
+    Args:
+        scene: The database.
+        options: What to run; its decoys, scale and seed apply.
+        folder: Where the copy is written.
+
+    Returns:
+        The scene over the copy, and the copy; the scene as it is,
+        and None, when no decoys were asked for.
+    """
+    if not options.decoys:
+        return scene, None
+    copy = haystack.inject(
+        scene.file,
+        folder / scene.database,
+        options.decoys,
+        options.scale,
+        options.seed,
+    )
+    return dataclasses.replace(scene, file=copy.file), copy
 
 
 def plain(
@@ -375,12 +462,14 @@ def run(
     )
     if unknown:
         raise errors.Invalid(f"unknown arms or conditions: {unknown}")
+    check(options)
     store = shelves.Shelves(folder / "shelves")
     trials: list[Trial] = []
     noisy: list[gold.Gold] = []
     overlaps: dict[tuple[str, str], novelty.Overlap] = {}
     straws: list[Straw] = []
     outcomes: list[tuple[str, replay.Outcome]] = []
+    copies: list[tuple[str, haystack.Stack]] = []
     for database in options.databases or source.databases():
         scene = stage(source, database)
         noisy.extend(scene.noisy)
@@ -388,7 +477,10 @@ def run(
             ((database, name), overlap)
             for name, overlap in scene.overlaps.items()
         )
-        trials.extend(score(scene, options, store))
+        scored, copy = decoyed(scene, options, folder / "decoys")
+        if copy is not None:
+            copies.append((database, copy))
+        trials.extend(score(scored, options, store))
         if options.haystack:
             straws.extend(stack(scene, options, store, folder / "haystack"))
         if options.replay:
@@ -415,14 +507,32 @@ def run(
         overlaps=overlaps,
         straws=tuple(straws),
         outcomes=tuple(outcomes),
-        failures=tuple(
-            sorted(
-                {
-                    failure
-                    for shelf in store.built.values()
-                    for failure in shelf.failures
-                }
-            )
-        ),
+        failures=store.reported(),
         skipped=store.skipped(),
+        copies=tuple(copies),
     )
+
+
+def check(options: Options) -> None:
+    """Refuses options no run can honour, before anything is built.
+
+    Args:
+        options: What to run.
+
+    Raises:
+        groundwork.core.errors.Invalid: The schema setting or the
+            kind of decoy is unknown, the scale is below one, or a
+            budget is not positive.
+    """
+    if options.schema not in outline.SCHEMAS:
+        raise errors.Invalid(
+            f"schema {options.schema!r} is not one of {outline.SCHEMAS}"
+        )
+    if options.decoys and options.decoys not in haystack.KINDS:
+        raise errors.Invalid(
+            f"decoys {options.decoys!r} are not one of {haystack.KINDS}"
+        )
+    if options.decoys and options.scale < 1:
+        raise errors.Invalid(f"a scale of {options.scale} adds no decoys")
+    if not options.budgets or min(options.budgets) < 1:
+        raise errors.Invalid(f"budgets {options.budgets} are not positive")

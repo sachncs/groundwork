@@ -1273,6 +1273,78 @@ def test_bridge(
         ["bridge", "c", "--history", "full", "--history", "ablated"]
     )
     assert parsed.history == ["full", "ablated"] and parsed.arm is None
+    assert parsed.schema == "full" and not parsed.decoys
+    scaled = [
+        *argv,
+        "--schema",
+        "found",
+        "--decoys",
+        "stale",
+        "--scale",
+        "1",
+        "--budget",
+        "50",
+        "--budget",
+        "400",
+        "--resamples",
+        "20",
+        "--out",
+        str(folder / "scaled"),
+    ]
+    assert main.main(scaled, parts) == 0
+    loaded = json.loads(
+        (folder / "scaled" / "bridge.json").read_text(encoding="utf-8")
+    )
+    assert loaded["options"]["budgets"] == [50, 400]
+    assert loaded["options"]["schema"] == "found"
+    assert loaded["copies"][0]["kind"] == "stale"
+
+
+def test_scaled(folder: pathlib.Path) -> None:
+    """Solve asks among decoys, showing each arm the schema it reached.
+
+    Args:
+        folder: The working folder.
+    """
+    root = bridge.make(folder / "corpus")
+    (folder / "groundwork.yaml").write_text(
+        "version: '0.5'\n"
+        "models:\n"
+        "  agent: {provider: litellm, model: ollama/solver,"
+        " thinking: false}\n",
+        "utf-8",
+    )
+    parts = wiring.Overrides(models=lambda chosen: solved.Solver())
+    argv = [
+        "solve",
+        str(root),
+        "--arm",
+        "bare",
+        "--arm",
+        "harness",
+        "--history",
+        "ablated",
+        "--schema",
+        "found",
+        "--decoys",
+        "synonym",
+        "--scale",
+        "1",
+        "--budget",
+        "300",
+        "--out",
+        "found",
+    ]
+    assert run(folder, *argv, parts=parts) == 0
+    kept = json.loads(
+        (folder / "found" / "solve.json").read_text(encoding="utf-8")
+    )
+    assert kept["options"]["schema"] == "found"
+    assert kept["options"]["decoys"] == "synonym"
+    assert all(trial["spent"] <= 300 for trial in kept["trials"])
+    assert "only the tables and columns" in (
+        (folder / "found" / "solve.md").read_text(encoding="utf-8")
+    )
 
 
 def test_solve(

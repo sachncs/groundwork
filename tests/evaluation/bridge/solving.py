@@ -14,8 +14,10 @@ from groundwork.core import errors
 from groundwork.evaluation.bridge import context
 from groundwork.evaluation.bridge import corpus
 from groundwork.evaluation.bridge import harness
+from groundwork.evaluation.bridge import haystack
 from groundwork.evaluation.bridge import memo
 from groundwork.evaluation.bridge import novelty
+from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import scoring
 from groundwork.evaluation.bridge import shelves
 from groundwork.evaluation.bridge import solving
@@ -562,3 +564,58 @@ def test_sealed(folder: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(harness, "subset", leaking)
     assert bridge.CANARY in probed(source, folder / "leaked")
+
+
+def test_found(folder: pathlib.Path) -> None:
+    """Among decoys, each arm shows only the schema it reached.
+
+    Every arm's notes and schema share the budget; the evidence and
+    bare arms reach no table and show none. The gold rows read on
+    the original are the rows the copy returns.
+
+    Args:
+        folder: The corpus and room for bundles and copies.
+    """
+    source = corpus.Corpus(folder / "corpus")
+    model = Solver()
+    options = solving.Options(
+        modes=(harness.ABLATED,),
+        budget=120,
+        schema=outline.FOUND,
+        decoys=haystack.SYNONYM,
+        scale=2,
+    )
+    result = solving.run(source, model, options, folder / "work")
+    assert all(trial.spent <= 120 for trial in result.trials)
+    found = outcomes(result)
+    assert found[("t2", "bare", "none", "original")] == "correct"
+    reaching = [trial for trial in result.trials if trial.arm in shelves.ARMS]
+    drawn = [prompt for prompt in model.prompts if "Schema:" in prompt]
+    assert 0 < len(drawn) <= len(reaching)
+    for prompt in drawn:
+        schema = prompt.split("Schema:\n")[1].split("\n\nNotes:")[0]
+        assert all(
+            line.startswith("CREATE TABLE") for line in schema.splitlines()
+        )
+    retrieved = [
+        trial
+        for trial in result.trials
+        if trial.arm in shelves.ARMS and trial.spent
+    ]
+    assert retrieved
+    whole = solving.run(
+        source,
+        Solver(),
+        dataclasses.replace(options, schema=outline.FULL),
+        folder / "whole",
+    )
+    assert outcomes(whole)[("t2", "bare", "none", "original")] == "correct"
+    copy = folder / "whole" / "decoys" / "shop" / "shop.sqlite"
+    assert len(solving.schema(copy).splitlines()) > 9 * 3
+    with pytest.raises(errors.Invalid):
+        solving.run(
+            source,
+            model,
+            dataclasses.replace(options, schema="some"),
+            folder / "bad",
+        )

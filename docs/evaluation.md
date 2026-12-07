@@ -149,7 +149,7 @@ Each sound question is compared with every past query of its database: the large
 |---|---|
 | Link recall @1, @5, @10 | The share of gold columns the first *k* retrieved concepts cover. A definition covers the columns its lineage reads; a table's concept covers every column of its table. |
 | Exact cover @5 | Whether the first five cover every gold column. |
-| Recall at 1000 and 2000 tokens | The same share for the notes a reader is shown within a budget of whitespace tokens, equal for every arm, so no arm wins by returning more or larger concepts. Every arm fills the budget the same way (see [filling the budget](#filling-the-budget)), and a note covers what its text shows: a table's columns, or the columns a definition's SQL names. |
+| Recall at 1000 and 2000 tokens | The same share for the notes a reader is shown within a budget of whitespace tokens, equal for every arm, so no arm wins by returning more or larger concepts (`--budget`, repeatable, sets other budgets). Every arm fills the budget the same way (see [filling the budget](#filling-the-budget)), and a note covers what its text shows: a table's columns, or the columns a definition's SQL names. Under `--schema found` the schema the notes reach shares the budget and counts as covering what it shows (see [large schemas](#large-schemas)). The gold columns covered and the tokens taken are kept per budget in every trial. |
 | Evidence recovery | Whether the first five recover what the question's evidence (its hint) names. The hint is read clause by clause: formulas, word functions such as RATIO or DIFF, comparisons inside prose, values the gold SQL compares a column with, and names of columns or tables are resolved over the gold SQL's tables. When it states a formula, a definition among the five must compute one of its normalised predicates, expressions or the comparisons inside them; when it names only columns, the five must cover them. A hint that names nothing is counted as unscored, with the reason (`prose` or `unresolved`), never guessed. |
 | Bridge recall @5 | Link recall over the gold mappings' columns, for questions that name one. |
 
@@ -157,9 +157,24 @@ Each sound question is compared with every past query of its database: the large
 
 Each comparison pairs the same questions and reports their count, the mean difference, its 95% paired bootstrap interval and the minimum detectable effect at 80% power for that count and that paired variance. The arms are compared within each condition (bridge against table, harness against table, harness against bridge), for all, novel and near questions, and against the table arm by database, difficulty and SQL shape (single column, expression, filter, join, aggregate, or several). The bridge and harness arms are also compared across conditions. An interval that excludes zero is a win or a loss; one that spans zero while the detectable effect is above five points is **underpowered**, not a fail; one that spans zero with a smaller detectable effect is flat. Fewer than ten paired questions are always underpowered. Before reading a fail, read the count.
 
+### Dominance
+
+For the bridge and harness arms against the table arm, per condition and budget, the report asks question by question whether the gold columns the candidate's context covers include every gold column the table arm's covers. It gives the share of questions dominated, the share covered strictly more with its 95% interval, each arm's mean coverage and tokens, and the paired difference in coverage with its 95% bootstrap interval.
+
 ### Haystack and change replay
 
 `--haystack` rebuilds each database from a copy holding 1, 10 and 100 times as many decoy columns as real ones, of two kinds reported apart: synonym decoys named and described with the dictionary's own words, and stale decoys, deprecated `_old` and `_v2` copies of real columns. Each decoy holds a copy of a real column's values. Recall @5 is reported per arm, kind and scale.
+
+### Large schemas
+
+Real warehouses hold far more columns than any prompt. Two options measure that setting, in `bridge` and `solve` alike:
+
+* `--decoys synonym` or `--decoys stale`, with `--scale N` (10 by default), scores every arm, condition and budget on a copy of each database holding N decoy columns of that kind per real column, as `--haystack` makes them (a table takes decoys up to SQLite's column limit). The gold is settled on the original; decoys add columns, never rows, so every gold query returns the same rows on the copy. The copies, with how many decoys each holds, are listed in the report.
+* `--schema found` stops showing every arm the whole schema for free. Each arm shows only the tables and columns its own retrieval reached: a table any of its notes speaks of, the columns its notes cover, and with each table shown its primary key and the columns that join it to another table shown. This schema is written as one compact `CREATE TABLE` line per table and counts against the same budget as the notes. Every arm is fitted the same way: its notes are filled at the whole budget, and while the notes and the schema they reach run over it, the notes are filled again at a budget smaller by the excess. The evidence and bare arms reach no table, so under `found` they show no schema; the whole schema is theirs only under `full`, the default. The agent arm starts with no schema, and each tool answer is followed by the `CREATE TABLE` lines of the tables and columns it names for the first time, charged with the answer.
+
+Under `--schema found`, recall within a budget counts what the schema shows as covered too. Decoys are named and described from the data dictionary and the columns' names alone, and the schema from the database's survey: a test checks that the marker in held-out SQL and hints, and that SQL and those hints verbatim, appear in no decoy, no schema line and no context any arm shows among decoys, and that a marker written into the dictionary does reach the decoys.
+
+In `bridge`, the questions whose history subsets are the same are scored together, and every bundle mined from past questions is removed from `work/` once its questions are scored, so a run over a large haystack holds only the bundles it is scoring. The table arm's bundle and the bundle built from no history stay.
 
 `--replay` renames a column, drops a column, and remaps one coded value a gold filter tests, each on a copy. The truth is independent of lineage: every held-out question's gold SQL and every definition's computation is run before and after, and an item is affected when it now fails or its rows differ as a multiset. Watch's impact on the changed copy is compared with that truth, as precision and recall per kind of change, with the spurious items: flagged, though what they return did not change. A remapped code changes no name, type or structure, so the replay's bundle is built with every table's columns sketched, and watch sees the remap as a redefined column, reaching every statement that reads it.
 
@@ -169,6 +184,8 @@ Each comparison pairs the same questions and reports their count, the mean diffe
 groundwork bridge path/to/corpus                     # all three arms and conditions
 groundwork bridge path/to/corpus --history none      # cold start only
 groundwork bridge path/to/corpus --database shop --haystack --replay --out runs/shop
+groundwork bridge path/to/corpus --history ablated --decoys synonym --scale 100 \
+  --schema found --budget 2000 --budget 4000 --out runs/large
 ```
 
 It writes `bridge.json`, holding every trial, and `bridge.md`, the same as tables. `bridge.json` also lists under `skipped`, with their count, the columns whose values the lookup could not sample, each with its database and the reason, so two runs can tell whether they read the same columns.
@@ -179,7 +196,7 @@ It writes `bridge.json`, holding every trial, and `bridge.md`, the same as table
 
 ### Arms and the shared budget
 
-Every arm shows the same schema, written as `CREATE TABLE` statements with types, primary keys and declared foreign keys but no descriptions. What follows is the arm's notes, and every arm's notes share one budget of whitespace tokens (`--budget`, 2000 by default), filled the same way for every arm (see [filling the budget](#filling-the-budget)):
+Every arm shows the same schema, written as `CREATE TABLE` statements with types, primary keys and declared foreign keys but no descriptions. What follows is the arm's notes, and every arm's notes share one budget of whitespace tokens (`--budget`, 2000 by default), filled the same way for every arm (see [filling the budget](#filling-the-budget)). Under `--schema found` each arm shows only the schema its retrieval reached, and that schema shares the budget; with `--decoys` every question is asked of a copy holding decoy columns (see [large schemas](#large-schemas)):
 
 | Arm | Notes |
 |---|---|

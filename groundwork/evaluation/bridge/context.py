@@ -1,15 +1,18 @@
 # Copyright 2026 The Groundwork Authors. All rights reserved.
 """Context: what each arm shows a model before it writes its SQL.
 
-Every arm shows the same schema: each table's columns, types,
-primary key and declared foreign keys, written as CREATE TABLE
-statements, with no description. What follows the schema is the
-arm's own notes, and every arm's notes share one budget of
-whitespace tokens, so no arm wins by showing more. Every retrieving
-arm fills it the same way (see retrieval.budget): the notes that
-cover the most per token, a note too large skipped and the fill
-going on, a table shown as a brief of its columns when its body does
-not fit, and a definition with a line on each table it reads:
+Every arm shows a schema, written as CREATE TABLE statements with no
+description, and then its own notes. How much schema is shown is set
+once for every arm (see outline): under "full" each arm shows the
+whole schema for free and only the notes share the budget; under
+"found" each arm shows only the tables and columns its own notes
+reached, and that schema counts against the same budget as the
+notes, so no arm wins by showing more. Every arm's notes share one
+budget of whitespace tokens. Every retrieving arm fills it the same
+way (see retrieval.budget): the notes that cover the most per token,
+a note too large skipped and the fill going on, a table shown as a
+brief of its columns when its body does not fit, and a definition
+with a line on each table it reads:
 
 * "table": the concepts retrieved for the question from the bundle
   of one concept per table, with the data dictionary's words;
@@ -24,36 +27,31 @@ not fit, and a definition with a line on each table it reads:
   product never has it;
 * "bare": nothing; the schema alone.
 
+The evidence and bare arms retrieve nothing, so under "found" they
+reach no table and show no schema: the whole schema is theirs only
+under "full".
+
 A concept is shown in the largest of its forms that the budget
 allows (see retrieval.notes): its full body, the text a reader of the
 bundle sees, or a brief of it.
 
 For example:
 
-    >>> from groundwork.core import values
     >>> from groundwork.evaluation.bridge import context
-    >>> orders = values.Asset(
-    ...     source="shop", name="orders", kind="table",
-    ...     columns=(values.Column("id", "INTEGER", key=True),
-    ...              values.Column("order date", "TEXT")))
-    >>> print(context.schema([orders]))
-    CREATE TABLE orders (
-      id INTEGER,
-      "order date" TEXT,
-      PRIMARY KEY (id)
-    );
+    >>> shown = context.Context("bare", "CREATE TABLE t (a INTEGER);")
+    >>> shown.spent
+    0
+    >>> counted = context.Context("bare", "CREATE TABLE t (a INTEGER);",
+    ...                           counted=True)
+    >>> counted.spent
+    5
 """
 
 import dataclasses
-import re
-from collections.abc import Sequence
 
 from groundwork.core import errors
-from groundwork.core import lineage
-from groundwork.core import values
 from groundwork.evaluation.bridge import scoring
 from groundwork.evaluation.bridge import shelves
-from groundwork.sources import sqlite
 
 TABLE = shelves.TABLE
 BRIDGE = shelves.BRIDGE
@@ -63,7 +61,6 @@ BARE = "bare"
 ARMS = (TABLE, BRIDGE, HARNESS, EVIDENCE, BARE)
 CEILING = EVIDENCE
 BUDGET = 2000
-PLAIN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 INSTRUCTION = (
     "You write one SQLite query that answers a question about a"
     " database. Use only the tables and columns in the schema."
@@ -80,18 +77,22 @@ class Context:
 
     Attributes:
         arm: The arm, one of ARMS.
-        schema: The database's schema, the same for every arm.
+        schema: The schema it shows: the whole database's, the same
+            for every arm, or only what its notes reached.
         notes: The arm's notes, best first, within the budget.
+        counted: True when the schema counts against the budget.
     """
 
     arm: str
     schema: str
     notes: tuple[str, ...] = ()
+    counted: bool = False
 
     @property
     def spent(self) -> int:
-        """The whitespace tokens the notes take of the budget."""
-        return sum(size(note) for note in self.notes)
+        """The whitespace tokens charged to the budget."""
+        taken = sum(size(note) for note in self.notes)
+        return taken + (size(self.schema) if self.counted else 0)
 
     def prompt(self, question: str) -> str:
         """Writes the prompt for one question.
@@ -100,68 +101,16 @@ class Context:
             question: The question's words.
 
         Returns:
-            The instruction, the schema, the notes when there are
+            The instruction, the schema and the notes when there are
             any, the question and the request for one query.
         """
-        parts = [INSTRUCTION, f"Schema:\n{self.schema}"]
+        parts = [INSTRUCTION]
+        if self.schema:
+            parts.append(f"Schema:\n{self.schema}")
         if self.notes:
             parts.append("Notes:\n" + "\n\n".join(self.notes))
         parts += [f"Question: {question}", REQUEST]
         return "\n\n".join(parts)
-
-
-def name(text: str) -> str:
-    """Writes a table or column name so SQLite reads it back.
-
-    Args:
-        text: The name.
-
-    Returns:
-        The name as is when it is a plain word that is no keyword;
-        else in double quotes.
-    """
-    if PLAIN.match(text) and text.lower() not in lineage.RESERVED:
-        return text
-    return sqlite.quote(text)
-
-
-def table(asset: values.Asset) -> str:
-    """Writes one table as a CREATE TABLE statement.
-
-    Args:
-        asset: The table.
-
-    Returns:
-        The statement: each column with its type, then the primary
-        key and each declared foreign key.
-    """
-    lines = [
-        f"  {name(column.name)} {column.kind}".rstrip()
-        for column in asset.columns
-    ]
-    keys = [name(column.name) for column in asset.columns if column.key]
-    if keys:
-        joined = ", ".join(keys)
-        lines.append(f"  PRIMARY KEY ({joined})")
-    lines += [
-        f"  FOREIGN KEY ({name(link.column)}) REFERENCES"
-        f" {name(link.target)} ({name(link.field)})"
-        for link in asset.references
-    ]
-    body = ",\n".join(lines)
-    return f"CREATE TABLE {name(asset.name)} (\n{body}\n);"
-
-
-def schema(assets: Sequence[values.Asset]) -> str:
-    """Writes a database's schema.
-
-    Args:
-        assets: Its tables and views, as a survey reads them.
-
-    Returns:
-        One CREATE TABLE statement per asset, in the order given.
-    """
-    return "\n".join(table(asset) for asset in assets)
 
 
 def size(text: str) -> int:
@@ -201,12 +150,12 @@ def gather(
     evidence: str = "",
     budget: int = BUDGET,
 ) -> Context:
-    """Gathers what one arm shows the model for one question.
+    """Gathers what one arm shows the model, with the whole schema.
 
     Args:
         arm: The arm, one of ARMS.
         question: The question's words.
-        text: The database's schema, as schema writes it.
+        text: The database's schema, as outline.schema writes it.
         shelf: The bundle the retrieving arms retrieve from.
         evidence: The suite's hint, which only the evidence arm
             shows.
@@ -229,3 +178,43 @@ def gather(
     elif arm == EVIDENCE and 0 < size(evidence) <= budget:
         notes = [evidence.strip()]
     return Context(arm, text, tuple(notes))
+
+
+def reached(
+    arm: str,
+    question: str,
+    shelf: shelves.Shelf | None = None,
+    evidence: str = "",
+    budget: int = BUDGET,
+) -> Context:
+    """Gathers what one arm shows, with only the schema it reached.
+
+    The notes and the schema they reach share the budget, fitted as
+    scoring.framed fits them; the evidence and bare arms reach no
+    table, so show no schema.
+
+    Args:
+        arm: The arm, one of ARMS.
+        question: The question's words.
+        shelf: The bundle the retrieving arms retrieve from.
+        evidence: The suite's hint, which only the evidence arm
+            shows.
+        budget: The most whitespace tokens the notes and the schema
+            may take together.
+
+    Returns:
+        The context, its schema counted.
+
+    Raises:
+        groundwork.core.errors.Invalid: The arm is unknown, or a
+            retrieving arm has no bundle.
+    """
+    if arm not in ARMS:
+        raise errors.Invalid(f"arm {arm!r} is not one of {ARMS}")
+    if arm not in shelves.ARMS:
+        shown = gather(arm, question, "", None, evidence, budget)
+        return dataclasses.replace(shown, counted=True)
+    if shelf is None:
+        raise errors.Invalid(f"the {arm} arm needs a bundle")
+    taken, drawn = scoring.framed(question, shelf, arm, budget)
+    return Context(arm, drawn, tuple(note.text for note in taken), True)
