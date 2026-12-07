@@ -144,11 +144,15 @@ class Catalog:
             for column in columns:
                 self.spellings[(name, column.lower())] = column
 
-    def mapping(self, dialect: str) -> sqlschema.MappingSchema:
+    def mapping(
+        self, dialect: str, tables: Iterable[str] | None = None
+    ) -> sqlschema.MappingSchema:
         """Builds the schema sqlglot resolves columns against.
 
         Args:
             dialect: The SQL dialect the names are written in.
+            tables: The tables to hold, by their full names; every
+                table when None.
 
         Returns:
             The nested mapping schema, every column of unknown type.
@@ -156,8 +160,15 @@ class Catalog:
         Raises:
             errors.Invalid: The table names differ in depth.
         """
+        if len({len(parts) for parts in self.names}) > 1:
+            raise errors.Invalid(
+                "schema is inconsistent: names differ in depth"
+            )
+        chosen = self.tables if tables is None else set(tables)
         nested: dict[str, object] = {}
         for name, columns in self.tables.items():
+            if name not in chosen:
+                continue
             branch = nested
             *path, leaf = name.split(".")
             for part in path:
@@ -661,6 +672,31 @@ class Trace:
         return copy.sql(dialect=self.dialect, comments=False)
 
 
+def mentioned(tree: exp.Expr, catalog: Catalog) -> set[str]:
+    """Lists the catalog's tables a statement names anywhere.
+
+    Only these can hold a column it reads, so only they need be in
+    the schema its columns are resolved against: a wide source then
+    costs a statement no more than the tables it reads.
+
+    Args:
+        tree: The parsed statement.
+        catalog: The tables it may read.
+
+    Returns:
+        The full name of each table it names that the catalog holds;
+        a name the catalog lacks, such as a common table
+        expression's, is left out.
+    """
+    found = set()
+    for table in tree.find_all(exp.Table):
+        try:
+            found.add(catalog.name(table))
+        except errors.Invalid:
+            continue
+    return found
+
+
 def trace(
     sql: str,
     schema: Mapping[str, Iterable[str]],
@@ -690,7 +726,7 @@ def trace(
         qualified = qualify.qualify(
             tree,
             dialect=dialect,
-            schema=catalog.mapping(dialect),
+            schema=catalog.mapping(dialect, mentioned(tree, catalog)),
             identify=False,
             validate_qualify_columns=True,
         )

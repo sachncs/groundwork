@@ -381,3 +381,21 @@ def test_schema() -> None:
             {"one.b": ["x"], "two.b": ["x"], "c.d": ["z"]},
             "sqlite",
         )
+
+
+def test_wide() -> None:
+    """Only the tables a statement names resolve its columns.
+
+    Tables it never names, however many columns they hold, change
+    nothing in its lineage, and a common table expression's name is
+    no table of the schema.
+    """
+    wide = dict(SCHEMA) | {
+        f"extra{place}": tuple(f"c{column}" for column in range(50))
+        for place in range(20)
+    }
+    for sql in SUITE:
+        assert lineage.trace(sql, wide) == lineage.trace(sql, SCHEMA)
+    catalog = lineage.Catalog(wide)
+    tree = lineage.parse(SUITE[2], lineage.DIALECT)
+    assert lineage.mentioned(tree, catalog) == {"orders", "customers"}
