@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Lint: one-word names outside Python code.
 
 Pylint checks identifiers. This script checks what pylint cannot see:

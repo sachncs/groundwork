@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Service mode: every call runs as one account, for development.
 
 The server's own application default credentials, narrowed to the

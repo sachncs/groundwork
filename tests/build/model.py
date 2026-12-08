@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Tests: the ADK-backed writer, on a fake runner and fake ADK."""
 
 import asyncio

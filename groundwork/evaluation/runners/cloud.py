@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Cloud: running one shard of a Cloud Run job.
 
 A Cloud Run job starts many tasks, and each learns its place from the

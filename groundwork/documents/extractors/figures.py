@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Figures: model output read back into checked Figure values.
 
 The gemini and bigquery extractors both receive JSON-shaped entries

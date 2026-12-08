@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Tests: a model's explanation is checked, and never changes a class."""
 
 from collections.abc import Sequence

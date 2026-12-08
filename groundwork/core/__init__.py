@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Core: the values, seams and errors every chapter shares.
 
 This chapter imports nothing else from Groundwork. Values are the

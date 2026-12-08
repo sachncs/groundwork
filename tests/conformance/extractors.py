@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Conformance: the contract every Extractor must honour."""
 
 from collections.abc import Mapping, Sequence

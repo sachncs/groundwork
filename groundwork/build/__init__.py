@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Build: from surveyed assets to draft concepts.
 
 The builder turns each asset into a concept: declared facts first,

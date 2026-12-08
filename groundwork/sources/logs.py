@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Logs: Cloud Logging logs, surveyed by name and sampled fields.
 
 The Logs source binds some logs of one project. A survey lists the

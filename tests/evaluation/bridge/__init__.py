@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Tests: the bridge evaluation, over tiny hand-built corpora.
 
 make writes one corpus with a single small shop database, its data

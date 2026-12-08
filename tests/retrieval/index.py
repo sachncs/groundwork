@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Tests: tokenizing, field extraction and BM25 ranking."""
 
 from groundwork.core import values

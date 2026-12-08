@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Lanes: deciding which changes apply at once and which need review.
 
 The fact lane writes deterministic facts on concepts no person has

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Joins: the keys that tie one asset to another, stated or proven.
 
 A declared reference is taken as stated. Other candidates are

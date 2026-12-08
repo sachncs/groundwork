@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Tools: what the server answers, for one caller at a time.
 
 Each tool runs as its caller. Search, concept and related show only

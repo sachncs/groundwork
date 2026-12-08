@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The seams: the only interfaces in Groundwork.
 
 A seam exists only where two or more implementations are planned.

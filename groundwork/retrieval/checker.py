@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Checker: whether a candidate query compiles against the source.
 
 Before a query is run, or shown as an answer, the checker asks the

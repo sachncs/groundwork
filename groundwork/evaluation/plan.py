@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Plan: what one evaluation will do, read from YAML.
 
 A plan names the arms to compare, how many runs each question gets,

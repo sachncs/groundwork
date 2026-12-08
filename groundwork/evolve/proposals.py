@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Proposals: the kind of bundle edit that would fix a failure.
 
 Evolve does not write fixes. For each classified failure it proposes

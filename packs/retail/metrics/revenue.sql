@@ -1,4 +1,4 @@
--- Copyright 2026 The Groundwork Authors. All rights reserved.
+-- Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 -- Net revenue: completed orders less refunds, in one currency.
 SELECT
   SUM(IF(orders.status = 'completed', orders.amount, 0))

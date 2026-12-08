@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """A domain pack, read from its folder and checked before use.
 
 A pack is how one system serves any industry: every domain rule lives

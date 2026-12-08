@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Sketches: what a table's concept remembers of its columns' values.
 
 A build that sketches a source records, in each table's concept, a

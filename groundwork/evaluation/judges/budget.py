@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Budget: the judge of what an answer cost.
 
 The gold value is the most bytes the answer's data calls may process

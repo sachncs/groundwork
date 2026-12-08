@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Full: the product, the agent with Groundwork over the whole bundle.
 
 The full arm gives the agent the Groundwork MCP server serving the

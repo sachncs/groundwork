@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Paraphrase: rewordings of a question that code admits or rejects.
 
 A paraphraser asks its writer to reword a generated question, so the

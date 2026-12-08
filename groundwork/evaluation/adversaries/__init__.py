@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Adversaries: attackers that write questions with known outcomes.
 
 Each adversary reads the concepts a target deployment shows and

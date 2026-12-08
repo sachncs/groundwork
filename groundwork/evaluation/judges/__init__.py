@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Judges: the deterministic scorers that rule on each trial.
 
 Each module holds one judge, a class named for the module's word, and

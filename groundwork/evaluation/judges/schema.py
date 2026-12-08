@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Schema: the judge of structured output.
 
 The answer's text must be JSON that matches the schema in the gold

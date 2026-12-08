@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Notes: the forms a concept takes when it is shown to a reader.
 
 Retrieval hands a reader notes, not files. A note is the text one

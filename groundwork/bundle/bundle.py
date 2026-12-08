@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Bundle: the OKF folder that holds the concepts.
 
 A Bundle reads every concept in its folder, writes concepts back

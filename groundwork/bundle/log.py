@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Log: the dated history kept in a bundle's log.md.
 
 OKF's log.md has no frontmatter. Its entries sit under level-two

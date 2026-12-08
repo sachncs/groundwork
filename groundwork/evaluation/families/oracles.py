@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Oracles: each family's gold, computed from a generated universe.
 
 The generator asks an oracle to instantiate a family once. The oracle

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Fakes for the server tests: platform, credentials, vault and bundle.
 
 They stand in for BigQuery, Google credentials, Firestore and KMS, so

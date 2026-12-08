@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Evidence: one evaluation's verdicts, kept for the gate.
 
 The report's JSON is a summary for machines to read; the gate needs

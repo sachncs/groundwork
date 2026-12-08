@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Units: the reusable pieces of a statement, each a query of its own.
 
 A past query answers one question, but the pieces it is built from

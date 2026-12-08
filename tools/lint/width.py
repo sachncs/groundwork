@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Lint: docstrings and whole-line comments stay within 72 columns.
 
 Code lines may run to 79 columns, but flowing text reads best narrower,

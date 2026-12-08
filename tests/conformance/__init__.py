@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Conformance: each seam's contract as executable checks.
 
 Every implementation's tests call the verify function of its seam's

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Assertions: a pack's checks.sql run against the loaded ledger.
 
 The checks prove each fact in memory before it is loaded. A pack's

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Lint: every Python file starts with the license header.
 
 The header is one line, kept in HEADER so a license change is a
@@ -11,7 +11,9 @@ from astroid import nodes
 from pylint import checkers
 from pylint import lint
 
-HEADER = "# Copyright 2026 The Groundwork Authors. All rights reserved."
+HEADER = (
+    "# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT"
+)
 
 
 class License(checkers.BaseRawFileChecker):

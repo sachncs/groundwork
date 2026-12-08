@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 #
 # One image, two uses: the MCP server (the default "serve" arguments)
 # and the Cloud Run job, whose arguments select watch, evaluate or

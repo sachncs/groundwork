@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Report: what evolve learned from the development failures.
 
 Evolve learns only from the development split. Holdout verdicts

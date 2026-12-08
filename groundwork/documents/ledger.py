@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The ledger: checked facts loaded into BigQuery.
 
 The ledger is four objects in the "ledger" dataset:

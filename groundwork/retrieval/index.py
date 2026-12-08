@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Index: an in-memory BM25 index over the words of each concept.
 
 Each concept is indexed by its title, description, tags, the

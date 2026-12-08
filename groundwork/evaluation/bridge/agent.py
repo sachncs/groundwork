@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Agent: the solving model drives retrieval's steps itself.
 
 The other arms hand the model notes gathered before it reads the

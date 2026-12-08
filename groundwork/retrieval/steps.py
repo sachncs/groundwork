@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Steps: retrieval's steps, one call at a time, for an outside agent.
 
 The harness drives retrieval's steps in a fixed loop. An outside

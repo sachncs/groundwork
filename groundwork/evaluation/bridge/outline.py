@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Outline: the part of a database's schema an arm shows a model.
 
 A model writes SQL against a schema, written as CREATE TABLE

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Changes: what a reconcile found different between source and bundle.
 
 A watcher compares what a source holds now with what the bundle says

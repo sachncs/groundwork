@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The attester mutation: a metric loses its attester.
 
 Without an attester a metric's value must never be shown as attested.

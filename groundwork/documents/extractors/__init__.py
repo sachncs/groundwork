@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Extractors: three ways to read printed figures from pages.
 
 Each module holds one implementation of the Extractor seam: gemini

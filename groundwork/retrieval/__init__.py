@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Retrieval: finding the right concept without a vector store.
 
 An in-memory index scores concepts by their words and links. Search

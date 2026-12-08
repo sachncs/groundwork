@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Harness: the orchestrator that stages trials and gathers verdicts.
 
 The harness expands questions into trials, one per question, arm and

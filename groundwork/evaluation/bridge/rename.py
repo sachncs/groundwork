@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Rename: a copy of a database where no name says what it holds.
 
 A model may have seen a public suite's databases and SQL while it

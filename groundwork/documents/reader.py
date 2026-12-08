@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The reader: a document's bytes turned into the text of each page.
 
 The pipeline locates statement pages from their text layer, so every

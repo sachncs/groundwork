@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Shelves: the bundles a bridge evaluation retrieves from.
 
 Each arm is a way of building a bundle from one database. The table

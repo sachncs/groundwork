@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Solving: a model writes SQL for each held-out question, per arm.
 
 The retrieval score says whether the right columns were found; this

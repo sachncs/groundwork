@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """OAuth: the authorization server in front of the MCP endpoint.
 
 An MCP client finds this server's protected resource metadata, then

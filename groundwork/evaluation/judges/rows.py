@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Rows: the judge of exact query results.
 
 The answer's result set must equal the gold rows. Row order is ignored

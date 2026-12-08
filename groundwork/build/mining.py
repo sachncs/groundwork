@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Mining: definitions found in past queries, with no model.
 
 A company's past queries already hold its definitions: each time

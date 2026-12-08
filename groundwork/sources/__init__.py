@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Sources: the systems data lives in, surveyed and queried in place.
 
 Each module holds one Source: bigquery, logs, storage and xbrl. Every

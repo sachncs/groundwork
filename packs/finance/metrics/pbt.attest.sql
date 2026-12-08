@@ -1,4 +1,4 @@
--- Copyright 2026 The Groundwork Authors. All rights reserved.
+-- Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 -- Proves a PBT (aggregate) result may be trusted. Returns one row; the
 -- result is attested only when passed is true.
 WITH RECURSIVE

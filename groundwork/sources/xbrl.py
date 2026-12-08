@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """XBRL: filed financial facts, read in the SEC companyfacts shape.
 
 The Xbrl source binds some reporting entities. A fetch callable

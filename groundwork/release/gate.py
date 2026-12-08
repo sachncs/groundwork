@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Gate: the decision that admits a bundle to deploy.
 
 A gate weighs the evidence of one evaluation: its report, the bundle

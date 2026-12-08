@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Agents: models that write evaluation wording, checked by code.
 
 Agents write words; code decides. A paraphraser rewords generated

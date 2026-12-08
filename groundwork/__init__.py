@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Groundwork: a semantic layer agents query through MCP.
 
 Sources are surveyed. Drafts are written, verified and published as a

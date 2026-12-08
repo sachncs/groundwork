@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Group mode: calls run as an impersonated account per group.
 
 The server maps each group to a service account that holds that

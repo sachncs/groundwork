@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Redaction: text a pack forbids never reaches a model.
 
 A pack's sensitivity.yaml lists named patterns, such as a PAN or a

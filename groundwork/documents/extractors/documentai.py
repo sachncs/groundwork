@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Documentai: the Form Parser's table cells read as figures.
 
 Document AI has no income-statement processor, so the Form Parser

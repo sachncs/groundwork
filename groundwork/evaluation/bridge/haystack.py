@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Haystack: decoy columns that make the right column harder to find.
 
 A real warehouse holds many more columns than any question needs,

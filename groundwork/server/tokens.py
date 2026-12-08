@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Tokens: compact JSON Web Tokens signed with HMAC SHA-256.
 
 The server signs its own tokens with one secret and accepts only

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The needle adversary: questions about the rarest bound concepts.
 
 A concept that few others link to is the hardest to retrieve. Asking

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Power: whether a paired comparison could have shown a difference.
 
 Two arms scored on the same questions are compared by the mean of

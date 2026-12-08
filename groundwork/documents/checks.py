@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The checks: every fact proved before it is trusted.
 
 Each normalized fact is checked deterministically before it is loaded.

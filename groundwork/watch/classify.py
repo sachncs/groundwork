@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Classify: naming each difference between a survey and the bundle.
 
 The bundle records each bound asset's fingerprint in its concept's

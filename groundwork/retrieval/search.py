@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Search: finding the right concepts for a caller, without vectors.
 
 An exact concept path or binding name answers at once. Otherwise

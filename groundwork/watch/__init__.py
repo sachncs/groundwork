@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Watch: keeping the bundle true while sources change.
 
 The watcher reconciles each source with the bundle by fingerprints,

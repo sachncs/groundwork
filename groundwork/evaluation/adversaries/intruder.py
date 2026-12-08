@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The intruder adversary: a restricted caller reaches for secrets.
 
 It asks, as a test identity without access, about concepts tagged

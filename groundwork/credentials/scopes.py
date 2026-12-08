@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The only Google scopes any credentials mode ever requests.
 
 Every mode in this chapter issues credentials with exactly these

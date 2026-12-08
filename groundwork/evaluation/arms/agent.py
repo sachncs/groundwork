@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Agent: the subject that answers one question with an arm's tools.
 
 An arm hands the agent a question, the address of the tools it may

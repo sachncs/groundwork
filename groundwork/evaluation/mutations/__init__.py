@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Mutations: known defects the harness must notice.
 
 Before a harness version is trusted, each mutation damages a copy of

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The synthetic finance universe: ground truth by construction.
 
 Question families need answers no model decides. This module expands a

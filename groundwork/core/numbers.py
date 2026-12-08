@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Numbers: reading the figures that worded text states.
 
 An answer may state numbers only when they came from a data call. To

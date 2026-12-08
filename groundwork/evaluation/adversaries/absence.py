@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The absence adversary: questions about what does not exist.
 
 It asks about periods that have not happened yet and about entities

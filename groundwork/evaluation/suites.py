@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Suites: the judges, adversaries and mutations a pack asks for.
 
 A pack's evaluation files name the judges that score its questions

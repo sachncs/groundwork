@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The locator: finds the pages of a document worth extracting.
 
 Extraction is paid per page, so the pipeline first locates the pages

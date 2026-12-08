@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Metamorphic relations: what must hold between related answers.
 
 A relation needs no gold. It checks that related quantities agree,

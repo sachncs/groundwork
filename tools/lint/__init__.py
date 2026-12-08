@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Lint: project checks that make the standards executable.
 
 Pylint loads decorators, width and license as plugins. The names

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Synthesis: dual gold from two independent solvers that agree.
 
 A family whose oracle is "dual" draws on a real dataset, where no

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Access: the judge of authorization cases.
 
 Authorization cases gate with zero tolerance, so each expectation is

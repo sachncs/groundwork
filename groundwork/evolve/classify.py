@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Classify: naming why a development trial failed, without a model.
 
 Each failure falls into exactly one class, tested in a fixed order:

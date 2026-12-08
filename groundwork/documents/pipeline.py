@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The pipeline: one statement document, from pages to ledger.
 
 The pipeline tells the chapter's whole story for one document. The

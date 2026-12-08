@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 r"""Definition: a business term computed by SQL over many tables.
 
 A definition is an Attested Computation concept. Its computation SQL

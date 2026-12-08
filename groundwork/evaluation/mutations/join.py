@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The join mutation: an inferred join goes missing.
 
 A harness that cannot notice a deleted join cannot be trusted to

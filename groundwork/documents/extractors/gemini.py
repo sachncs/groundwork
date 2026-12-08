@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Gemini: a language model reads the located pages' text.
 
 The extractor sends only the located pages to an injected Writer,

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Context: what each arm shows a model before it writes its SQL.
 
 Every arm shows a schema, written as CREATE TABLE statements with no

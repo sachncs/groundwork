@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Deploy: shipping a release the gate admitted.
 
 A deployer runs the plan's commands in order through an injected

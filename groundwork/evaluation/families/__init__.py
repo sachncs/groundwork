@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Families: questions generated with gold that no model decides.
 
 A synthetic universe gives the truth by construction, oracles compute

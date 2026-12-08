@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Extraction: the judge of facts read from documents.
 
 The gold value lists labelled records, each a mapping from field to

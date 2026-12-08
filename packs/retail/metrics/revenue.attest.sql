@@ -1,4 +1,4 @@
--- Copyright 2026 The Groundwork Authors. All rights reserved.
+-- Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 -- Proves a net revenue result: every order in the window has a known
 -- status and the requested currency.
 SELECT

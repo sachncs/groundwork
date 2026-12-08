@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Codes: whether a statement sees the codes a redefinition moved.
 
 When a column of few distinct values is redefined, its sketches tell

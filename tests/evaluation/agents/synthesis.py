@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Tests: dual gold is admitted only when two solvers agree."""
 
 from collections.abc import Callable, Mapping

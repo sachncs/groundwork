@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Tests: every configuration and plan key is read somewhere.
 
 A key that loads but that no code reads is configurable but ignored.

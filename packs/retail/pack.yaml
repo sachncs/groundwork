@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 # A minimal retail pack: one term and one metric, no documents.
 name: retail
 version: 0.1.0

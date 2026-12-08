@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Drafts: concept text written from declared facts.
 
 The Drafter turns one surveyed asset into a draft concept. Declared

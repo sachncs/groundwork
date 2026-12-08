@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Lint: no staticmethod, and classmethod only for constructors.
 
 A static method is a module-level function in disguise, so it is

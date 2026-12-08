@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 # What must never enter the bundle or a prompt. Columns are matched by
 # name; patterns are matched against any text before it is sent to a
 # model or written to the bundle, and each match becomes

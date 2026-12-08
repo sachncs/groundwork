@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Local: running every trial on this machine.
 
 Trials run one after another, or in a bounded pool of threads when

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Fingerprints: the hashes that reveal how an asset changed.
 
 Every source fingerprints its assets the same way, so a reconcile can

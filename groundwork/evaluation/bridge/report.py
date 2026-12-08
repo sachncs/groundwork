@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Report: a bridge evaluation written as JSON and as Markdown tables.
 
 summarize turns a harness result into plain lists and mappings that

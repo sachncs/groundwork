@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Boundaries: every call the product makes into a library, checked.
 
 The product reaches each cloud library through a thin adapter, and

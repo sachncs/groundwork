@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Documents: statement files turned into checked ledger facts.
 
 A pipeline locates the relevant pages of a document, an extractor

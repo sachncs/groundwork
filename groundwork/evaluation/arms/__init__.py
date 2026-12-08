@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Arms: the variants of the system an evaluation compares.
 
 Each arm satisfies groundwork.core.seams.Arm. Full and Stripped give

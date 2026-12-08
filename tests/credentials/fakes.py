@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Fakes for the credentials tests: a store, a cipher and a token.
 
 They stand in for Firestore, Cloud KMS and google-auth credentials so

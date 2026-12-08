@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Timestamps: reading and writing the moments OKF records.
 
 OKF writes a moment as an RFC 3339 timestamp with an offset, or as a

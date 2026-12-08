@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Main: the groundwork command and its thirteen sub-commands.
 
 Each command reads groundwork.yaml, asks the wiring for what it needs

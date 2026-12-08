@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Release: the gate and the deploy.
 
 The gate admits a bundle only when its holdout evaluation shows no

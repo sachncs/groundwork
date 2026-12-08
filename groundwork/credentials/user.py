@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """User mode: calls run as the caller, with their own Google grant.
 
 The server is an OAuth client of Google. When a user consents, the

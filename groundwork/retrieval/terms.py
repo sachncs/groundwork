@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Terms: the words, literals and numbers a question carries.
 
 Retrieval's first move is to read the question. Its words are the

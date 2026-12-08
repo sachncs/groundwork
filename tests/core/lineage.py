@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Tests: tracing the columns a statement reads back to their tables.
 
 Besides worked examples, two witnesses outside this module check the

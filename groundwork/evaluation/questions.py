@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Questions: people's verified questions, read from YAML.
 
 The gold pool holds questions people wrote and checked, such as those

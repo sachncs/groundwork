@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Leases: keeping concepts fresh without churning the bundle.
 
 A concept's stale_after is a lease. Each sync that confirms a concept

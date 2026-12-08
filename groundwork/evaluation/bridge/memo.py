@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Memo: every model reply, kept on disk so a rerun asks nothing twice.
 
 A Memo stands in front of a writer. Each reply is stored in a file

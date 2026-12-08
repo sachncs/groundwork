@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The ways the Groundwork story can go wrong.
 
 Every exception Groundwork raises derives from Error, so callers can

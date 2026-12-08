@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Number: the judge of single numeric answers.
 
 The answer passes when one of the numbers it states equals the gold

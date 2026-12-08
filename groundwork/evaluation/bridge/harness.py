@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Harness: the bridge evaluation of one corpus, from build to score.
 
 For each database the harness surveys the file, reduces its history

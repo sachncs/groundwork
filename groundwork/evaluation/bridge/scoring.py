@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Scoring: how much of a question's gold the retrieved concepts cover.
 
 The scorer is the only reader of held-out SQL and evidence: held

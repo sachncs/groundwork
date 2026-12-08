@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Sensitivity: the harness proves it notices known defects.
 
 A harness that cannot notice a known defect cannot be trusted to

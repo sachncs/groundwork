@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Budget: filling a token budget with the notes that cover the most.
 
 A reader is shown at most a budget of whitespace tokens. fill spends

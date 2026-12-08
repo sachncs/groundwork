@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Determinism: how often a model gives the same reply twice.
 
 A solving run trusts that a kept reply is the reply the model would

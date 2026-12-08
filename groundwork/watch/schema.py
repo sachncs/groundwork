@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 r"""Schema: the table of columns a concept's body lists.
 
 A concept bound to a table lists its columns under a "## Schema"

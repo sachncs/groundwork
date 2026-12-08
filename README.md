@@ -46,4 +46,4 @@ Standards are in [`docs/standards.md`](docs/standards.md) and [`docs/naming.md`]
 
 ## License
 
-Copyright 2026 The Groundwork Authors. All rights reserved. See [`NOTICE`](NOTICE) for third-party material.
+MIT; see [`LICENSE`](LICENSE). Copyright 2026 The Groundwork Authors. See [`NOTICE`](NOTICE) for third-party material.

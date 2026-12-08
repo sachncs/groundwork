@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Fakes: stand-ins for the google-cloud objects the adapters call.
 
 The google-cloud libraries name their methods with underscores, which

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Lineage: which columns of which tables a SQL statement reads.
 
 Every chapter that holds SQL needs to know what the SQL touches. The

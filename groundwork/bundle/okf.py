@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 r"""OKF: turning concept files into concepts and back.
 
 This is the boundary where OKF's own key names, such as stale_after

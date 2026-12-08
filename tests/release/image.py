@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Tests: the container image is built as the release expects."""
 
 import json
@@ -59,7 +59,7 @@ def test_header() -> None:
     """The Dockerfile starts with the license header."""
     first = (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines()[0]
     assert first == (
-        "# Copyright 2026 The Groundwork Authors. All rights reserved."
+        "# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT"
     )
 
 

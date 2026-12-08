@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Packs: a domain's rules as files, so the core stays industry-free.
 
 A pack holds a glossary, document schemas, normalization rules, SQL

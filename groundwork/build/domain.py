@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Domain: what the loaded packs add to a build.
 
 A pack carries two things a build needs. Its glossary and metric

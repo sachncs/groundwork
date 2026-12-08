@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Drift: the server's signals that a source no longer matches.
 
 When a data call finds a table or object gone, the server logs one

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 r"""Execution: run a model's SQL and rule whether it returns the gold.
 
 A model's answer to a held-out question is one SQLite query. The

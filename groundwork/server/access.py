@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Access: which concepts exist for a caller.
 
 A concept bound to an asset is visible when the asset's source,

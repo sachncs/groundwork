@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Bridge: whether definitions help find the columns a question needs.
 
 A corpus holds databases, each with past questions and their SQL, and

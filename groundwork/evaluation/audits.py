@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Audits: the two checks dual gold must pass before it gates.
 
 Dual gold is two independently written solvers agreeing, and

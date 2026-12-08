@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Trust: the OKF tier and freshness of a concept.
 
 A verification counts only while it is current: made no earlier than

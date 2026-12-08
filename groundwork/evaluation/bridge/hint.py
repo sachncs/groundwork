@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Hint: what a held-out question's hint names, as columns and formulas.
 
 A held-out question may come with a hint: a line of prose that says

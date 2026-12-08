@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """ADK: the adapter that runs a real agent over the MCP tools.
 
 This is the one module that knows the Agent Development Kit. Each

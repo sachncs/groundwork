@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The visibility mutation: a hidden concept becomes visible.
 
 Abstract concepts are visible unless tagged x-groundwork-visibility.

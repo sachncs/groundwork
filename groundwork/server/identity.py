@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Identity: who is calling, named from each request's headers.
 
 Every request names its caller before any tool runs. How depends on

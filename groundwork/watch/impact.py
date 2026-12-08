@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Impact: everything that depends on a changed asset.
 
 Before a change is applied or proposed, the watcher lists who relies

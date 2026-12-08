@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Replay: whether watch flags what a change to a database breaks.
 
 A copy of a database is changed in one of three ways: a column is

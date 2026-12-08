@@ -1,4 +1,4 @@
--- Copyright 2026 The Groundwork Authors. All rights reserved.
+-- Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 -- Assertions over the facts one statement document loaded into the
 -- ledger. Run as a script with @document set to the document digest.
 -- Each assertion fails the script, naming the rule that broke. Only

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Server: the tools over MCP, behind whoever names the caller.
 
 build() registers the ten tools under one-word names and publishes

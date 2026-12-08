@@ -1,4 +1,4 @@
--- Copyright 2026 The Groundwork Authors. All rights reserved.
+-- Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 -- PAT (aggregate): the latest validated value per entity, summed.
 SELECT
   'pat' AS line,

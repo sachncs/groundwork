@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Dictionary: definitions proposed when there is no query history.
 
 A company that keeps no query history still documents its data. A

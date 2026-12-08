@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """BigQuery: tables and views, surveyed through INFORMATION_SCHEMA.
 
 The Bigquery source reads metadata only: tables, columns, nested field

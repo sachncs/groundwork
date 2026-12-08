@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 # The financial statements pack: profit and loss lines across
 # entities and periods, from XBRL filings and statement documents.
 name: finance

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Archive: keeping an evaluation run's output after its container ends.
 
 An evaluate job writes runs/<timestamp>/ inside its container, which

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 r"""Frontmatter: the YAML header of an OKF file, read and written.
 
 A concept file opens with YAML between two "---" lines. This module

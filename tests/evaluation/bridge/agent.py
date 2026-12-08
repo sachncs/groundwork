@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Tests: the solving model driving retrieval's steps, scripted.
 
 No model is called. A Script plays the model: it answers each turn

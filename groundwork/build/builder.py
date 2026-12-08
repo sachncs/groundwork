@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Builder: from surveyed sources to a validated bundle of drafts.
 
 The Builder runs the build in order: it surveys each source, takes

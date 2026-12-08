@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Grounding: reading the numbers an answer states.
 
 An answer may state numbers only when they came from a data call made

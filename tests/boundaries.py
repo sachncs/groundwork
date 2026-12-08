@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Tests: every library call the product makes matches the library.
 
 The product's adapters are tested against fakes elsewhere. Here the

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Model: the Writer that drafts text through Google ADK.
 
 A Model sends one prompt as one turn of an ADK LlmAgent and returns

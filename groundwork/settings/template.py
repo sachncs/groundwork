@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The starter groundwork.yaml that a new project begins from.
 
 write() puts a commented configuration in place. Every key is one

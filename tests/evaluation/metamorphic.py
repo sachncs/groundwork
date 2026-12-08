@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Tests: metamorphic relations catch answers that disagree."""
 
 from groundwork.evaluation.families import metamorphic

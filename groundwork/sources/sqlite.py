@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Sqlite: one local database file, read in place and never written.
 
 The Sqlite source binds one SQLite file. A survey reads its tables and

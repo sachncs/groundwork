@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Verify: recording that a person reviewed some concepts.
 
 verify adds a human:<reviewer> event to each named concept, which

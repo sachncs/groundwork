@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Selftest: the mutation self-test, against a server of its own.
 
 The product arm normally calls a deployed server, and a deployed

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Statistics: how verdicts become numbers a gate can trust.
 
 A question is correct for an arm when most of its runs pass. Arms are

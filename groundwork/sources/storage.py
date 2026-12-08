@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Storage: structured files under bound Cloud Storage prefixes.
 
 The Storage source binds some gs:// prefixes. A survey reports each

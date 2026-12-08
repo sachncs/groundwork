@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Attestation: the judge that a metric's attester ran and passed.
 
 A certified metric's value is only trusted when its attester checked

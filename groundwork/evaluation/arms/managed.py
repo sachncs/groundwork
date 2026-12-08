@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Managed: Google's managed analytics agent on the same data.
 
 The managed arm asks whether building Groundwork is worth it. It puts

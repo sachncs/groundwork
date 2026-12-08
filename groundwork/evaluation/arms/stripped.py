@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 r"""Stripped: the same agent and tools over a bundle without meaning.
 
 The stripped arm measures what the meaning layer adds. It runs the

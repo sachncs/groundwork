@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Accuracy: a solving run written as JSON and as Markdown tables.
 
 summarize turns a solving result into plain lists and mappings that

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Reply: reading a writer's JSON answer, without trusting it.
 
 Every agent asks its writer for a JSON object. A real writer checks

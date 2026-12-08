@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The vault: each user's Google refresh token, kept encrypted.
 
 User mode needs the caller's own Google grant on every call. The vault

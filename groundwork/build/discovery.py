@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Discovery: definitions found without a model, drafted as concepts.
 
 Mining past queries and reading a data dictionary both end in the

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Watcher: reconciling the bundle with the sources it describes.
 
 A reconcile surveys each source, fingerprints what it holds,

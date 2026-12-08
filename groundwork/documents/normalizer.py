@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The normalizer: turns printed figures into ledger facts.
 
 An extractor returns values exactly as printed. The normalizer parses

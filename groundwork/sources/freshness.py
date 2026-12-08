@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Freshness: whether an asset's newest data is recent enough.
 
 A freshness claim asserts that an asset receives new data within an

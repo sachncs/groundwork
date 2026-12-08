@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Parameters: metric values bound to SQL, never written into it.
 
 A metric declares its parameters in its frontmatter. bind() checks the

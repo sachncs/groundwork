@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Wiring: the one place that chooses each implementation.
 
 Every other chapter takes its collaborators through constructors.

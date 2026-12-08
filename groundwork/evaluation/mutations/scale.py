@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The scale mutation: a stated unit grows a hundredfold.
 
 Financial concepts state the unit their figures are in. Changing the

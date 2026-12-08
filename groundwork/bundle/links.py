@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Links: the Markdown links that tie concepts into a graph.
 
 OKF links are ordinary Markdown links. A target with a scheme, such

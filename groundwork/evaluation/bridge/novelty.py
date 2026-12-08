@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Novelty: how much of a held-out question its history already holds.
 
 A definition mined from a past query that is a near copy of a

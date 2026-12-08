@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Credentials: who a data call runs as.
 
 Three modes issue read-only Google credentials for a principal:

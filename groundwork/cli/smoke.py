@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Smoke: a few held-out questions asked of the served product.
 
 The solve command asks a model for SQL directly; this asks the

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Journey: the whole Groundwork story, offline, in one module.
 
 A small finance universe is generated and its facts loaded into an

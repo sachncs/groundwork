@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Triage: a model's explanation of a failure, as evidence for people.
 
 classify names why a development trial failed, deterministically, and

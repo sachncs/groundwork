@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Grounding: the judge that no answer invents a number.
 
 Every number an answer states must equal a number in a receipt from

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Bigquery: AI.GENERATE over an object table, in SQL alone.
 
 The extractor runs one query: AI.GENERATE reads the document's object

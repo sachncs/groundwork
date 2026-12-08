@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Gold: what a held-out question's SQL reads, and whether it is sound.
 
 A held-out question's gold is the lineage of its SQL: the columns it

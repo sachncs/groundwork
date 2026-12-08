@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Sets: the judge of member lists from set operations.
 
 Union, intersection and difference questions expect a set of members.

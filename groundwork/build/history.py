@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """History: recurring query shapes, stripped of their literals.
 
 Query history holds other people's statements and the values they

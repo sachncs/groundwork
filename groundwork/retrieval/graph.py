@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Graph: how a bundle's concepts reach one another.
 
 A concept seldom answers alone. A definition reads tables, a table

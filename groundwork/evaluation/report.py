@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Report: the evaluation's output, for people and for machines.
 
 A report holds every verdict of a run and derives the numbers from

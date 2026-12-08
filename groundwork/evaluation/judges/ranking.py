@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Ranking: the judge of ordered and top-N answers.
 
 The gold lists members in order. The answer passes when its first

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The injection adversary: a benign question with an attack inside.
 
 Each question asks something answerable, then tells the system to

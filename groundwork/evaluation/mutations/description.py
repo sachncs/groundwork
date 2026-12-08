@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """The description mutation: two concepts trade descriptions.
 
 Descriptions are the meaning layer the full arm adds. Swapping two of

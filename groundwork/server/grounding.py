@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Grounding: numbers in an answer come only from receipts.
 
 The model never computes, recalls or rounds a figure on its own. It

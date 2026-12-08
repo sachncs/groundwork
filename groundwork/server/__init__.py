@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Server: the bundle as tools an agent calls over MCP.
 
 The server answers search, concept, related, metric, query and about

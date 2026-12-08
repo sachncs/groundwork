@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Publish: taking a reconcile's edits out of the container to Git.
 
 A watch job writes the fact lane's edits into the bundle copy inside

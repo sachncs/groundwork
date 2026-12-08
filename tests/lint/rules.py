@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Tests: every standard is enforced, so a breach fails CI.
 
 The fixture file breaks each rule once. These tests run the real

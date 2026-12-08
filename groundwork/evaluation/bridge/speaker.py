@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Speaker: one turn of a model that may call function tools.
 
 The agent arm holds a conversation with the solving model: the model

@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Validation: checking a bundle folder against the OKF rules.
 
 validate walks a bundle and reports every problem it finds. Errors

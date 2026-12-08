@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Harness: retrieval as a loop of steps, not a single lookup.
 
 One question rarely names the concepts it needs. The harness reads

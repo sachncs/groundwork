@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Journal: the one structured line the server logs, on drift.
 
 When a data call finds that a source no longer holds what the bundle

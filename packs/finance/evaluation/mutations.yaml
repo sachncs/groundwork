@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 # Deliberate defects the harness must notice when it tests itself.
 # "by" names the mutation in groundwork/evaluation/mutations that
 # applies a defect; a defect without it is described for people only.

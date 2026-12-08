@@ -1,4 +1,4 @@
-# Copyright 2026 The Groundwork Authors. All rights reserved.
+# Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Plan: the exact commands that ship one release.
 
 A release is one image, pinned to one bundle commit, run two ways: as
