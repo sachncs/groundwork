@@ -50,6 +50,32 @@ JOINS = "x-groundwork-joins"
 ALTERNATIVES = "x-groundwork-alternatives"
 
 
+def leaders(concepts: Iterable[values.Concept]) -> list[values.Concept]:
+    """Keeps the first of each set of alternatives.
+
+    Alternatives are drafts of one phrase, such as the same filter
+    over each of several columns that hold the same thing; a reader
+    needs the best of them, and can expand to the rest.
+
+    Args:
+        concepts: Concepts, best first.
+
+    Returns:
+        Those that no concept kept before them lists as an
+        alternative, in their order.
+    """
+    shadowed: set[str] = set()
+    kept = []
+    for concept in concepts:
+        if concept.path in shadowed:
+            continue
+        kept.append(concept)
+        listed = concept.extensions.get(ALTERNATIVES)
+        if isinstance(listed, list):
+            shadowed.update(str(other) for other in listed)
+    return kept
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class Route:
     """The join path that connects some tables.

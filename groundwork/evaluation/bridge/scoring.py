@@ -66,6 +66,7 @@ from groundwork.evaluation.bridge import hint
 from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import shelves
 from groundwork.retrieval import budget as budgets
+from groundwork.retrieval import graph
 from groundwork.retrieval import harness as harnesses
 from groundwork.retrieval import notes
 from groundwork.retrieval import terms
@@ -206,9 +207,11 @@ def packed(
 ) -> list[notes.Note]:
     """Fills a token budget with notes on ranked concepts.
 
-    Each table among them may also be shown as a brief of only the
-    columns the question names, as named finds them, so a table too
-    wide for the budget still shows what was asked about.
+    Only the best of a set of alternatives is shown (see
+    graph.leaders). Each table among them may also be shown as a
+    brief of only the columns the question names, as named finds
+    them, so a table too wide for the budget still shows what was
+    asked about.
 
     Args:
         ranked: The retrieved concepts, best first.
@@ -220,6 +223,7 @@ def packed(
         The notes taken, as retrieval.budget fills them, each
         concept weighed by the reciprocal of its rank.
     """
+    ranked = graph.leaders(ranked)
     scribe = notes.Scribe(shelf.assets)
     focus = named(text, ranked, shelf)
     forms = [scribe.forms(concept, focus) for concept in ranked]

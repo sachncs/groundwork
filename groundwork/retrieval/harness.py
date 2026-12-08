@@ -24,7 +24,8 @@ concepts, then fills the token budget from that tally:
 7. fill: the notes that cover the most weight per token, from the
    concepts the steps reached and nothing else: a table no step
    reached is never shown, so the loop is held to what it found,
-   as a ranked list is.
+   as a ranked list is. Only the best of a set of alternatives is
+   shown.
 
 Every step is recorded: what it was handed, what it found, and the
 tokens the candidates it leaves would take. No model takes part; the
@@ -485,21 +486,27 @@ class Harness:
     def candidates(self, tally: Tally) -> list[notes.Note]:
         """Writes every candidate concept in each of its forms.
 
+        Only the best of a set of alternatives is a candidate (see
+        graph.leaders); a table's smallest form shows only its
+        weighed columns.
+
         Args:
             tally: The weights so far.
 
         Returns:
-            The forms of each ranked concept, the best first; a
-            table's smallest form shows only its weighed columns.
+            The forms of each ranked concept, the best first.
         """
         focus = {
             name
             for name, weight in tally.weights.items()
             if weight > 0 and not name.endswith(f".{notes.EVERY}")
         }
+        ranked = graph.leaders(
+            self.search.concepts[path] for path in self.ranked(tally)
+        )
         found: list[notes.Note] = []
-        for path in self.ranked(tally)[:DEPTH]:
-            found += self.scribe.forms(self.search.concepts[path], focus)
+        for concept in ranked[:DEPTH]:
+            found += self.scribe.forms(concept, focus)
         return found
 
     def spent(self, tally: Tally) -> int:

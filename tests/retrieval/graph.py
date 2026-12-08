@@ -148,3 +148,35 @@ def test_unknown() -> None:
     route = found.route(["refunds", "stores", "customers"])
     assert route.tables == ("refunds", "orders", "customers")
     assert route.missing == ("stores",)
+
+
+def test_leaders() -> None:
+    """Only the first of each set of alternatives is kept."""
+
+    def drafted(path: str, *others: str) -> values.Concept:
+        """Drafts a definition that lists its alternatives.
+
+        Args:
+            path: Its ID.
+            *others: The IDs of its alternatives.
+
+        Returns:
+            The concept.
+        """
+        return values.Concept(
+            path=path,
+            kind="Attested Computation",
+            extensions={graph.ALTERNATIVES: list(others)},
+        )
+
+    first = drafted("terms/female", "terms/female-2", "terms/female-3")
+    second = drafted("terms/female-2", "terms/female", "terms/female-3")
+    other = drafted("terms/male")
+    plain = table("orders")
+    kept = graph.leaders([first, plain, second, other])
+    assert [concept.path for concept in kept] == [
+        "terms/female",
+        "shop/orders",
+        "terms/male",
+    ]
+    assert graph.leaders([second, first]) == [second]
