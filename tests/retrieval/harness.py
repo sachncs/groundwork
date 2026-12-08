@@ -288,6 +288,31 @@ def test_seeds() -> None:
     assert first[:2] == ["terms/apiaries/0", "farm/apiaries"]
 
 
+def test_tight() -> None:
+    """A table with many weighed columns has a brief of its heaviest."""
+    wide = values.Asset(
+        source="shop",
+        name="wide",
+        kind="table",
+        columns=tuple(
+            values.Column(f"c{place}", "TEXT") for place in range(40)
+        ),
+    )
+    loop = harness.Harness([table("wide", [])], (wide,))
+    tally = harness.Tally()
+    tally.lift("wide.*", 1.0)
+    tally.lift("shop/wide", 1.0)
+    tally.lift("wide.c0", 1.0)
+    for place in range(1, 40):
+        tally.lift(f"wide.c{place}", 0.1)
+    briefs = [
+        note for note in loop.candidates(tally) if note.path == "shop/wide"
+    ]
+    tight = frozenset({"wide.*", "wide.c0"})
+    assert any(note.covers == tight for note in briefs)
+    assert any(len(note.covers) == 41 for note in briefs)
+
+
 def test_answer() -> None:
     """A question's cue weighs the date or name column it implies."""
     tables = (

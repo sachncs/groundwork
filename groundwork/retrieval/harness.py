@@ -25,7 +25,8 @@ concepts, then fills the token budget from that tally:
    concepts the steps reached and nothing else: a table no step
    reached is never shown, so the loop is held to what it found,
    as a ranked list is. Only the best of a set of alternatives is
-   shown.
+   shown, and a table may be shown as a brief of its heaviest
+   columns alone.
 
 Every step is recorded: what it was handed, what it found, and the
 tokens the candidates it leaves would take. No model takes part; the
@@ -65,6 +66,7 @@ TABLES = 3
 NEAR = 0.5
 BACKGROUND = 0.1
 CUE = 0.5
+TIGHT = 0.75
 YEAR = re.compile(r"^(1[89]|20)\d\d$")
 DATE = "date"
 NAME = "name"
@@ -487,8 +489,10 @@ class Harness:
         """Writes every candidate concept in each of its forms.
 
         Only the best of a set of alternatives is a candidate (see
-        graph.leaders); a table's smallest form shows only its
-        weighed columns.
+        graph.leaders). A table may be shown as a brief of its
+        weighed columns, and also as a brief of only those within
+        TIGHT of its heaviest column's weight, so a table whose
+        weighed columns are many still has a form that fits.
 
         Args:
             tally: The weights so far.
@@ -504,9 +508,28 @@ class Harness:
         ranked = graph.leaders(
             self.search.concepts[path] for path in self.ranked(tally)
         )
+        heaviest: dict[str, float] = {}
+        for name in focus:
+            table = name.split(".", 1)[0]
+            heaviest[table] = max(
+                heaviest.get(table, 0.0), tally.weights[name]
+            )
+        tight = {
+            name
+            for name in focus
+            if tally.weights[name] >= TIGHT * heaviest[name.split(".", 1)[0]]
+        }
         found: list[notes.Note] = []
         for concept in ranked[:DEPTH]:
-            found += self.scribe.forms(concept, focus)
+            forms = self.scribe.forms(concept, focus)
+            if tight != focus:
+                texts = {note.text for note in forms}
+                forms += tuple(
+                    note
+                    for note in self.scribe.forms(concept, tight)
+                    if note.text not in texts
+                )
+            found += forms
         return found
 
     def spent(self, tally: Tally) -> int:
