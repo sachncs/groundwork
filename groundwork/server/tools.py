@@ -9,7 +9,11 @@ caller sees, trust orders and labels concepts but never drops them.
 Data comes only from the caller's own credentials. query hands a
 statement to the named source; metric runs an Attested Computation's
 SQL and then its attester, both with bound parameters, and reports
-whether the attestation passed.
+whether the attestation passed. Before query or check reads SQL, the
+tables it names are held to what the caller sees (see guard): a
+hidden table reads as missing, and on a SQLite source, which has no
+credentials of its own behind the server, so does any table the
+bundle does not bind.
 
 When a data call finds that a source no longer holds what the bundle
 describes, the source raises errors.Drift. The tools raise it again
@@ -58,12 +62,15 @@ import pathlib
 import re
 from collections.abc import Collection, Mapping, Sequence
 
+from sqlglot import exp
+
 from groundwork.bundle import bundle
 from groundwork.bundle import frontmatter
 from groundwork.bundle import links
 from groundwork.bundle import okf
 from groundwork.bundle import trust
 from groundwork.core import errors
+from groundwork.core import lineage
 from groundwork.core import seams
 from groundwork.core import values
 from groundwork.retrieval import checker
@@ -72,6 +79,7 @@ from groundwork.retrieval import search
 from groundwork.retrieval import steps as stepping
 from groundwork.server import access
 from groundwork.server import parameters
+from groundwork.sources import bigquery
 from groundwork.sources import sqlite
 
 KIND = "Attested Computation"
@@ -626,12 +634,77 @@ class Tools:
         target = self.sources.get(source)
         if target is None:
             raise errors.Invalid(f"no source named {source!r}")
+        self.guard(principal, source, target, statement)
         credentials = self.issue(principal)
         try:
             return target.query(statement, credentials, self.limits)
         except errors.Drift as error:
             texts = (str(error), statement)
             raise self.drift(principal, error, source, texts) from error
+
+    def guard(
+        self,
+        principal: values.Principal,
+        source: str,
+        target: object,
+        statement: str,
+    ) -> None:
+        """Refuses SQL that reads a table the caller may not see.
+
+        A table bound to a concept the caller may not see reads as
+        missing, in the words a missing table gets. A SQLite source
+        has no credentials of its own behind the server, so on one
+        every table read must be bound to concepts the caller sees.
+        A BigQuery source runs as the caller, so a table no concept
+        binds is left to the platform's access control. SQL that
+        does not parse as one query is refused on both; a statement
+        for any other source is not SQL and is not read here.
+
+        Args:
+            principal: The caller.
+            source: The configured name of the source.
+            target: The source the statement is for.
+            statement: The statement.
+
+        Raises:
+            groundwork.core.errors.Denial: The statement reads a
+                table the caller may not see, or does not parse.
+        """
+        if isinstance(target, sqlite.Sqlite):
+            dialect, closed = target.dialect, True
+        elif isinstance(target, bigquery.Bigquery):
+            dialect, closed = "bigquery", False
+        else:
+            return
+        try:
+            tree = lineage.parse(statement, dialect)
+        except errors.Invalid as error:
+            raise errors.Denial(str(error)) from error
+        catalog = lineage.Catalog(
+            {
+                name: ()
+                for name, bound in self.steps.binders.items()
+                if any(
+                    concept.binding is not None
+                    and concept.binding.source == source
+                    for concept in bound
+                )
+            }
+        )
+        named = {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE)}
+        view = self.visibility.view(principal)
+        for table in tree.find_all(exp.Table):
+            shown = table.sql(dialect=dialect)
+            if not table.args.get("db") and table.name.lower() in named:
+                continue
+            try:
+                name = catalog.name(table)
+            except errors.Invalid:
+                if closed:
+                    raise errors.Denial(f"table {shown} not found") from None
+                continue
+            if not self.steps.shown(name, view):
+                raise errors.Denial(f"table {shown} not found")
 
     def locate(
         self, source: str, texts: Sequence[str]
@@ -833,6 +906,7 @@ class Tools:
                 f"source {source!r} cannot compile a query without"
                 " running it"
             )
+        self.guard(principal, source, target, statement)
         credentials = self.issue(principal)
         return stepping.check(checker.Checker(target), statement, credentials)
 

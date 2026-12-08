@@ -12,6 +12,7 @@ from groundwork.core import errors
 from groundwork.core import values
 from groundwork.retrieval import graph
 from groundwork.retrieval import search
+from groundwork.server import access
 from groundwork.server import parameters
 from groundwork.server import tools
 from groundwork.sources import sqlite
@@ -383,19 +384,27 @@ def stepped(root: pathlib.Path) -> tools.Tools:
         ),
         binding=fakes.binding(fakes.SALARIES),
     )
+    customers = values.Concept(
+        path="sqlite/shop/customers",
+        kind="SQLite Table",
+        title="Customers",
+        body=schema(("id", "INTEGER", "key", "Customer number.")),
+        binding=values.Binding(source="shop", kind="table", name="customers"),
+    )
     concepts = [
         concept
         for concept in fakes.concepts()
         if concept.path not in (orders.path, salaries.path)
-    ] + [orders, salaries]
+    ] + [orders, salaries, customers]
     shop = checked.source(root)
+    sources = {**kit.sources, "shop": shop}
     return tools.Tools(
         search.Search(concepts, fakes.clock),
         kit.shelf,
-        {**kit.sources, "shop": shop},
+        sources,
         kit.credentials,
         kit.limits,
-        kit.visibility,
+        access.Access(sources, kit.credentials),
     )
 
 
@@ -417,6 +426,18 @@ def test_steps() -> None:
         assert kit.joins(ADA, [fakes.ORDERS]).text.startswith("nothing")
         compiled = kit.check(ADA, "shop", "SELECT nme FROM customers")
         assert "unknown: nme" in compiled.text
+        for hidden in (
+            "SELECT name FROM sqlite_master",
+            "SELECT * FROM orders",
+            "WITH c AS (SELECT 1) SELECT * FROM c JOIN secrets",
+            "SELECT 1; SELECT 2",
+        ):
+            with pytest.raises(errors.Denial):
+                kit.check(ADA, "shop", hidden)
+        with pytest.raises(errors.Denial, match="sqlite_master"):
+            kit.query(ADA, "shop", "SELECT name FROM sqlite_master")
+        named = "WITH c AS (SELECT id FROM customers) SELECT * FROM c"
+        assert "compiles" in kit.check(ADA, "shop", named).text
         assert compiled.tokens == len(compiled.text.split())
         for source, reason in (("warehouse", "cannot compile"), ("x", "no")):
             with pytest.raises(errors.Invalid, match=reason):
