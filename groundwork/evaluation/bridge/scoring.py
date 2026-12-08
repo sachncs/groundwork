@@ -68,6 +68,7 @@ from groundwork.evaluation.bridge import shelves
 from groundwork.retrieval import budget as budgets
 from groundwork.retrieval import harness as harnesses
 from groundwork.retrieval import notes
+from groundwork.retrieval import terms
 
 TOPS = (1, 5, 10)
 BUDGETS = (1000, 2000)
@@ -197,25 +198,64 @@ def recall(wanted: frozenset[str], covered: frozenset[str]) -> float:
 
 
 def packed(
-    ranked: Sequence[values.Concept], shelf: shelves.Shelf, budget: int
+    ranked: Sequence[values.Concept],
+    shelf: shelves.Shelf,
+    budget: int,
+    text: str = "",
 ) -> list[notes.Note]:
     """Fills a token budget with notes on ranked concepts.
+
+    Each table among them may also be shown as a brief of only the
+    columns the question names, as named finds them, so a table too
+    wide for the budget still shows what was asked about.
 
     Args:
         ranked: The retrieved concepts, best first.
         shelf: The shelf they came from.
         budget: The most whitespace tokens the notes may take.
+        text: The question; empty for no brief of named columns.
 
     Returns:
         The notes taken, as retrieval.budget fills them, each
         concept weighed by the reciprocal of its rank.
     """
     scribe = notes.Scribe(shelf.assets)
-    forms = [scribe.forms(concept) for concept in ranked]
+    focus = named(text, ranked, shelf)
+    forms = [scribe.forms(concept, focus) for concept in ranked]
     weights = budgets.weigh(forms)
     return budgets.fill(
         [note for listed in forms for note in listed], weights, budget
     )
+
+
+def named(
+    text: str, ranked: Sequence[values.Concept], shelf: shelves.Shelf
+) -> frozenset[str]:
+    """Lists the columns of the ranked tables a question names.
+
+    A column is named when a word of its name, read as
+    retrieval.terms reads words, is a word of the question. This is
+    plain matching by name, with no weighing, so any arm can use it.
+
+    Args:
+        text: The question.
+        ranked: The retrieved concepts.
+        shelf: The shelf they came from.
+
+    Returns:
+        The named columns, as "<table>.<column>".
+    """
+    asked = set(terms.words(text))
+    tables = {asset.name: asset for asset in shelf.assets}
+    found = set()
+    for concept in ranked:
+        binding = concept.binding
+        if not asked or binding is None or binding.name not in tables:
+            continue
+        for column in tables[binding.name].columns:
+            if asked & set(terms.words(column.name)):
+                found.add(f"{binding.name}.{column.name}")
+    return frozenset(found)
 
 
 def computes(concept: values.Concept, shelf: shelves.Shelf) -> frozenset[str]:
@@ -345,7 +385,7 @@ def show(
         return list(loop(shelf).gather(text, budget).notes)
     if ranked is None:
         ranked = rank(text, shelf, arm)
-    return packed(ranked, shelf, budget)
+    return packed(ranked, shelf, budget, text)
 
 
 def framed(

@@ -178,6 +178,36 @@ def test_packed(bench: Bench) -> None:
     assert {"customers.status", "orders.amount"} <= covered
 
 
+def test_named(bench: Bench) -> None:
+    """A brief of the named columns reaches them at a smaller budget.
+
+    Args:
+        bench: Both arms and the gold.
+    """
+    ranked = scoring.rank("customers status amount", bench.table)
+    question = "Which status do customers have?"
+    assert "customers.status" in scoring.named(question, ranked, bench.table)
+    assert not scoring.named("", ranked, bench.table)
+
+    def least(text: str) -> int:
+        """Finds the smallest budget whose notes cover the status.
+
+        Args:
+            text: The question.
+
+        Returns:
+            The budget.
+        """
+        return next(
+            limit
+            for limit in range(1, 400)
+            if "customers.status"
+            in scoring.union(scoring.packed(ranked, bench.table, limit, text))
+        )
+
+    assert least(question) < least("")
+
+
 def test_recover(bench: Bench) -> None:
     """Evidence naming only columns is recovered by covering them.
 
