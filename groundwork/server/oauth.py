@@ -761,7 +761,11 @@ class Authority:
         refresh = self.sign(
             "refresh",
             RENEWAL,
-            {"sub": principal.name, "groups": list(principal.groups)},
+            {
+                "sub": principal.name,
+                "groups": list(principal.groups),
+                "jti": secrets.token_urlsafe(16),
+            },
         )
         return Reply(
             200,
@@ -811,17 +815,35 @@ class Authority:
     def renew(self, token: str) -> values.Principal:
         """Checks a refresh token and that the user's grant remains.
 
+        A refresh token is used once: its identifier is claimed, and
+        the reply carries a new one, so a stolen token works at most
+        once and reuse is refused. The user's groups are looked up
+        again rather than read from the token, so a user removed
+        from a group loses its access at the next refresh.
+
         Args:
             token: The refresh token this server issued.
 
         Returns:
-            The principal it speaks for.
+            The principal it speaks for, with its groups now.
 
         Raises:
-            groundwork.core.errors.Denial: The token is invalid or
-                expired, or the user's Google grant was revoked.
+            groundwork.core.errors.Denial: The token is invalid,
+                expired or already used, no store records used
+                tokens, or the user's Google grant was revoked.
         """
-        principal = self.principal(self.read(token, "refresh"))
+        claims = self.read(token, "refresh")
+        expiry = claims["exp"]
+        if (
+            self.spent is None
+            or not isinstance(expiry, (int, float))
+            or not self.spent.spend(str(claims.get("jti", "")), expiry)
+        ):
+            raise errors.Denial("the refresh token was already used")
+        name = self.principal(claims).name
+        principal = values.Principal(
+            name=name, groups=tuple(self.directory(name))
+        )
         if self.vault is not None:
             self.vault.fetch(principal)
         return principal

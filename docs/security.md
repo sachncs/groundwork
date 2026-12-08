@@ -94,7 +94,7 @@ Pending sign-ins travel to Google and back inside a signed state token that live
 
 ### Refresh
 
-A refresh token from this server lives 30 days. Each renewal checks that the user's Google grant is still in the vault; if it has been revoked there, renewal fails.
+A refresh token from this server lives 30 days and is used once: renewal claims its identifier in the spent-code records and returns a new one, so a reused or stolen-and-replayed token is refused. Each renewal looks the user's groups up again, so removing someone from a group takes effect at their next renewal, within an access token's lifetime, and checks that the user's Google grant is still in the vault; if it has been revoked there, renewal fails.
 
 ## Guardrails on every data call
 

@@ -375,11 +375,27 @@ def test_callback() -> None:
         }
     )
     assert authority.validate(str(renewed.body["access_token"])) == ADA
+    reused = authority.token(
+        {
+            "grant_type": "refresh_token",
+            "refresh_token": str(reply.body["refresh_token"]),
+        }
+    )
+    assert reused.status == 400 and reused.body["error"] == "invalid_grant"
+    authority.directory = lambda email: ()
+    regrouped = authority.token(
+        {
+            "grant_type": "refresh_token",
+            "refresh_token": str(renewed.body["refresh_token"]),
+        }
+    )
+    left = authority.validate(str(regrouped.body["access_token"]))
+    assert left.name == ADA.name and not left.groups
     vault.revoke(ADA)
     revoked = authority.token(
         {
             "grant_type": "refresh_token",
-            "refresh_token": str(reply.body["refresh_token"]),
+            "refresh_token": str(regrouped.body["refresh_token"]),
         }
     )
     assert revoked.status == 400 and revoked.body["error"] == "invalid_grant"
@@ -429,9 +445,10 @@ def test_failures() -> None:
     google = query(unset.authorize(request()).location)
     reply = unset.callback({"code": "c", "state": google["state"]})
     assert reply.status == 400 and reply.body["error"] == "server_error"
-    assert unset.renew(unset.sign("refresh", 60, {"sub": ADA.name})).name == (
-        ADA.name
-    )
+    with pytest.raises(errors.Denial, match="already used"):
+        unset.renew(unset.sign("refresh", 60, {"sub": ADA.name, "jti": "j"}))
+    with pytest.raises(errors.Denial, match="already used"):
+        authority.renew(authority.sign("refresh", 60, {"sub": ADA.name}))
 
 
 def response(status: int, body: dict[str, object]) -> Any:
