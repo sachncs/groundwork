@@ -847,8 +847,10 @@ def test_authenticator() -> None:
     nameless = loopback(server={**SERVER, "development": {"enabled": True}})
     with pytest.raises(errors.Invalid, match="principal"):
         wiring.authenticator(nameless, authority)
-    kit = wiring.toolbox(alone, bundle.Bundle(pathlib.Path(".")), {}, None)
-    app = wiring.application(alone, kit, authority, chosen)
+    with tempfile.TemporaryDirectory() as folder:
+        empty = bundle.Bundle(pathlib.Path(folder))
+        kit = wiring.toolbox(alone, empty, {}, None)
+        app = wiring.application(alone, kit, authority, chosen)
     assert isinstance(app, starlette.applications.Starlette)
 
 
