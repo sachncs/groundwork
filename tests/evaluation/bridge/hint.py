@@ -188,6 +188,8 @@ def test_text() -> None:
     assert hint.rewrite("RATIO(a") == "RATIO(a"
     assert hint.rewrite("MAX(a)") == "MAX(a)"
     assert hint.rewrite("DIFF(a, b)") == "((a) - (b))"
+    assert hint.rewrite("quotient(a, b, c)") == "((a) / (b) / (c))"
+    assert hint.rewrite("TIMES(a, PLUS(b, c))") == "((a) * (((b) + (c))))"
     assert hint.clean("“x” ‘y’ T1.a < = 5%") == "\"x\" 'y' a <= 5"
     assert hint.balance(" f(a ") == "f(a)"
     assert not hint.sides("plain words")

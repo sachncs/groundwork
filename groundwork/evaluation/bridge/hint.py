@@ -10,8 +10,8 @@ is read in four ways, keeping all that each finds:
 
 * As formulas. The clause, each side of its stating words ("refers
   to", "means", "=" and the like), and every comparison or function
-  call in it are traced by lineage. Spelled-out functions such as
-  RATIO(a, b) or DIFF(a, b) are first rewritten as arithmetic,
+  call in it are traced by lineage. Arithmetic spelled as a word
+  function, such as RATIO(a, b) or DIFF(a, b), is first rewritten,
   and an aggregate filtered inside, such as SUM(a WHERE b = 1), as
   an aggregate of a CASE. What traces yields its normalised
   predicates and derived expressions, every comparison inside them,
@@ -73,7 +73,17 @@ STATES = re.compile(
 EQUALS = re.compile(r"\s*=\s*")
 CALL = re.compile(r"\b([a-z_]\w*)\s*\(", re.IGNORECASE)
 WITHIN = re.compile(r"\s+(?:where|when)\s+", re.IGNORECASE)
-OPERATORS = {"ratio": "/", "diff": "-", "product": "*", "add": "+"}
+WORDS = {
+    "/": "ratio quotient div divide",
+    "-": "difference diff minus subtract",
+    "*": "product times mul multiply",
+    "+": "plus add",
+}
+OPERATORS = {
+    word: operator
+    for operator, words in WORDS.items()
+    for word in words.split()
+}
 OPERAND = r"(?:'[^']*'|\"[^\"]*\"|\w[\w.]*(?:\s*\([^()]*\))?)"
 COMPARISON = re.compile(
     rf"{OPERAND}\s*(?:<>|!=|>=|<=|=|<|>)\s*{OPERAND}"
@@ -264,9 +274,11 @@ def rewrite(text: str) -> str:
         text: A hint.
 
     Returns:
-        The hint with RATIO, DIFF, PRODUCT and ADD written as
-        arithmetic, and an aggregate of "a WHERE b" written as the
-        aggregate of "CASE WHEN b THEN a END"; inner calls first.
+        The hint with arithmetic word functions of two or more
+        arguments (RATIO, DIFF, PRODUCT, PLUS and the other words
+        in WORDS) written as arithmetic, and an aggregate of
+        "a WHERE b" written as the aggregate of
+        "CASE WHEN b THEN a END"; inner calls first.
     """
     for match in reversed(list(CALL.finditer(text))):
         end = close(text, match.end())
