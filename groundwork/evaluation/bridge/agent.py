@@ -294,10 +294,11 @@ class Tools:
         return self.steps.search(query, limit=self.left).text
 
     def concept(self, path: str, full: bool = False) -> str:
-        """Reads one note by its ID.
+        """Reads one note by its ID, or a table's by its name.
 
         Args:
-            path: The note's ID, as search lists it.
+            path: The note's ID, as search lists it; or a table's
+                name, or "<table>.<column>" for that column alone.
             full: True for the whole note; else a brief: a table's
                 columns, one line each, or a term's definition and
                 its SQL.

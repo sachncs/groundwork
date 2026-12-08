@@ -63,6 +63,7 @@ CUT = 6
 SCHEMA = "# Schema"
 CELL = re.compile(r"(?<!\\)\|")
 NOTHING = "nothing found"
+LEAD = re.compile(r"^(?:column|table|concept)\s+", re.IGNORECASE)
 
 View = Callable[[values.Concept], bool]
 
@@ -285,8 +286,7 @@ class Steps:
         """Looks up a concept the caller may see.
 
         Args:
-            path: The concept ID, optionally with a leading "/" or a
-                trailing ".md".
+            path: The concept ID, or a name resolve reads.
             view: Reports whether the caller may see a concept.
 
         Returns:
@@ -296,11 +296,67 @@ class Steps:
             groundwork.core.errors.Denial: The concept is missing or
                 hidden; the two are worded alike.
         """
+        return self.resolve(path, view)[0]
+
+    def resolve(
+        self, path: str, view: View
+    ) -> tuple[values.Concept, frozenset[str]]:
+        """Looks up a concept the caller may see, by ID or by name.
+
+        Args:
+            path: The concept ID, optionally with a leading "/" or a
+                trailing ".md"; or, when no concept has that ID, a
+                table's name or "<table>.<column>", ignoring case, a
+                leading word such as "column" and a prefix ending in
+                "/".
+            view: Reports whether the caller may see a concept.
+
+        Returns:
+            The concept, and the column named, as "<table>.<column>",
+            when a column was.
+
+        Raises:
+            groundwork.core.errors.Denial: The concept is missing or
+                hidden; the two are worded alike.
+        """
         clean = path.strip().lstrip("/").removesuffix(".md")
         concept = self.harness.search.concepts.get(clean)
-        if concept is None or not view(concept):
-            raise errors.Denial(f"concept {clean!r} not found")
-        return concept
+        if concept is not None and view(concept):
+            return concept, frozenset()
+        named = self.named(clean) if concept is None else None
+        if named is not None and self.shown(named[0], view):
+            return self.binders[named[0]][0], named[1]
+        raise errors.Denial(
+            f"concept {clean!r} not found; give an ID from search, a"
+            " table's name or <table>.<column>"
+        )
+
+    def named(self, text: str) -> tuple[str, frozenset[str]] | None:
+        """Reads a table's name, or a table's and a column's.
+
+        Args:
+            text: The name, as resolve describes it.
+
+        Returns:
+            The table's name and the column named, as
+            "<table>.<column>", if any; None when no table bound to
+            a concept, or no column of it, has that name.
+        """
+        name = LEAD.sub("", text).rsplit("/", 1)[-1].strip()
+        known = {bound.lower(): bound for bound in self.binders}
+        if name.lower() in known:
+            return known[name.lower()], frozenset()
+        head, _, tail = name.rpartition(".")
+        owner = known.get(head.lower())
+        asset = self.harness.scribe.assets.get(owner or "")
+        if owner is None or asset is None:
+            return None
+        columns = {
+            column.name.lower(): column.name for column in asset.columns
+        }
+        if tail.lower() not in columns:
+            return None
+        return owner, frozenset({f"{owner}.{columns[tail.lower()]}"})
 
     def shown(self, name: str, view: View) -> bool:
         """Reports whether the caller may see a table's columns.
@@ -376,11 +432,12 @@ class Steps:
         """Runs the concept step: one concept as a note.
 
         Args:
-            path: The concept ID.
+            path: The concept ID, or a name resolve reads.
             view: Reports whether the caller may see a concept.
             full: True for its full body; else its smallest form: a
-                brief of a table's columns, or a definition's title,
-                description and SQL.
+                brief of a table's columns, of only the column named
+                when one was, or a definition's title, description
+                and SQL.
             limit: The most tokens the excerpt may take.
 
         Returns:
@@ -390,8 +447,8 @@ class Steps:
             groundwork.core.errors.Denial: The concept is missing or
                 hidden.
         """
-        concept = self.find(path, view)
-        forms = self.harness.scribe.forms(concept)
+        concept, focus = self.resolve(path, view)
+        forms = self.harness.scribe.forms(concept, focus)
         if not forms:
             return bound("concept", [], limit)
         chosen = forms[-1] if full else forms[0]

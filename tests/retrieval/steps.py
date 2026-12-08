@@ -74,6 +74,15 @@ def test_concept() -> None:
     assert str(secret.value) == str(missing.value).replace(
         "nowhere", "customers"
     )
+    assert walk.concept("Customers").text == brief
+    column = walk.concept("column bundle/CUSTOMERS.Name").text
+    assert column.startswith("## customers\n- `name`")
+    assert len(column) < len(brief)
+    for name in ("customers.nowhere", "nowhere.name", "shop/"):
+        with pytest.raises(errors.Denial, match="table's name"):
+            walk.concept(name)
+    with pytest.raises(errors.Denial):
+        walk.concept("customers.name", hidden)
     empty = values.Concept(path="terms/empty", kind="Reference")
     bare = steps.Steps(harness.Harness([empty], []))
     assert bare.concept("terms/empty").text.startswith("nothing found")
