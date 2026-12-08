@@ -74,6 +74,7 @@ TOPS = (1, 5, 10)
 BUDGETS = (1000, 2000)
 COVER = 5
 DEPTH = 50
+STEP = 16
 HIT = "hit"
 MISS = "miss"
 UNSCORED = "unscored"
@@ -399,7 +400,10 @@ def framed(
 
     The notes are filled first at the whole budget; while they and
     the schema they reach together run over it, the notes are filled
-    again at a budget smaller by what was run over. Every arm is
+    again at a budget smaller by what was run over. Since a smaller
+    fill can drop more than it had to, the limits between the one
+    that fits and the last that ran over are then halved down to
+    within STEP tokens, keeping the largest that fits. Every arm is
     fitted this way.
 
     Args:
@@ -416,15 +420,38 @@ def framed(
     """
     if ranked is None and arm != shelves.HARNESS:
         ranked = rank(text, shelf, arm)
-    limit = budget
-    while limit > 0:
+
+    def fit(limit: int) -> tuple[list[notes.Note], str, int]:
+        """Fills the notes at one limit and draws their schema.
+
+        Args:
+            limit: The budget the notes are filled at.
+
+        Returns:
+            The notes, their schema, and how far both together run
+            over the whole budget.
+        """
         taken = show(text, shelf, arm, limit, ranked)
         drawn = outline.drawn(shelf.assets, union(taken))
-        over = sum(note.size for note in taken) + outline.size(drawn) - budget
+        spent = sum(note.size for note in taken) + outline.size(drawn)
+        return taken, drawn, spent - budget
+
+    limit, above = budget, budget + 1
+    while True:
+        if limit <= 0:
+            return [], ""
+        taken, drawn, over = fit(limit)
         if over <= 0:
-            return taken, drawn
-        limit -= over
-    return [], ""
+            break
+        above, limit = limit, limit - over
+    while above - limit > STEP:
+        middle = (limit + above) // 2
+        tried, reached, over = fit(middle)
+        if over <= 0:
+            taken, drawn, limit = tried, reached, middle
+        else:
+            above = middle
+    return taken, drawn
 
 
 def measure(

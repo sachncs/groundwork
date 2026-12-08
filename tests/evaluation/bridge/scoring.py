@@ -16,6 +16,7 @@ from groundwork.evaluation.bridge import hint
 from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import scoring
 from groundwork.evaluation.bridge import shelves
+from groundwork.retrieval import notes
 from groundwork.sources import sqlite
 from tests.evaluation import bridge
 
@@ -206,6 +207,46 @@ def test_named(bench: Bench) -> None:
         )
 
     assert least(question) < least("")
+
+
+def test_refit(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refill that drops more than it had to is grown back.
+
+    At the whole budget the notes and their schema run over by 30;
+    cutting the notes by 30 drops them to 40 tokens, though a fill of
+    70 would have fit with its schema.
+
+    Args:
+        bench: Both arms and the gold.
+        monkeypatch: Replaces the fill and the schema it reaches.
+    """
+
+    def fill(
+        text: str, shelf: object, arm: str, limit: int, ranked: object
+    ) -> list[notes.Note]:
+        """Fills notes whose size jumps between three steps.
+
+        Args:
+            text: The question, unused.
+            shelf: The shelf, unused.
+            arm: The arm, unused.
+            limit: The budget the notes are filled at.
+            ranked: The ranked concepts, unused.
+
+        Returns:
+            One note of 100, 70 or 40 tokens.
+        """
+        del text, shelf, arm, ranked
+        size = 100 if limit >= 100 else 70 if limit >= 80 else 40
+        return [notes.Note("p", "w " * size, frozenset({f"t.c{size}"}))]
+
+    schema = {"t.c100": 30, "t.c70": 10, "t.c40": 10}
+    monkeypatch.setattr(scoring, "show", fill)
+    monkeypatch.setattr(
+        outline, "drawn", lambda assets, covered: "x " * schema[min(covered)]
+    )
+    taken, drawn = scoring.framed("q", bench.span, shelves.HARNESS, 100)
+    assert sum(n.size for n in taken) + outline.size(drawn) == 80
 
 
 def test_recover(bench: Bench) -> None:
