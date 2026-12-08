@@ -19,9 +19,11 @@ concepts, then fills the token budget from that tally:
 5. answer: the columns a question implies but does not name, such
    as the date that tells someone's age or the name to report, in
    the best tables, when the question's words cue them;
-6. joins: the shortest join path that connects the best tables, its
+6. named: the columns of the best tables whose names share a word
+   with the question;
+7. joins: the shortest join path that connects the best tables, its
    tables and key columns weighed in;
-7. fill: the notes that cover the most weight per token, from the
+8. fill: the notes that cover the most weight per token, from the
    concepts the steps reached and nothing else: a table no step
    reached is never shown, so the loop is held to what it found,
    as a ranked list is. Only the best of a set of alternatives is
@@ -66,6 +68,7 @@ TABLES = 3
 NEAR = 0.5
 BACKGROUND = 0.1
 CUE = 0.5
+NAMED = 1.0
 TIGHT = 0.75
 YEAR = re.compile(r"^(1[89]|20)\d\d$")
 DATE = "date"
@@ -89,7 +92,7 @@ class Step:
 
     Attributes:
         name: The step: "terms", "search", "values", "expand",
-            "answer", "joins" or "fill".
+            "answer", "named", "joins" or "fill".
         given: What it was handed, for people.
         found: What it found, for people, best first.
         spent: The whitespace tokens the notes would take after it:
@@ -258,6 +261,7 @@ class Harness:
             if not self.expand(tally) or self.spent(tally) >= budget:
                 break
         self.answer(read, tally)
+        self.named(read, tally)
         self.join(tally)
         return self.fill(tally, budget)
 
@@ -422,6 +426,34 @@ class Harness:
         tally.steps.append(
             Step("answer", ", ".join(kinds), tuple(found), self.spent(tally))
         )
+
+    def named(self, read: terms.Terms, tally: Tally) -> None:
+        """Runs the named step: the columns the question names.
+
+        A column whose name shares a word with the question, in one
+        of the TABLES best tables, is weighed at NAMED times its
+        table's weight, so a column the question names is kept even
+        when its words are common among the table's columns, which
+        search alone would weigh too lightly.
+
+        Args:
+            read: The question's terms.
+            tally: The weights so far; raised in place.
+        """
+        asked = set(read.words)
+        weights = {table: tally.table(table) for table in self.scribe.assets}
+        best = sorted(
+            (table for table in weights if weights[table] > 0),
+            key=lambda table: (-weights[table], table),
+        )[:TABLES]
+        found = []
+        for table in best:
+            for column in self.scribe.assets[table].columns:
+                if asked & set(terms.words(column.name)):
+                    name = f"{table}.{column.name}"
+                    if tally.lift(name, NAMED * weights[table]):
+                        found.append(name)
+        tally.steps.append(Step("named", "", tuple(found), self.spent(tally)))
 
     def join(self, tally: Tally) -> None:
         """Runs the joins step over the best tables.

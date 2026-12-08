@@ -288,6 +288,33 @@ def test_seeds() -> None:
     assert first[:2] == ["terms/apiaries/0", "farm/apiaries"]
 
 
+def test_named() -> None:
+    """A column the question names is weighed in its best tables."""
+    members = values.Asset(
+        source="shop",
+        name="members",
+        kind="table",
+        columns=(
+            values.Column("id", "INTEGER", key=True),
+            values.Column("home_city", "TEXT"),
+            values.Column("home_city_old", "TEXT"),
+            values.Column("score", "REAL"),
+        ),
+    )
+    loop = harness.Harness([table("members", [])], (members,))
+    tally = harness.Tally()
+    tally.lift("members.*", 0.8)
+    loop.named(terms.extract("Which city do most members live in?"), tally)
+    step = tally.steps[-1]
+    assert step.name == "named"
+    assert set(step.found) == {"members.home_city", "members.home_city_old"}
+    assert tally.weights["members.home_city"] == harness.NAMED * 0.8
+    assert "members.score" not in tally.weights
+    empty = harness.Tally()
+    loop.named(terms.extract("Which city?"), empty)
+    assert empty.steps[-1].found == ()
+
+
 def test_tight() -> None:
     """A table with many weighed columns has a brief of its heaviest."""
     wide = values.Asset(
