@@ -59,7 +59,7 @@ Before any tool runs, an authenticator names the caller from the request's heade
 | `user` | Bearer | Only access tokens this server signed (below). |
 | `group` behind IAP | IAP proxy | The `x-goog-iap-jwt-assertion` header, verified against IAP's published keys for issuer `https://cloud.google.com/iap` and audience `/projects/<deploy.number>/locations/<deploy.region>/services/<deploy.service>`, unexpired, with an email. The caller's groups are every group Cloud Identity lists for that email, directly or transitively, asked as the server itself and reused for five minutes. Every other request gets 401 before the MCP app sees it. |
 | `group` behind `run.invoker` | Bearer | Only access tokens this server signed. |
-| `service` | Development | Nothing: every request is `server.development.principal`. It refuses every request unless `server.development.enabled` is true, and the configuration is rejected if that is set outside service mode. Never deployed. |
+| `service` | Development | Nothing: every request is `server.development.principal`. It refuses every request unless `server.development.enabled` is true, and the configuration is rejected if that is set outside service mode. Never deployed: `deploy` refuses service mode, and a server started by hand on Cloud Run (where `K_SERVICE` is set) refuses development callers unless `GROUNDWORK_DEVELOPMENT_HOSTED=1` accepts that every request runs as that principal. |
 
 ## The OAuth facade
 

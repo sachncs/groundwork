@@ -145,6 +145,8 @@ SCHEME = "gs://"
 PRINCIPAL = values.Principal(name="groundwork", human=False)
 DEFAULT = "default"
 COMMIT = "GROUNDWORK_COMMIT"
+HOSTED = "K_SERVICE"
+ACCEPTED = "GROUNDWORK_DEVELOPMENT_HOSTED"
 PACKS = pathlib.Path("packs")
 COUNT = 8
 LISTING = 10000
@@ -1397,6 +1399,7 @@ def authenticator(
     settings: config.Config,
     issuer: oauth.Authority | None,
     directory: directories.Directory | None = None,
+    environ: Mapping[str, str] | None = None,
 ) -> callers.Authenticator:
     """Chooses who names each request's caller, by access mode.
 
@@ -1404,26 +1407,42 @@ def authenticator(
     own OAuth tokens. Group mode behind IAP reads IAP's assertion and
     asks the directory for the caller's groups. Service mode names
     server.development's principal, and only when it is enabled.
+    Development callers have no identity of their own, so on a
+    hosted service (HOSTED is set) they are refused unless the
+    environment sets ACCEPTED to "1", accepting that every request
+    runs as that one principal behind whatever gate is in front.
 
     Args:
         settings: The configuration.
         issuer: The OAuth authority, for bearer tokens; None in the
             modes that do not issue them.
         directory: Finds a caller's groups; by default Cloud Identity.
+        environ: The process environment; empty when not given.
 
     Returns:
         The authenticator.
 
     Raises:
         groundwork.core.errors.Invalid: Development callers are
-            enabled with no principal, IAP has no audience, or bearer
-            tokens are needed but no authority is given.
+            enabled with no principal, or on a hosted service without
+            ACCEPTED; IAP has no audience; or bearer tokens are
+            needed but no authority is given.
     """
     mode = settings.access.mode
     if mode == "service":
         chosen = settings.server.development
         if chosen.enabled and not chosen.principal:
             raise errors.Invalid("server.development.principal is not set")
+        hosting = environ or {}
+        if (
+            chosen.enabled
+            and hosting.get(HOSTED)
+            and hosting.get(ACCEPTED) != "1"
+        ):
+            raise errors.Invalid(
+                "development callers on a hosted service run every request"
+                f" as {chosen.principal}; set {ACCEPTED}=1 to accept that"
+            )
         principal = values.Principal(name=chosen.principal or "development")
         return callers.Development(principal, chosen.enabled)
     if mode == "group" and auth(settings) == "iap":

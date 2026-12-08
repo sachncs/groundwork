@@ -840,6 +840,12 @@ def test_authenticator() -> None:
     alone = loopback(server={**SERVER, "development": development})
     chosen = wiring.authenticator(alone, authority)
     assert isinstance(chosen, callers.Development)
+    hosted = {wiring.HOSTED: "groundwork"}
+    with pytest.raises(errors.Invalid, match=wiring.ACCEPTED):
+        wiring.authenticator(alone, authority, None, hosted)
+    accepted = {**hosted, wiring.ACCEPTED: "1"}
+    kept = wiring.authenticator(alone, authority, None, accepted)
+    assert isinstance(kept, callers.Development)
     assert chosen.authenticate({}).name == "dev@acme.com"
     closed = wiring.authenticator(loopback(), authority)
     with pytest.raises(errors.Denial):
