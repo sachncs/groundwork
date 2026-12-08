@@ -675,6 +675,7 @@ class Authority:
                 "redirect": redirect,
                 "challenge": fields["code_challenge"],
                 "state": state,
+                "jti": secrets.token_urlsafe(16),
             },
         )
         query = {
@@ -692,7 +693,8 @@ class Authority:
         """Finishes sign-in: keeps the grant and returns a code.
 
         Side effect: the user's Google refresh token is sealed into
-        the vault, replacing any earlier one.
+        the vault, replacing any earlier one, and the state's
+        identifier is claimed, so one sign-in finishes at most once.
 
         Args:
             fields: The query parameters Google redirected with.
@@ -708,6 +710,13 @@ class Authority:
         redirect, state = str(pending["redirect"]), str(pending["state"])
         if self.exchange is None or self.vault is None:
             return refusal("server_error", "sign-in is not configured")
+        expiry = pending["exp"]
+        if (
+            self.spent is None
+            or not isinstance(expiry, (int, float))
+            or not self.spent.spend(str(pending.get("jti", "")), expiry)
+        ):
+            return refusal("invalid_request", "the state was already used")
         if "code" not in fields:
             return Reply(
                 302, location=extend(redirect, failed("access_denied", state))

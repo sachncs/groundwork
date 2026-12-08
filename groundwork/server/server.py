@@ -80,6 +80,7 @@ NAME = "groundwork"
 TRANSPORT = "streamable-http"
 RULE = "groundwork://grounding"
 STORE = {"Cache-Control": "no-store"}
+BODY = 16 * 1024
 EXACT = "exact"
 SAFE = 2**53
 NOTE = " Numbers in an answer must come from receipts; see the rule."
@@ -570,6 +571,42 @@ def register(
         app.add_tool(functions[name], name=name, description=description)
 
 
+async def bounded(request: requests.Request) -> bytes | None:
+    """Reads a request's body, at most BODY bytes of it.
+
+    Args:
+        request: The HTTP request.
+
+    Returns:
+        The body, or None when it declares or sends more than BODY
+        bytes; reading stops there.
+    """
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > BODY:
+        return None
+    chunks = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > BODY:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def oversized() -> responses.Response:
+    """Refuses a request whose body is larger than BODY.
+
+    Returns:
+        A 413 OAuth error reply, never cached.
+    """
+    return responses.JSONResponse(
+        {"error": "invalid_request", "error_description": "body too large"},
+        status_code=413,
+        headers=STORE,
+    )
+
+
 def endpoint(
     act: Callable[[Mapping[str, str]], oauth.Reply],
 ) -> Callable[[requests.Request], Awaitable[responses.Response]]:
@@ -593,8 +630,12 @@ def endpoint(
         """
         fields = dict(request.query_params)
         if request.method == "POST":
-            body = (await request.body()).decode("utf-8", "replace")
-            fields.update(urllib.parse.parse_qsl(body))
+            read = await bounded(request)
+            if read is None:
+                return oversized()
+            fields.update(
+                urllib.parse.parse_qsl(read.decode("utf-8", "replace"))
+            )
         reply = await anyio.to_thread.run_sync(act, fields)
         if reply.location is not None:
             return responses.RedirectResponse(
@@ -628,8 +669,11 @@ def enrol(
         Returns:
             The JSON reply, never cached.
         """
+        read = await bounded(request)
+        if read is None:
+            return oversized()
         try:
-            fields = json.loads(await request.body())
+            fields = json.loads(read)
         except ValueError:
             fields = None
         if not isinstance(fields, dict):

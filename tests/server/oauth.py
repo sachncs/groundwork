@@ -355,6 +355,12 @@ def test_callback() -> None:
     assert answer["state"] == "xyz"
     with pytest.raises(errors.Denial):
         authority.validate(answer["code"])
+    google = query(authority.authorize(request()).location)
+    finished = {"code": "google-code", "state": google["state"]}
+    assert authority.callback(finished).status == 302
+    replayed = authority.callback(finished)
+    assert replayed.status == 400
+    assert replayed.body["error_description"] == "the state was already used"
     reply = authority.token(
         {
             "grant_type": "authorization_code",

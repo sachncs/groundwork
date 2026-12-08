@@ -71,8 +71,10 @@ The MCP server is its own OAuth authorization server in user mode, and in group 
 | `/.well-known/oauth-authorization-server` | Describes the authorization server. |
 | `/register` | Registers a public client. |
 | `/authorize` | Starts sign-in and sends the user to Google for consent. |
-| `/callback` | Receives Google's answer, keeps the refresh token in the vault, and returns a code to the client. |
+| `/callback` | Receives Google's answer, keeps the refresh token in the vault, and returns a code to the client. Each sign-in's state finishes at most once. |
 | `/token` | Exchanges a code or a refresh token for an access token. |
+
+`/register` and `/token` read at most 16 KiB of body and answer 413 beyond it. Rate limits belong in front of the server, at the load balancer or Cloud Armor.
 
 ### Server-issued tokens only
 

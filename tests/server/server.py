@@ -345,6 +345,25 @@ def test_routes(app: Any) -> None:
     assert Session(client, token).send("tools/list", {}).status_code == 200
     refused = client.post(oauth.TOKEN, content="grant_type=password")
     assert refused.status_code == 400
+    large = b"x" * (server.BODY + 1)
+    for route in (oauth.TOKEN, oauth.REGISTER):
+        oversized = client.post(route, content=large)
+        assert oversized.status_code == 413
+        assert oversized.json()["error"] == "invalid_request"
+
+        def chunks(sent: bytes = large) -> Iterator[bytes]:
+            """Streams a body without declaring its length.
+
+            Args:
+                sent: The body.
+
+            Yields:
+                Its two halves.
+            """
+            yield sent[: server.BODY]
+            yield sent[server.BODY :]
+
+        assert client.post(route, content=chunks()).status_code == 413
 
 
 def test_caller() -> None:
