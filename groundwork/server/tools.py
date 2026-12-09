@@ -33,14 +33,18 @@ Retrieval's steps are tools too, so an outside agent can drive
 retrieval itself (see retrieval.steps): expand follows a concept's
 links, values finds the columns that hold a value a text names,
 joins finds the path that connects some tables, and check compiles a
-candidate query without reading a row. Each answers with an excerpt,
-compact text of bounded size that states the tokens it takes. The
-steps read the bundle, never a source, and show only what the
-caller may see, so a hidden concept reads as a missing one here too;
-the values they know are those the data dictionary lists and those
-the build sampled into each table's concept. check
-alone reaches a source: it asks a SQLite source to EXPLAIN the
-query, as the caller, with the caller's credentials.
+candidate query without reading a row. context runs retrieval's
+whole harness for a question in one call: the notes it gathers and
+the schema of the tables they reach, fitted into one budget the
+caller picks within LEAST to MOST tokens; a concept or table the
+caller may not see is left out, with no word that anything was.
+Each answers with an excerpt, compact text of bounded size that
+states the tokens it takes. The steps read the bundle, never a
+source, and show only what the caller may see, so a hidden concept
+reads as a missing one here too; the values they know are those the
+data dictionary lists and those the build sampled into each table's
+concept. check alone reaches a source: it asks a SQLite source to
+EXPLAIN the query, as the caller, with the caller's credentials.
 
 This module knows nothing of MCP; server.py adapts it to a transport.
 
@@ -99,6 +103,9 @@ from groundwork.sources import sqlite
 KIND = "Attested Computation"
 RUNTIME = "bigquery"
 LIMIT = 50
+LEAST = 500
+MOST = 8000
+BUDGET = stepping.BUDGET
 SCRIPT = ".sql"
 COLON = re.compile(r":(?!//)")
 
@@ -982,6 +989,32 @@ class Tools:
         self.guard(principal, source, target, statement)
         credentials = self.issue(principal)
         return stepping.check(checker.Checker(target), statement, credentials)
+
+    def context(
+        self,
+        principal: values.Principal,
+        question: str,
+        budget: int = BUDGET,
+    ) -> Excerpt:
+        """Runs the harness for a question: the context it needs.
+
+        Args:
+            principal: The caller.
+            question: The question, in plain words.
+            budget: The most whitespace tokens the excerpt may take,
+                held within LEAST and MOST.
+
+        Returns:
+            The notes the harness gathers, in the order taken, then
+            the schema of the tables they reach, with their keys
+            and joins; only concepts and tables the caller sees,
+            and nothing said of the rest.
+        """
+        return self.steps.context(
+            question,
+            self.visibility.view(principal),
+            min(max(budget, LEAST), MOST),
+        )
 
     # The method is named values, as the tool is, so it comes last:
     # the annotations of any method after it would read it, not the

@@ -37,6 +37,7 @@ TOOLS = [
     "metric",
     "query",
     "about",
+    "context",
     "expand",
     "values",
     "joins",
@@ -158,7 +159,7 @@ def fixture() -> Iterator[tuple[testclient.TestClient, oauth.Authority, Any]]:
 
 
 def test_tools() -> None:
-    """The app lists exactly the ten one-word tools."""
+    """The app lists exactly the eleven one-word tools."""
     with tempfile.TemporaryDirectory() as folder:
         kit, _, _ = fakes.toolbox(pathlib.Path(folder))
         mcp = server.build(kit, authority())
@@ -255,6 +256,16 @@ def test_steps(app: Any) -> None:
     """
     client, trusted, _ = app
     session = Session(client, trusted.issue(ADA))
+    gathered = body(session.call("context", question="profit after tax"))
+    assert gathered["step"] == "context"
+    count = gathered["tokens"]
+    assert 0 < count <= 4000
+    assert gathered["text"].endswith(f"[context: {count} tokens]")
+    assert "(/metrics/pat.md)" in gathered["text"]
+    assert 'CREATE TABLE "acme.sales.orders"' in gathered["text"]
+    assert "acme.hr.salaries" not in gathered["text"]
+    small = body(session.call("context", question="pay", budget=1))
+    assert small["tokens"] <= 500
     reached = body(session.call("expand", path="glossary/pat"))
     assert reached["step"] == "expand" and reached["tokens"] > 0
     count = reached["tokens"]

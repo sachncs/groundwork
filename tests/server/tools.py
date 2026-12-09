@@ -14,6 +14,7 @@ from groundwork.core import errors
 from groundwork.core import values
 from groundwork.retrieval import graph
 from groundwork.retrieval import search
+from groundwork.retrieval import steps as stepping
 from groundwork.server import access
 from groundwork.server import budget as budgets
 from groundwork.server import parameters
@@ -521,6 +522,64 @@ def stepped(root: pathlib.Path) -> tools.Tools:
         kit.budget,
         access.Access(sources, kit.credentials),
     )
+
+
+def test_context() -> None:
+    """The harness's context shows the caller nothing hidden."""
+    asked = "Who is paid, by salary grade, for open orders?"
+    with tempfile.TemporaryDirectory() as folder:
+        kit = stepped(pathlib.Path(folder))
+        every = kit.steps.context(asked).text
+        assert 'CREATE TABLE "acme.hr.salaries"' in every
+        found = kit.context(ADA, asked)
+        assert found.step == "context"
+        assert found.text.endswith(f"[context: {found.tokens} tokens]")
+        assert found.tokens == len(found.text.split()) <= tools.BUDGET
+        assert "## acme.sales.orders\n- `id` (key)" in found.text
+        assert (
+            'CREATE TABLE "acme.sales.orders" (id INT64, state STRING,'
+            " payee STRING, PRIMARY KEY (id));"
+        ) in found.text
+        for hidden in ("salaries", "grade", "senior", "principal"):
+            assert hidden not in found.text
+        assert "hidden" not in found.text
+        assert kit.context(ADA, "zzz qqq").text.startswith("nothing found")
+
+
+def test_clamp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The budget a caller asks for is held within LEAST and MOST.
+
+    Args:
+        monkeypatch: Records the budget the steps are handed.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        kit = stepped(pathlib.Path(folder))
+        asked: list[int] = []
+        run = kit.steps.context
+
+        def record(
+            question: str, view: stepping.View, budget: int
+        ) -> stepping.Excerpt:
+            """Records the budget, then runs the step.
+
+            Args:
+                question: The question.
+                view: The caller's view.
+                budget: The budget handed on.
+
+            Returns:
+                The step's excerpt.
+            """
+            asked.append(budget)
+            return run(question, view, budget)
+
+        monkeypatch.setattr(kit.steps, "context", record)
+        for budget in (1, 500, 2000, 8000, 10**6):
+            found = kit.context(ADA, "open orders", budget)
+            assert found.tokens <= max(budget, tools.LEAST)
+        kit.context(ADA, "open orders")
+        assert asked == [500, 500, 2000, 8000, 8000, tools.BUDGET]
+        assert (tools.LEAST, tools.BUDGET, tools.MOST) == (500, 4000, 8000)
 
 
 def test_steps() -> None:

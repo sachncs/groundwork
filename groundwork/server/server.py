@@ -1,7 +1,7 @@
 # Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Server: the tools over MCP, behind whoever names the caller.
 
-build() registers the ten tools under one-word names and publishes
+build() registers the eleven tools under one-word names and publishes
 the grounding rule as instructions and as a resource. It takes the
 tools, or a callable that gives them on every call, so the tools can
 be rebuilt while the app serves, as the mutation self-test does. An
@@ -20,11 +20,12 @@ A data call that finds a source drifted from the bundle answers with
 the tools' stale hint, and the journal logs one drift line for the
 watch job, without the caller's identity or statement.
 
-Four of the tools are retrieval's own steps (expand, values, joins
-and check), so an agent can drive retrieval itself instead of
-taking one search's word for it. Each answers with compact text that
-states the tokens it takes, so an agent with a budget can count
-what it reads.
+Five of the tools are retrieval's own steps (context, expand, values,
+joins and check), so an agent can drive retrieval itself instead of
+taking one search's word for it. context runs the whole harness at
+once and is the one to call first; the others look further. Each
+answers with compact text that states the tokens it takes, so an
+agent with a budget can count what it reads.
 
 Tool results reach clients as JSON through plain(numbers=True).
 Numbers stay JSON numbers, so an agent and the evaluation's grounding
@@ -118,6 +119,14 @@ DESCRIPTIONS = (
     (
         "about",
         "Describes the bundle: its SHA, OKF version and concept counts.",
+    ),
+    (
+        "context",
+        "Call this first, with the question in plain words. Returns the"
+        " tables, columns, values and definitions that bear on it, then"
+        " the schema of the tables they reach with their keys and joins,"
+        " all within budget tokens (500 to 8000, 4000 by default). The"
+        " other tools then look further." + COUNT,
     ),
     (
         "expand",
@@ -350,7 +359,7 @@ def register(
     gate: identity.Authenticator,
     journal: journals.Journal,
 ) -> None:
-    """Registers the ten tools under one-word names.
+    """Registers the eleven tools under one-word names.
 
     Args:
         app: The MCP app.
@@ -484,6 +493,28 @@ def register(
         """
         return answer(context, gate, toolbox().about, journal)
 
+    def gather(
+        context: mcpserver.Context,
+        question: str,
+        budget: int = tools.BUDGET,
+    ) -> dict[str, Any]:
+        """Gathers the context a question needs, within a budget.
+
+        Args:
+            context: The request context.
+            question: The question, in plain words.
+            budget: The most tokens the excerpt may take.
+
+        Returns:
+            The excerpt.
+        """
+        return answer(
+            context,
+            gate,
+            lambda principal: toolbox().context(principal, question, budget),
+            journal,
+        )
+
     def expand(context: mcpserver.Context, path: str) -> dict[str, Any]:
         """Follows a visible concept's links.
 
@@ -562,6 +593,7 @@ def register(
         "metric": metric,
         "query": query,
         "about": about,
+        "context": gather,
         "expand": expand,
         "values": find,
         "joins": joins,
@@ -791,7 +823,7 @@ def build(
             Logging.
 
     Returns:
-        The app, with the ten tools, the grounding resource and, for
+        The app, with the eleven tools, the grounding resource and, for
         a Bearer authenticator, the OAuth routes.
 
     Raises:
