@@ -23,6 +23,7 @@ Typical use:
 import collections
 import math
 import re
+from collections.abc import Callable
 from collections.abc import Iterable
 
 from groundwork.core import values
@@ -133,24 +134,19 @@ class Index:
         total = sum(self.lengths.values())
         self.average = total / len(self.counts) if self.counts else 0.0
 
-    def weight(self, word: str) -> float:
-        """Computes how rare, and so how telling, a word is.
-
-        Args:
-            word: A token.
-
-        Returns:
-            The BM25 inverse document frequency, always positive.
-        """
-        size = len(self.counts)
-        holders = self.frequency[word]
-        return math.log(1 + (size - holders + 0.5) / (holders + 0.5))
-
-    def score(self, query: str) -> list[tuple[str, float]]:
+    def score(
+        self, query: str, among: Callable[[str], bool] | None = None
+    ) -> list[tuple[str, float]]:
         """Scores every concept that shares a word with the query.
 
         Args:
             query: Free text.
+            among: Reports whether a concept path is scored, or None
+                for every concept. When given, the index's statistics
+                (how many concepts hold each word, how many there
+                are and their mean length) are counted over the
+                concepts it admits alone, so a concept it leaves out
+                moves no score.
 
         Returns:
             Each matching concept path with its BM25 score, highest
@@ -160,14 +156,28 @@ class Index:
             whose shares are equal tie exactly.
         """
         terms = set(tokenize(query))
+        if among is None:
+            paths = list(self.counts)
+            size, average, frequency = len(paths), self.average, self.frequency
+        else:
+            paths = [path for path in self.counts if among(path)]
+            size = len(paths)
+            length = sum(self.lengths[path] for path in paths)
+            average = length / size if size else 0.0
+            frequency = collections.Counter(
+                term
+                for path in paths
+                for term in terms & self.counts[path].keys()
+            )
         scores = []
-        for path, count in self.counts.items():
+        for path in paths:
+            count = self.counts[path]
             shared = terms & count.keys()
             if not shared:
                 continue
-            norm = 1 - LENGTH + LENGTH * self.lengths[path] / self.average
+            norm = 1 - LENGTH + LENGTH * self.lengths[path] / average
             total = math.fsum(
-                self.weight(term)
+                rarity(size, frequency[term])
                 * count[term]
                 * (SATURATION + 1)
                 / (count[term] + SATURATION * norm)
@@ -175,3 +185,16 @@ class Index:
             )
             scores.append((path, total))
         return sorted(scores, key=lambda pair: (-pair[1], pair[0]))
+
+
+def rarity(size: int, holders: int) -> float:
+    """Computes BM25's inverse document frequency.
+
+    Args:
+        size: How many concepts are counted.
+        holders: How many of them hold the word.
+
+    Returns:
+        The weight, always positive.
+    """
+    return math.log(1 + (size - holders + 0.5) / (holders + 0.5))

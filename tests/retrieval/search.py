@@ -193,6 +193,19 @@ def test_hidden() -> None:
     ]
 
 
+def test_unmoved() -> None:
+    """A hidden concept moves no visible concept's score."""
+    shown = [
+        concept("glossary/pat", "Profit and loss", "metrics/pat"),
+        concept("metrics/pat", "Profit metric"),
+    ]
+    secret = [concept(f"secret/{n}", "Loss loss loss") for n in range(5)]
+    alone = search.Search(shown, clock).find("profit loss")
+    mixed = search.Search(shown + secret, clock)
+    assert mixed.find("profit loss", visible=hidden) == alone
+    assert mixed.find("profit loss") != alone
+
+
 def test_filters() -> None:
     """Kinds and source narrow the hits."""
     table = values.Concept(

@@ -119,3 +119,32 @@ def test_empty() -> None:
     assert not index.Index([]).score("orders")
     blank = [values.Concept(path="a", kind="T")]
     assert not index.Index(blank).score("orders")
+
+
+def test_among() -> None:
+    """Scores among some concepts count statistics over them alone."""
+    concepts = [
+        values.Concept(path="a", kind="T", title="Orders shipped"),
+        values.Concept(path="b", kind="T", title="Orders archive"),
+        values.Concept(path="c", kind="T", title="Orders orders orders"),
+        values.Concept(path="d", kind="T", title="Refunds"),
+    ]
+    whole = index.Index(concepts)
+    kept = index.Index([concepts[0], concepts[3]])
+
+    def among(path: str) -> bool:
+        """Admits the first and last concepts.
+
+        Args:
+            path: A concept path.
+
+        Returns:
+            True for "a" and "d".
+        """
+        return path in ("a", "d")
+
+    assert whole.score("orders shipped", among) == kept.score("orders shipped")
+    assert whole.score("orders shipped", among) != [
+        pair for pair in whole.score("orders shipped") if among(pair[0])
+    ]
+    assert not whole.score("orders", lambda path: False)

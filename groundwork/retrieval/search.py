@@ -236,15 +236,27 @@ class Search:
             visible: Reports whether the caller may see a concept.
 
         Returns:
-            Each visible concept path with its score. A linked concept
-            gets the linking hit's score times DISCOUNT, unless it
-            scored higher on its own.
+            Each visible concept path with its score, counted over
+            the visible concepts alone, so a hidden concept moves no
+            visible one's score. A linked concept gets the linking
+            hit's score times DISCOUNT, unless it scored higher on its
+            own.
         """
-        ranked = [
-            (path, score)
-            for path, score in self.index.score(query)
-            if visible(self.concepts[path])
-        ]
+
+        def among(path: str) -> bool:
+            """Reports whether the caller may see a concept.
+
+            Args:
+                path: The concept's ID.
+
+            Returns:
+                True when it is visible.
+            """
+            return visible(self.concepts[path])
+
+        ranked = self.index.score(
+            query, None if visible is everyone else among
+        )
         scores = dict(ranked)
         for path, score in ranked[: max(limit, 0)]:
             for target in self.concepts[path].links:
