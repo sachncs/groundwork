@@ -70,6 +70,10 @@ The notes and the schema share one budget of whitespace tokens, 4000 unless the 
 
 What the caller may not see is left out before the fill, not after it: the harness is handed the caller's view, narrowed so that it also hides any concept that speaks of a table the caller may not see (a definition that reads a hidden table is hidden with it). The budget is therefore spent on visible notes alone, with no second fill to make up for notes dropped afterwards. A table enters the schema only when a visible note reaches it, so the schema holds no hidden table, and no join to one. Nothing marks what was left out: no count, no placeholder, no message.
 
+#### Using it from a client
+
+For a question to be answered with one query, the pattern that measured best is the simplest: call `context` with the question and write the query from what it returns. In a measured run with a capable model, answering from `context` in one step was right more often than an agent loop over the same tools, and telling the loop to answer from `context` and run `query` only to check a value did not close that gap: running queries mid-task tended to pull the answer away from what the context showed. The other tools are for when the context lacks something the question needs: `values` for an unfamiliar literal, `joins` for a table the notes do not connect, `concept` for a definition's full text.
+
 ### In the evaluation
 
 The `agent` arm of `groundwork solve` hands the same steps to the solving model as function tools: `search`, `concept`, `expand`, `values`, `joins` and `check`. The model calls them in its own order and ends with its query. The loop runs every call, charges every answer to the budget, skips a call past the step cap or the budget, and records each call in the trial's trace (see [the agent arm](evaluation.md#the-agent-arm)).
