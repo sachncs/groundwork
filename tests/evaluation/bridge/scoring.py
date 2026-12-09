@@ -13,10 +13,10 @@ from groundwork.core import values
 from groundwork.evaluation.bridge import corpus
 from groundwork.evaluation.bridge import gold
 from groundwork.evaluation.bridge import hint
-from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import scoring
 from groundwork.evaluation.bridge import shelves
 from groundwork.retrieval import notes
+from groundwork.retrieval import outline
 from groundwork.sources import sqlite
 from tests.evaluation import bridge
 

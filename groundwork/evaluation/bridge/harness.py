@@ -55,10 +55,10 @@ from groundwork.evaluation.bridge import corpus as corpora
 from groundwork.evaluation.bridge import gold
 from groundwork.evaluation.bridge import haystack
 from groundwork.evaluation.bridge import novelty
-from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import replay
 from groundwork.evaluation.bridge import scoring
 from groundwork.evaluation.bridge import shelves
+from groundwork.retrieval import outline
 from groundwork.sources import sqlite
 
 NONE = "none"

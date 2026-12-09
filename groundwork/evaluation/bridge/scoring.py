@@ -63,12 +63,12 @@ from groundwork.core import values
 from groundwork.evaluation.bridge import corpus
 from groundwork.evaluation.bridge import gold
 from groundwork.evaluation.bridge import hint
-from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import shelves
 from groundwork.retrieval import budget as budgets
 from groundwork.retrieval import graph
 from groundwork.retrieval import harness as harnesses
 from groundwork.retrieval import notes
+from groundwork.retrieval import outline
 from groundwork.retrieval import terms
 
 TOPS = (1, 5, 10)

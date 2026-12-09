@@ -66,10 +66,10 @@ from groundwork.evaluation.bridge import gold
 from groundwork.evaluation.bridge import harness
 from groundwork.evaluation.bridge import haystack
 from groundwork.evaluation.bridge import novelty
-from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import rename
 from groundwork.evaluation.bridge import shelves
 from groundwork.evaluation.bridge import speaker as speakers
+from groundwork.retrieval import outline
 from groundwork.sources import sqlite
 
 ORIGINAL = "original"

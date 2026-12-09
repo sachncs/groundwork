@@ -63,7 +63,6 @@ from groundwork.evaluation.bridge import execution
 from groundwork.evaluation.bridge import harness as bridging
 from groundwork.evaluation.bridge import haystack
 from groundwork.evaluation.bridge import memo
-from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import report as tables
 from groundwork.evaluation.bridge import shelves
 from groundwork.evaluation.bridge import solving
@@ -72,6 +71,7 @@ from groundwork.evolve import report as lessons
 from groundwork.packs import pack
 from groundwork.release import archive
 from groundwork.release import gate
+from groundwork.retrieval import outline
 from groundwork.settings import config
 from groundwork.settings import template
 from groundwork.watch import drift

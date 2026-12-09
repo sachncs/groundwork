@@ -14,9 +14,9 @@ from groundwork.evaluation.bridge import corpus
 from groundwork.evaluation.bridge import harness
 from groundwork.evaluation.bridge import haystack
 from groundwork.evaluation.bridge import novelty
-from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import scoring
 from groundwork.evaluation.bridge import shelves
+from groundwork.retrieval import outline
 from tests.evaluation import bridge
 
 OPTIONS = harness.Options(

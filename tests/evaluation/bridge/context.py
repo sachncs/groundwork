@@ -10,8 +10,8 @@ import pytest
 from groundwork.core import errors
 from groundwork.evaluation.bridge import context
 from groundwork.evaluation.bridge import corpus
-from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import shelves
+from groundwork.retrieval import outline
 from groundwork.sources import sqlite
 from tests.evaluation import bridge
 

@@ -17,11 +17,11 @@ from groundwork.evaluation.bridge import harness
 from groundwork.evaluation.bridge import haystack
 from groundwork.evaluation.bridge import memo
 from groundwork.evaluation.bridge import novelty
-from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import scoring
 from groundwork.evaluation.bridge import shelves
 from groundwork.evaluation.bridge import solving
 from groundwork.evaluation.bridge import speaker
+from groundwork.retrieval import outline
 from tests.build import model as fakes
 from tests.evaluation import bridge
 from tests.evaluation.bridge import agent as agents

@@ -60,12 +60,12 @@ from groundwork.core import errors
 from groundwork.core import values
 from groundwork.evaluation.bridge import context
 from groundwork.evaluation.bridge import memo as memos
-from groundwork.evaluation.bridge import outline
 from groundwork.evaluation.bridge import shelves
 from groundwork.evaluation.bridge import speaker as speakers
 from groundwork.retrieval import checker as checkers
 from groundwork.retrieval import harness as harnesses
 from groundwork.retrieval import notes
+from groundwork.retrieval import outline
 from groundwork.retrieval import steps as stepping
 from groundwork.sources import sqlite
 

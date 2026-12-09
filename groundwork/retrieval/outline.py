@@ -1,14 +1,14 @@
 # Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
-"""Outline: the part of a database's schema an arm shows a model.
+"""Outline: the part of a database's schema a context shows.
 
-A model writes SQL against a schema, written as CREATE TABLE
+A reader writes SQL against a schema, written as CREATE TABLE
 statements with each column's type, the primary key and the declared
-foreign keys. How much of it an arm shows is one of two settings:
+foreign keys. How much of it a context shows is one of two settings:
 
-* "full": every table and column, shown to every arm for free; only
-  the notes count against the budget. A small database fits, but a
-  warehouse of thousands of columns does not;
-* "found": only the tables and columns the arm's own retrieval
+* "full": every table and column, shown for free; only the notes
+  count against the budget. A small database fits, but a warehouse
+  of thousands of columns does not;
+* "found": only the tables and columns the context's own retrieval
   reached, each table on one compact line, and that text counts
   against the same budget as the notes. A table is reached when a
   note speaks of it, and a column when a note covers it; the primary
@@ -20,13 +20,13 @@ an answer names and the columns of those tables it names; each answer
 is followed by the schema it reached for the first time (grown), and
 that text is charged like the answer.
 
-Nothing in an outline is read from anything but the database's own
-survey and what the arm's notes cover: never a held-out question.
+Nothing in an outline is read from anything but the tables it is
+handed and what the notes cover.
 
 For example:
 
     >>> from groundwork.core import values
-    >>> from groundwork.evaluation.bridge import outline
+    >>> from groundwork.retrieval import outline
     >>> orders = values.Asset(
     ...     source="shop", name="orders", kind="table",
     ...     columns=(values.Column("id", "INTEGER", key=True),

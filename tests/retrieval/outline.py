@@ -1,8 +1,8 @@
 # Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
-"""Tests: the part of a schema an arm shows, whole or as reached."""
+"""Tests: the part of a schema a context shows, whole or as reached."""
 
 from groundwork.core import values
-from groundwork.evaluation.bridge import outline
+from groundwork.retrieval import outline
 
 CUSTOMERS = values.Asset(
     source="shop",
