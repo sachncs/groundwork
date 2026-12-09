@@ -662,7 +662,8 @@ CALLS = (
         ("parent",),
     ),
     Call("sources/logs.py", f"{LOGS}.types:ListLogsResponse.log_names", None),
-    # Firestore: the vault's tokens and the OAuth code claims.
+    # Firestore: the vault's tokens, the OAuth code claims and the
+    # callers' daily byte counts.
     Call("credentials/vault.py", f"{FS}:Client", 0, ("project",)),
     Call("credentials/vault.py", f"{FS}:Client.collection", 1),
     Call("credentials/vault.py", f"{FS}:CollectionReference.document", 1),
@@ -673,6 +674,19 @@ CALLS = (
     Call("credentials/vault.py", f"{FS}:DocumentSnapshot.get", 1),
     Call("server/oauth.py", f"{FS}:DocumentReference.create", 1),
     Call("server/oauth.py", "google.api_core.exceptions:AlreadyExists", None),
+    Call("server/budget.py", f"{FS}:Client", 0, ("project",)),
+    Call("server/budget.py", f"{FS}:Client.collection", 1),
+    Call("server/budget.py", f"{FS}:CollectionReference.document", 1),
+    Call("server/budget.py", f"{FS}:DocumentReference.set", 1, ("merge",)),
+    Call("server/budget.py", f"{FS}:DocumentReference.get", 0),
+    Call("server/budget.py", f"{FS}:DocumentSnapshot.exists", None),
+    Call("server/budget.py", f"{FS}:DocumentSnapshot.get", 1),
+    Call("server/budget.py", f"{FS}:Increment", 1),
+    Call(
+        "server/budget.py",
+        "google.api_core.exceptions:GoogleAPICallError",
+        None,
+    ),
     # Cloud KMS: sealing refresh tokens bound to the principal.
     Call("credentials/vault.py", f"{KMS}:KeyManagementServiceClient", 0),
     Call(

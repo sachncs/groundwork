@@ -14,10 +14,12 @@ Typical use:
     'credentials:ada@example.com'
 """
 
+import dataclasses
 import datetime
 import decimal
 import logging
 import pathlib
+import threading
 import types
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -726,3 +728,138 @@ def directory(members: Mapping[str, Sequence[str]]) -> directories.Directory:
     """
     badge = types.SimpleNamespace(valid=True, token="server")
     return directories.Directory(Identity(members).get, badge)
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Increment:
+    """A stand-in for Firestore's atomic increment of a field.
+
+    Attributes:
+        value: The amount to add.
+    """
+
+    value: int
+
+
+class Snapshot:
+    """A fake Firestore document snapshot.
+
+    Attributes:
+        exists: True when the document exists.
+        fields: The document's fields.
+    """
+
+    def __init__(self, fields: Mapping[str, Any] | None) -> None:
+        """Creates the snapshot.
+
+        Args:
+            fields: The fields, or None for a missing document.
+        """
+        self.exists = fields is not None
+        self.fields = dict(fields or {})
+
+    def get(self, field: str) -> Any:
+        """Reads one field.
+
+        Args:
+            field: The field's name.
+
+        Returns:
+            The field's value.
+        """
+        return self.fields[field]
+
+
+class Document:
+    """A fake Firestore document reference.
+
+    Attributes:
+        store: The collection it belongs to.
+        name: The document's name.
+    """
+
+    def __init__(self, store: "Firestore", name: str) -> None:
+        """Creates the reference.
+
+        Args:
+            store: The collection.
+            name: The document's name.
+        """
+        self.store = store
+        self.name = name
+
+    def get(self) -> Snapshot:
+        """Reads the document.
+
+        Returns:
+            Its snapshot.
+
+        Raises:
+            google.api_core.exceptions.GoogleAPICallError: The store
+                is set to fail.
+        """
+        self.store.check()
+        with self.store.lock:
+            return Snapshot(self.store.documents.get(self.name))
+
+    def set(self, fields: Mapping[str, Any], merge: bool = False) -> None:
+        """Writes the document, applying increments atomically.
+
+        Args:
+            fields: The fields; an Increment adds to the field.
+            merge: True to keep the fields not written.
+
+        Raises:
+            google.api_core.exceptions.GoogleAPICallError: The store
+                is set to fail.
+        """
+        self.store.check()
+        with self.store.lock:
+            kept = self.store.documents.get(self.name, {}) if merge else {}
+            written = dict(kept)
+            for field, value in fields.items():
+                if isinstance(value, Increment):
+                    value = written.get(field, 0) + value.value
+                written[field] = value
+            self.store.documents[self.name] = written
+            self.store.writes += 1
+
+
+class Firestore:
+    """A fake Firestore collection whose writes are atomic.
+
+    Attributes:
+        documents: Each document's fields, by name.
+        lock: Makes each read and write atomic, as Firestore does.
+        writes: How many writes were made.
+        failure: The message every call fails with, if set.
+    """
+
+    def __init__(self) -> None:
+        """Creates an empty collection."""
+        self.documents: dict[str, dict[str, Any]] = {}
+        self.lock = threading.Lock()
+        self.writes = 0
+        self.failure = ""
+
+    def document(self, name: str) -> Document:
+        """Selects a document.
+
+        Args:
+            name: The document's name.
+
+        Returns:
+            Its reference.
+        """
+        return Document(self, name)
+
+    def check(self) -> None:
+        """Fails as Firestore would, when told to.
+
+        Raises:
+            google.api_core.exceptions.GoogleAPICallError: The store
+                is set to fail.
+        """
+        if self.failure:
+            unavailable: Any = exceptions.ServiceUnavailable
+            raise unavailable(self.failure)

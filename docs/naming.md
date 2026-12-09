@@ -78,6 +78,8 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `lease` | the freshness window of a concept |
 | `principal` | the caller, a person or a service account |
 | `credentials` | what a principal uses to reach data |
+| `budget` | an amount that may be spent: the tokens a context may take, or the BigQuery bytes one principal may bill in one UTC day |
+| `meter` | what counts the bytes each principal billed, by day, for the server's budget |
 | `pack` | a domain's declarative rules |
 | `document` | a source file such as a PDF |
 | `fact` | one extracted, validated value |
@@ -151,6 +153,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `fingerprint` | compute a fingerprint |
 | `sketch` | summarize the values each column of a table holds |
 | `authorize` | decide access |
+| `charge` | add the bytes a statement billed to its caller's day |
 | `refuse` | decline to answer |
 
 **Proper nouns** (allowed as single words): `bigquery`, `gemini`, `documentai`, `xbrl`, `okf`, `mcp`, `adk`, `sql`, `sqlite`, `pat`, `pbt`.
