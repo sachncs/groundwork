@@ -34,7 +34,10 @@ A gathering may be held to what a caller sees. The steps then still
 weigh every concept, as a search scores its words over the whole
 bundle, but only the concepts the caller's view admits are ranked
 or filled: the budget is spent on what the caller may read, and a
-hidden concept never shadows an alternative the caller sees.
+hidden concept never shadows an alternative the caller sees. Where
+what is hidden must not move even the order of what is shown, as
+for a server's callers, narrowed readies the steps over the visible
+concepts alone.
 
 Every step is recorded: what it was handed, what it found, and the
 tokens the candidates it leaves would take. No model takes part; the
@@ -244,6 +247,37 @@ class Harness:
             word: math.log(1 + (size - count + 0.5) / (count + 0.5))
             for word, count in counts.items()
         }
+
+    def narrowed(self, concepts: Iterable[values.Concept]) -> "Harness":
+        """Readies the same steps over part of the bundle.
+
+        The new harness knows nothing of what it is not handed: its
+        search counts word rarity over the concepts handed alone, its
+        links and joins are theirs, its columns and values are those
+        of the tables they bind. A gathering over it is therefore the
+        gathering the bundle would give if it held those concepts
+        alone.
+
+        Args:
+            concepts: The concepts to keep.
+
+        Returns:
+            The harness over them.
+        """
+        kept = list(concepts)
+        names = {
+            concept.binding.name
+            for concept in kept
+            if concept.binding is not None
+        }
+        assets = [
+            asset
+            for name, asset in self.scribe.assets.items()
+            if name in names
+        ]
+        lookup = self.lookup.only(lambda column: self.owner(column) in names)
+        clock = self.search.clock
+        return Harness(kept, assets, lookup, search.Search(kept, clock))
 
     def owner(self, column: str) -> str:
         """Names the table a qualified column belongs to.

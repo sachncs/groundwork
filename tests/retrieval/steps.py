@@ -161,6 +161,43 @@ def test_hidden() -> None:
     assert "CREATE TABLE customers (" in alone
 
 
+def test_harnessed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hidden concepts move nothing; each narrowing is built once.
+
+    Args:
+        monkeypatch: Keeps fewer narrowings, to see the oldest go.
+    """
+    walk = made()
+    assert walk.harnessed(steps.everyone) is walk.harness
+    narrowed = walk.harnessed(hidden)
+    assert walk.harnessed(hidden) is narrowed
+    assert "shop/customers" not in narrowed.search.concepts
+    alone = steps.Steps(narrowed)
+    assert walk.search(looped.QUESTION, hidden).text == (
+        alone.search(looped.QUESTION).text
+    )
+    shown = walk.context(looped.QUESTION, hidden, 400).text
+    assert narrowed.gather(looped.QUESTION, 400).notes[0].text in shown
+    monkeypatch.setattr(steps, "KEPT", 2)
+    first = frozenset(walk.narrow)
+    for name in ("shop/orders", "shop/audits"):
+
+        def without(concept: values.Concept, name: str = name) -> bool:
+            """Hides one concept.
+
+            Args:
+                concept: Any concept.
+                name: The concept hidden.
+
+            Returns:
+                False for that concept only.
+            """
+            return concept.path != name
+
+        walk.harnessed(without)
+    assert len(walk.narrow) == 2 and not first & frozenset(walk.narrow)
+
+
 def test_relate() -> None:
     """A join is written once, on the side that refers to a key."""
     walk = made()

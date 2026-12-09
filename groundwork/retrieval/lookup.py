@@ -38,7 +38,7 @@ Typical use:
 
 import dataclasses
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from groundwork.bundle import samples as recordings
 from groundwork.core import errors
@@ -290,6 +290,34 @@ class Lookup:
         chosen = [asset for asset in assets if not asset.restricted]
         found, skipped = samples(source, chosen, limit)
         return cls(listings(chosen) + found, skipped)
+
+    def only(self, keep: Callable[[str], bool]) -> "Lookup":
+        """Makes a lookup of the columns a test keeps, and no others.
+
+        Args:
+            keep: Reports whether a column, as "<table>.<column>", is
+                kept.
+
+        Returns:
+            A new lookup holding the kept columns' values, each with
+            its origin, and their skipped reasons.
+        """
+        narrowed = Lookup(
+            skipped={
+                column: reason
+                for column, reason in self.skipped.items()
+                if keep(column)
+            }
+        )
+        for key, holders in self.index.items():
+            kept = {
+                column: origin
+                for column, origin in holders.items()
+                if keep(column)
+            }
+            if kept:
+                narrowed.index[key] = kept
+        return narrowed
 
     def add(
         self, column: str, found: Iterable[str], origin: str = DATABASE

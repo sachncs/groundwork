@@ -208,3 +208,18 @@ def test_find() -> None:
         ("York", "t.city"),
     ]
     assert not found.find("the of")
+
+
+def test_only() -> None:
+    """A narrowed lookup keeps the columns it is told to, no more."""
+    found = lookup.Lookup(skipped={"t.big": "too large", "u.big": "slow"})
+    found.add("t.city", ["Lisbon"])
+    found.add("u.town", ["Lisbon", "Porto"], lookup.DICTIONARY)
+    narrowed = found.only(lambda column: column.startswith("u."))
+    assert [(m.text, m.column) for m in narrowed.find("Lisbon")] == [
+        ("Lisbon", "u.town")
+    ]
+    assert narrowed.find("Porto")[0].origin == lookup.DICTIONARY
+    assert narrowed.skipped == {"u.big": "slow"}
+    assert not found.only(lambda column: False).index
+    assert len(found.find("Lisbon")) == 2

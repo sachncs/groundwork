@@ -70,6 +70,8 @@ SCHEMA = "# Schema"
 CELL = re.compile(r"(?<!\\)\|")
 NOTHING = "nothing found"
 LEAD = re.compile(r"^(?:column|table|concept)\s+", re.IGNORECASE)
+# How many narrowed harnesses are kept, one per set of visible concepts.
+KEPT = 32
 
 View = Callable[[values.Concept], bool]
 
@@ -274,6 +276,9 @@ class Steps:
         binders: The concepts that bind each table, by its name.
         assets: Each table, with the joins the graph knows from it
             written as foreign keys (see relate).
+        narrow: The harness over each set of visible concepts that
+            was asked for, at most KEPT of them, the oldest dropped
+            first (see harnessed).
     """
 
     def __init__(self, harness: harnesses.Harness) -> None:
@@ -283,6 +288,7 @@ class Steps:
             harness: Retrieval's loop over the bundle.
         """
         self.harness = harness
+        self.narrow: dict[frozenset[str], harnesses.Harness] = {}
         self.binders: dict[str, list[values.Concept]] = {}
         for concept in harness.search.concepts.values():
             if concept.binding is not None:
@@ -422,6 +428,35 @@ class Steps:
         found = self.binders.get(name, [])
         return bool(found) and all(view(concept) for concept in found)
 
+    def harnessed(self, view: View) -> harnesses.Harness:
+        """Gives the harness over the concepts a view admits.
+
+        A step run over it is moved by nothing the view hides: not
+        the rarity of a word, not a link, not a join or a value of a
+        hidden table. When the view hides nothing it is the bundle's
+        own harness.
+
+        Args:
+            view: Reports whether a concept may be seen.
+
+        Returns:
+            The harness over the admitted concepts, built once for
+            each set of them and then reused.
+        """
+        concepts = self.harness.search.concepts
+        seen = frozenset(path for path, each in concepts.items() if view(each))
+        if len(seen) == len(concepts):
+            return self.harness
+        found = self.narrow.get(seen)
+        if found is None:
+            found = self.harness.narrowed(
+                each for path, each in concepts.items() if path in seen
+            )
+            if len(self.narrow) >= KEPT:
+                self.narrow.pop(next(iter(self.narrow)))
+            self.narrow[seen] = found
+        return found
+
     def screen(self, view: View) -> View:
         """Narrows a caller's view to what reaches no hidden table.
 
@@ -456,9 +491,10 @@ class Steps:
     ) -> Excerpt:
         """Runs the harness for a question, in one call.
 
-        The harness gathers within the caller's screened view (see
-        screen): every concept is weighed, but only those the caller
-        sees, reaching only tables the caller sees, are filled. The
+        The harness gathers over the caller's screened view alone
+        (see screen and harnessed): only the concepts the caller
+        sees, reaching only tables the caller sees, are weighed or
+        filled, so what is hidden moves nothing that is shown. The
         notes and the schema of the tables they reach are then
         fitted into the budget together by outline.fit, the fit the
         evaluation scores. A table is reached only by a note, so
@@ -476,9 +512,9 @@ class Steps:
             CREATE TABLE line for each table they reach, with its
             key and its joins to the others.
         """
-        screened = self.screen(view)
+        loop = self.harnessed(self.screen(view))
         taken, drawn = outline.fit(
-            lambda limit: self.harness.gather(question, limit, screened).notes,
+            lambda limit: loop.gather(question, limit).notes,
             self.assets,
             budget - CLOSING - CUT,
         )
@@ -506,13 +542,14 @@ class Steps:
             each column whose words best meet the query's.
         """
         most = min(max(count, 1), HITS)
-        concepts = self.harness.search.concepts
-        hits = self.harness.search.find(query, limit=most, visible=view)
+        loop = self.harnessed(view)
+        concepts = loop.search.concepts
+        hits = loop.search.find(query, limit=most)
         found = [heading(concepts[hit.path]) for hit in hits]
         words = terms.extract(query).words
         scores = {
-            column: self.harness.relevance(column, words)
-            for column in self.harness.columns
+            column: loop.relevance(column, words)
+            for column in loop.columns
             if self.shown(column.rsplit(".", 1)[0], view)
         }
         top = max(scores.values(), default=0.0)
@@ -524,7 +561,7 @@ class Steps:
             ),
             key=lambda column: (-scores[column], column),
         )[:most]
-        assets = self.harness.scribe.assets
+        assets = loop.scribe.assets
         for column in matched:
             owner, name = column.rsplit(".", 1)
             described = {

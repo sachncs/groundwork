@@ -427,3 +427,22 @@ def test_answer() -> None:
     quiet.lift("members.*", 1.0)
     loop.answer(terms.extract("How many members live in Porto?"), quiet)
     assert quiet.steps[-1].found == ()
+
+
+def test_narrowed() -> None:
+    """A narrowed harness gathers as one built over its part alone."""
+    whole = made()
+    kept = [c for c in CONCEPTS if c.path != "shop/customers"]
+    narrowed = whole.narrowed(kept)
+    alone = harness.Harness(
+        kept,
+        [asset for asset in ASSETS if asset.name != "customers"],
+        lookup.Lookup.listed(ASSETS).only(
+            lambda column: not column.startswith("customers.")
+        ),
+    )
+    assert narrowed.gather(QUESTION, 400) == alone.gather(QUESTION, 400)
+    assert set(narrowed.scribe.assets) == {"orders", "audits"}
+    assert not narrowed.lookup.find("Lisbon")
+    assert whole.lookup.find("Lisbon")
+    assert narrowed.search.clock is whole.search.clock
