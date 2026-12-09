@@ -382,6 +382,7 @@ def test_limits() -> None:
         "window": "1h",
         "entries": 7,
         "size": 8,
+        "budget": 9,
     }
     assert config.limits(read(document)) == values.Limits(
         rows=5,
@@ -389,8 +390,15 @@ def test_limits() -> None:
         window=datetime.timedelta(hours=1),
         entries=7,
         size=8,
+        budget=9,
     )
     assert config.limits(read(MINIMAL)) == values.Limits()
+    assert config.limits(read(MINIMAL)).budget == 100 * 1024**3
+    document["server"]["limits"] = {"budget": 0}
+    assert config.limits(read(document)).budget == 0
+    for wrong in (-1, "lots"):
+        document["server"]["limits"] = {"budget": wrong}
+        rejects(document)
 
 
 def test_frozen() -> None:

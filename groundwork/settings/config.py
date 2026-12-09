@@ -429,6 +429,8 @@ class Limits(pydantic.BaseModel, extra="forbid", frozen=True):
         window: Maximum time window for a log query.
         entries: Maximum log entries returned.
         size: Maximum bytes read from one object.
+        budget: Maximum bytes one caller's BigQuery queries may bill
+            in one UTC day, all together; 0 sets no daily limit.
     """
 
     rows: int = pydantic.Field(default=100, gt=0)
@@ -436,6 +438,7 @@ class Limits(pydantic.BaseModel, extra="forbid", frozen=True):
     window: Duration = datetime.timedelta(hours=24)
     entries: int = pydantic.Field(default=500, gt=0)
     size: int = pydantic.Field(default=1024 * 1024, gt=0)
+    budget: int = pydantic.Field(default=100 * 1024**3, ge=0)
 
 
 class Google(pydantic.BaseModel, extra="forbid", frozen=True):
@@ -806,6 +809,7 @@ def limits(config: Config) -> values.Limits:
         window=caps.window,
         entries=caps.entries,
         size=caps.size,
+        budget=caps.budget,
     )
 
 

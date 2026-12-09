@@ -168,12 +168,13 @@ Every collection's facts are also audited by the pack's `checks.sql` after they 
 
 ### `server.limits`
 
-The caps every data call obeys. All must be greater than 0.
+The caps every data call obeys. All must be greater than 0, except `budget`, which may be 0.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `rows` | whole number | `100` | Rows returned to a caller. |
 | `bytes` | whole number | `10737418240` (10 GiB) | Bytes one query may bill. |
+| `budget` | whole number | `107374182400` (100 GiB) | Bytes one caller's BigQuery queries and metrics may bill in one UTC day, all together. A call that would pass it is refused before it runs. `0` sets no daily limit. |
 | `window` | duration | `24h` | Longest time window of a log query. |
 | `entries` | whole number | `500` | Log entries returned. |
 | `size` | whole number | `1048576` (1 MiB) | Bytes read from one stored object. |
@@ -367,6 +368,7 @@ server:
   limits:
     rows: 100
     bytes: 10737418240
+    budget: 107374182400
     window: 24h
     entries: 500
     size: 1048576

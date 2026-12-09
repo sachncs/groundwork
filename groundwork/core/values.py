@@ -305,6 +305,8 @@ class Limits:
         window: Maximum time window for a log query.
         entries: Maximum log entries returned.
         size: Maximum bytes read from one object.
+        budget: Maximum bytes one caller's BigQuery queries may bill
+            in one UTC day, all together; 0 sets no daily limit.
     """
 
     rows: int = 100
@@ -312,6 +314,7 @@ class Limits:
     window: datetime.timedelta = datetime.timedelta(hours=24)
     entries: int = 500
     size: int = 1024 * 1024
+    budget: int = 100 * 1024**3
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

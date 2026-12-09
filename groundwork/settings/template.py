@@ -70,7 +70,8 @@ server:
   expose: true                 # false serves meaning only, no data
   limits:
     rows: 100
-    bytes: 10737418240
+    bytes: 10737418240         # what one query may bill
+    budget: 107374182400       # what one caller may bill a day; 0: no cap
     window: 24h
     entries: 500
     size: 1048576
