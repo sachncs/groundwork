@@ -1,6 +1,7 @@
 # Copyright 2026 The Groundwork Authors. SPDX-License-Identifier: MIT
 """Tests: retrieval's own loop, step by step, within a budget."""
 
+import dataclasses
 import json
 import os
 import pathlib
@@ -178,6 +179,37 @@ def test_found() -> None:
     alone = harness.Harness(CONCEPTS[:1], ASSETS[1:2])
     assert alone.lookup.index == {}
     assert alone.covers("nowhere") == frozenset()
+
+
+def test_view() -> None:
+    """A view holds the fill to what it admits; the rest shadow none."""
+    customers = dataclasses.replace(
+        CONCEPTS[1], extensions={graph.ALTERNATIVES: ["shop/orders"]}
+    )
+    concepts = (CONCEPTS[0], customers, *CONCEPTS[2:])
+    loop = harness.Harness(concepts, ASSETS, made().lookup)
+    whole = loop.gather(QUESTION, 400)
+    assert "shop/orders" not in {note.path for note in whole.notes}
+
+    def view(concept: values.Concept) -> bool:
+        """Hides the customers table.
+
+        Args:
+            concept: Any concept.
+
+        Returns:
+            False for the customers table's concept only.
+        """
+        return concept.path != customers.path
+
+    seen = loop.gather(QUESTION, 400, view)
+    shown = {note.path for note in seen.notes}
+    assert customers.path not in shown | set(seen.ranked)
+    assert "shop/orders" in shown
+    assert 0 < seen.spent <= 400
+    assert seen.ranked == tuple(
+        path for path in whole.ranked if path != customers.path
+    )
 
 
 def test_dangling() -> None:

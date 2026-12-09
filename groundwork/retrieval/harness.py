@@ -30,6 +30,12 @@ concepts, then fills the token budget from that tally:
    shown, and a table may be shown as a brief of its heaviest
    columns alone.
 
+A gathering may be held to what a caller sees. The steps then still
+weigh every concept, as a search scores its words over the whole
+bundle, but only the concepts the caller's view admits are ranked
+or filled: the budget is spent on what the caller may read, and a
+hidden concept never shadows an alternative the caller sees.
+
 Every step is recorded: what it was handed, what it found, and the
 tokens the candidates it leaves would take. No model takes part; the
 same question always gathers the same notes. Each step is a method
@@ -47,7 +53,7 @@ Typical use:
 import dataclasses
 import math
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 
 from groundwork.core import values
 from groundwork.retrieval import budget as budgets
@@ -70,6 +76,7 @@ BACKGROUND = 0.1
 CUE = 0.5
 NAMED = 1.0
 TIGHT = 0.75
+View = Callable[[values.Concept], bool]
 YEAR = re.compile(r"^(1[89]|20)\d\d$")
 DATE = "date"
 NAME = "name"
@@ -235,15 +242,22 @@ class Harness:
             for word, count in counts.items()
         }
 
-    def gather(self, question: str, budget: int) -> Gathering:
+    def gather(
+        self, question: str, budget: int, view: View = search.everyone
+    ) -> Gathering:
         """Runs the loop for one question within a token budget.
 
         Args:
             question: The question's words.
             budget: The most whitespace tokens the notes may take.
+            view: Reports whether a concept may be ranked or shown;
+                every concept by default.
 
         Returns:
-            The notes, the ranked candidates and each step run.
+            The notes and the ranked candidates, only those the view
+            admits, and each step run. The steps before fill record
+            what they weighed, whatever the view, so their record is
+            not for a caller.
         """
         tally = Tally()
         read = terms.extract(question)
@@ -263,7 +277,7 @@ class Harness:
         self.answer(read, tally)
         self.named(read, tally)
         self.join(tally)
-        return self.fill(tally, budget)
+        return self.fill(tally, budget, view)
 
     def find(self, question: str, read: terms.Terms, tally: Tally) -> None:
         """Runs the search step: concepts and columns by their words.
@@ -517,7 +531,9 @@ class Harness:
                 scores[path] = score
         return sorted(scores, key=lambda path: (-scores[path], path))
 
-    def candidates(self, tally: Tally) -> list[notes.Note]:
+    def candidates(
+        self, tally: Tally, view: View = search.everyone
+    ) -> list[notes.Note]:
         """Writes every candidate concept in each of its forms.
 
         Only the best of a set of alternatives is a candidate (see
@@ -528,6 +544,9 @@ class Harness:
 
         Args:
             tally: The weights so far.
+            view: Reports whether a concept may be a candidate; one
+                it hides is dropped before the alternatives are
+                settled.
 
         Returns:
             The forms of each ranked concept, the best first.
@@ -538,7 +557,11 @@ class Harness:
             if weight > 0 and not name.endswith(f".{notes.EVERY}")
         }
         ranked = graph.leaders(
-            self.search.concepts[path] for path in self.ranked(tally)
+            concept
+            for concept in (
+                self.search.concepts[path] for path in self.ranked(tally)
+            )
+            if view(concept)
         )
         heaviest: dict[str, float] = {}
         for name in focus:
@@ -579,12 +602,15 @@ class Harness:
             for path in self.ranked(tally)[:DEPTH]
         )
 
-    def fill(self, tally: Tally, budget: int) -> Gathering:
+    def fill(
+        self, tally: Tally, budget: int, view: View = search.everyone
+    ) -> Gathering:
         """Runs the fill step and closes the record of the steps.
 
         Args:
             tally: The weights the steps found.
             budget: The most whitespace tokens the notes may take.
+            view: Reports whether a concept may be ranked or shown.
 
         Returns:
             The gathering.
@@ -594,7 +620,7 @@ class Harness:
             table = column.split(".", 1)[0]
             share = BACKGROUND * tally.weights.get(f"{table}.{notes.EVERY}", 0)
             weights[column] = max(weights.get(column, 0.0), share)
-        taken = budgets.fill(self.candidates(tally), weights, budget)
+        taken = budgets.fill(self.candidates(tally, view), weights, budget)
         tally.steps.append(
             Step(
                 "fill",
@@ -605,6 +631,10 @@ class Harness:
         )
         return Gathering(
             notes=tuple(taken),
-            ranked=tuple(self.ranked(tally)),
+            ranked=tuple(
+                path
+                for path in self.ranked(tally)
+                if view(self.search.concepts[path])
+            ),
             steps=tuple(tally.steps),
         )
