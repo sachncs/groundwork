@@ -14,6 +14,7 @@ from google.auth import credentials as auth
 from groundwork.core import errors
 from groundwork.core import values
 from groundwork.sources import bigquery
+from tests.conformance import samplers
 from tests.conformance import sources
 from tests.sources import fakes
 
@@ -432,6 +433,88 @@ def test_withheld() -> None:
     customers = asset("customers", subject.survey())
     email = values.Claim(kind="values", column="email", expected=("a",))
     assert not subject.profile(customers, [email]).broken
+
+
+def drawn(*rows: tuple[Any, ...]) -> dict[str, bigquery.Result]:
+    """Answers the sample query, on top of the survey's answers.
+
+    Args:
+        *rows: Each sampled row, as (column, value).
+
+    Returns:
+        Results keyed by a fragment of the SQL they answer.
+    """
+    return schema(policy=False, extra=True) | {
+        "AS name, value": answer("name value", *rows)
+    }
+
+
+def test_samples() -> None:
+    """A table's STRING columns are sampled, sorted and short."""
+    fake = Fake(
+        drawn(
+            ("note", "b"),
+            ("note", "a"),
+            ("note", "a"),
+            ("note", None),
+            ("note", "x" * 61),
+            ("ghost", "z"),
+        )
+    )
+    subject = source(fake)
+    assets = subject.survey()
+    orders = asset("orders", assets)
+    assert subject.samples(orders, 5) == {"note": ["a", "b"]}
+    statement, limits = fake.runs[-1]
+    assert statement == (
+        "SELECT 'note' AS name, value FROM (SELECT DISTINCT `note` AS value"
+        " FROM `acme.sales.orders` WHERE `note` IS NOT NULL"
+        " AND LENGTH(`note`) <= 60 ORDER BY value LIMIT 5)"
+    )
+    assert limits is not None
+    assert (limits.rows, limits.bytes) == (5, bigquery.LIMITS.bytes)
+    assert subject.samples(orders, 1) == {"note": ["a"]}
+    count = len(fake.runs)
+    customers = asset("customers", assets)
+    assert not subject.samples(customers, 5)
+    shut = dataclasses.replace(orders, restricted=True)
+    assert not subject.samples(shut, 5)
+    assert len(fake.runs) == count, "nothing to sample reads nothing"
+    samplers.verify(subject, assets)
+
+
+def test_batches() -> None:
+    """Many columns are read fifty to a query; odd names never."""
+    fake = Fake(drawn(("c0", "v"), ("c50", "w")))
+    columns = [values.Column(f"c{index}", "STRING") for index in range(51)]
+    wide = values.Asset(
+        source="warehouse",
+        name="acme.sales.wide",
+        kind="table",
+        columns=(*columns, values.Column("o`dd", "STRING")),
+    )
+    assert source(fake).samples(wide, 3) == {"c0": ["v"], "c50": ["w"]}
+    assert [statement.count(" UNION ALL ") for statement, _ in fake.runs] == [
+        49,
+        0,
+    ]
+    assert [bounds.rows for _, bounds in fake.runs if bounds] == [150, 3]
+    assert not any("o`dd" in statement for statement, _ in fake.runs)
+
+
+def test_unsampled() -> None:
+    """A sample BigQuery refuses is a Groundwork error."""
+    orders = asset("orders", source(Fake(drawn())).survey())
+    for failure, kind in (
+        (fakes.create(exceptions.NotFound, "Not found: Table"), errors.Drift),
+        (fakes.create(exceptions.Forbidden, "Access Denied"), errors.Denial),
+        (
+            fakes.create(exceptions.BadRequest, "bytesBilledLimitExceeded"),
+            errors.Breach,
+        ),
+    ):
+        with pytest.raises(kind):
+            source(Fake(failure=failure)).samples(orders, 5)
 
 
 def test_unique() -> None:

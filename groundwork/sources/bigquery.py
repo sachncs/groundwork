@@ -4,9 +4,11 @@
 The Bigquery source reads metadata only: tables, columns, nested field
 paths, descriptions, policy tags, keys and row access policies. It
 re-checks the data facts a bundle asserts with small, bounded queries,
-and answers a caller's SQL with the caller's own credentials and a cap
-on billed bytes. Every job goes through jobs.query, the one method the
-bigquery.readonly scope admits, so Google refuses any write.
+samples the distinct short values of a table's text columns, many
+columns to a query, and answers a caller's SQL with the caller's own
+credentials and a cap on billed bytes. Every job goes through
+jobs.query, the one method the bigquery.readonly scope admits, so
+Google refuses any write.
 
 Platform access goes through a Client. The default, reach, wraps the
 google-cloud-bigquery client in Cloud; tests pass a fake Client.
@@ -31,6 +33,7 @@ from typing import Any, Protocol
 from google.api_core import exceptions
 
 from groundwork.core import errors
+from groundwork.core import texts
 from groundwork.core import values
 from groundwork.sources import fingerprints
 from groundwork.sources import freshness
@@ -125,6 +128,14 @@ JOBS = (
 )
 CAP = 5000
 LIMITS = values.Limits()
+# A sample reads this many columns of one table in one query, so the
+# table is billed once per batch rather than once per column.
+BATCH = 50
+DRAW = (
+    "SELECT '{name}' AS name, value FROM (SELECT DISTINCT {column} AS value"
+    " FROM `{table}` WHERE {column} IS NOT NULL"
+    " AND LENGTH({column}) <= {longest} ORDER BY value LIMIT {limit})"
+)
 AGE = (
     "SELECT TIMESTAMP_DIFF(CURRENT_TIMESTAMP(),"
     " TIMESTAMP(MAX({column})), SECOND) AS age FROM `{table}`"
@@ -335,6 +346,19 @@ def reach(credentials: Any, project: str) -> Client:
     return Cloud(client, bigquery.QueryJobConfig)
 
 
+def plain(name: str) -> bool:
+    """Reports whether a name may safely appear in SQL text.
+
+    Args:
+        name: A table or column name.
+
+    Returns:
+        True when it is not empty and holds no quote, backslash
+        or line break that could escape its place in the SQL.
+    """
+    return bool(name) and not any(mark in name for mark in FORBIDDEN)
+
+
 def check(name: str) -> str:
     """Admits a configured or surveyed name into SQL text.
 
@@ -348,7 +372,7 @@ def check(name: str) -> str:
         errors.Invalid: The name is empty or holds a quote, backslash
             or line break that could escape its place in the SQL.
     """
-    if not name or any(mark in name for mark in FORBIDDEN):
+    if not plain(name):
         raise errors.Invalid(f"{name!r} cannot appear in SQL")
     return name
 
@@ -786,6 +810,73 @@ class Bigquery:
         row = self.client.run(statement).records()[0]
         total, found = int(row["total"] or 0), int(row["found"] or 0)
         return total == 0 or found >= CONTAINMENT * total
+
+    def samples(self, asset: values.Asset, limit: int) -> dict[str, list[str]]:
+        """Reads the distinct short values of each STRING column.
+
+        Up to BATCH columns of the table are read in one query, a
+        UNION ALL of one bounded DISTINCT per column, so the table is
+        billed once per batch, with the source's own byte cap, LIMITS,
+        set as maximum_bytes_billed. Each column gives at most limit
+        values of at most texts.LONGEST characters, the first in sort
+        order, so an unchanged table gives the same values. It runs
+        with the build or server client given to the constructor,
+        never a caller's. Sensitive columns, nested fields and any
+        name that cannot appear in SQL are skipped, and a restricted
+        table is not read at all.
+
+        Args:
+            asset: The table or view to sample.
+            limit: The most distinct values read per column.
+
+        Returns:
+            The sorted values of each column that holds any, by its
+            name; empty for a restricted asset.
+
+        Raises:
+            errors.Breach: A batch would bill more than the byte cap.
+            errors.Denial: BigQuery denied the build client.
+            errors.Drift: The table no longer exists.
+            errors.Invalid: BigQuery rejected a batch otherwise.
+        """
+        if asset.restricted:
+            return {}
+        names = [
+            column.name
+            for column in asset.columns
+            if column.kind.upper() == "STRING"
+            and not column.sensitive
+            and "." not in column.name
+            and plain(column.name)
+        ]
+        table = check(asset.name)
+        found: dict[str, set[str]] = {}
+        for start in range(0, len(names), BATCH):
+            batch = names[start : start + BATCH]
+            statement = " UNION ALL ".join(
+                DRAW.format(
+                    name=name,
+                    column=f"`{name}`",
+                    table=table,
+                    longest=texts.LONGEST,
+                    limit=int(limit),
+                )
+                for name in batch
+            )
+            bounds = dataclasses.replace(LIMITS, rows=len(batch) * int(limit))
+            try:
+                rows = self.client.run(statement, bounds).records()
+            except FAULTS as error:
+                raise fault(error) from error
+            for row in rows:
+                value = row["value"]
+                if isinstance(value, str) and len(value) <= texts.LONGEST:
+                    found.setdefault(str(row["name"]), set()).add(value)
+        return {
+            name: sorted(found[name])[: int(limit)]
+            for name in names
+            if name in found
+        }
 
     def authorize(self, asset: values.Asset, credentials: object) -> bool:
         """Asks BigQuery whether the caller may read a table's rows.
