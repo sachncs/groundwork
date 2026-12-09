@@ -7,6 +7,8 @@ The same steps are driven two ways:
 * **Inside**, by retrieval's own loop (`retrieval.harness`), which assembles the notes for a question deterministically, within a token budget.
 * **Outside**, by an agent that calls the steps itself, one at a time, in its own order (`retrieval.steps`): a person's assistant over the server's MCP tools, or the solving model in the evaluation.
 
+The server also serves the inside loop whole, as the `context` tool: one call runs the internal harness for a question and answers with its notes and the schema they reach (see [the served harness](#the-served-harness)), so an agent starts from what the loop gathers and drives the steps only to look further.
+
 Neither uses a model to retrieve, and neither uses a vector store.
 
 ## The steps
@@ -37,6 +39,8 @@ A note is a concept as a reader is shown it, with the columns its text covers. A
 
 The fill shows only the concepts the steps reached: a table no step reached is never shown, however much budget is left, so the loop is scored on what it found, as a ranked list is. Every step is recorded with what it was handed, what it found and the tokens its candidates would take. The same question always gathers the same notes.
 
+`gather` also takes a view, the test of which concepts a caller may see. The steps still weigh every concept, as search scores words over the whole bundle, but only the concepts the view admits are ranked and filled: the budget goes to what the caller may read, and a hidden concept never shadows a visible alternative. The record of the steps before fill is not held to the view, so it is never shown to a caller.
+
 ## The external harness
 
 `retrieval.steps.Steps` hands the same steps to an agent one call at a time. Each call answers with an **excerpt**: compact text, one line per finding, whose last line states the tokens it takes, such as `[values: 12 tokens]`, so an agent that spends a budget can count what it reads. No excerpt holds more than 400 tokens, or the limit the caller passes; a longer one is cut at a line and says how many lines were left out.
@@ -47,12 +51,24 @@ The server serves the steps as tools beside `search` and `concept`:
 
 | Tool | Arguments | Answers with |
 |---|---|---|
+| `context` | `question`, `budget` | The internal harness's notes for the question, then the schema of the tables they reach; see [the served harness](#the-served-harness). |
 | `expand` | `path` | A line for each concept the concept links to. |
 | `values` | `text` | A line for each value the text names, with the column that lists it. |
 | `joins` | `tables` | The path, each join's key pair, the tables no join reaches. |
 | `check` | `source`, `statement` | `compiles`, or the engine's message and the names it does not know. |
 
 The tools follow the server's access rules (see [security](security.md)). Each runs as its caller and shows only what the caller may see: a hidden concept is reported exactly as a missing one, no column or value of a table that any hidden concept binds is shown, a join path never passes through such a table, and naming one to `joins` reads exactly as naming a table that does not exist. They read the bundle, never a source: each table's columns are read back from its concept's Schema section, and the values `values` knows are those the data dictionary lists and those the build sampled into each table's concept (`x-groundwork-values`: up to 200 distinct short values of each non-sensitive text column, unless the source sets `samples: false`), indexed only for the columns the concept lists and does not mark sensitive. `check` alone reaches a source, a SQLite one, which it asks to `EXPLAIN` the statement with the caller's credentials; a source that cannot compile a statement without running it is refused.
+
+### The served harness
+
+`context` is the tool a client calls first, with the question in plain words. It runs `Harness.gather` for the question (`Steps.context`) and answers with one excerpt:
+
+1. the notes gathered, in the order the fill took them, the same notes the `harness` arm is scored on;
+2. then the schema of the tables those notes reach (`retrieval.outline`): one compact `CREATE TABLE` line per table, with the columns the notes cover, its primary key, and a foreign key for each join the graph knows between the tables shown. The graph keeps no direction for a join, so each is written once, on the side whose column refers to the other's key.
+
+The notes and the schema share one budget of whitespace tokens, 4000 unless the caller asks for another between 500 and 8000 (a request outside that range is held to its nearer end); the excerpt's closing line counts within it. They are fitted by `outline.fit`, the same code that fits every arm under `--schema found` in the evaluation (see [evaluation](evaluation.md)): the notes are filled at the whole budget, refilled smaller by what the pair ran over until they fit, and the limits between are then halved to keep the largest fill that fits.
+
+What the caller may not see is left out before the fill, not after it: the harness is handed the caller's view, narrowed so that it also hides any concept that speaks of a table the caller may not see (a definition that reads a hidden table is hidden with it). The budget is therefore spent on visible notes alone, with no second fill to make up for notes dropped afterwards. A table enters the schema only when a visible note reaches it, so the schema holds no hidden table, and no join to one. Nothing marks what was left out: no count, no placeholder, no message.
 
 ### In the evaluation
 
