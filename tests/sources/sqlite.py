@@ -14,6 +14,7 @@ import pytest
 from groundwork.core import errors
 from groundwork.core import values
 from groundwork.sources import sqlite
+from tests.conformance import samplers
 from tests.conformance import sketchers
 from tests.conformance import sources
 
@@ -152,6 +153,7 @@ def test_conformance(file: pathlib.Path) -> None:
     ]
     restricted = dataclasses.replace(surveyed[0], restricted=True)
     sketchers.verify(source, [*marked, restricted])
+    samplers.verify(source, [*marked, restricted])
     rows = sqlite3.connect(file).execute("SELECT COUNT(*) FROM orders")
     assert rows.fetchone() == (3,)
 
@@ -514,6 +516,60 @@ def test_unsketched(file: pathlib.Path) -> None:
     connection.close()
     with pytest.raises(errors.Drift):
         source.sketch(orders)
+
+
+def test_samples(file: pathlib.Path) -> None:
+    """Each text column's short values are read, sorted and capped.
+
+    Args:
+        file: The database file.
+    """
+    source = sqlite.Sqlite("shop", file)
+    connection = sqlite3.connect(file)
+    connection.execute(
+        "INSERT INTO customers VALUES (3, ?, 'retail'), (4, X'07', NULL)",
+        ("x" * 61,),
+    )
+    connection.commit()
+    connection.close()
+    customers = asset(source, "customers")
+    assert source.samples(customers, 10) == {
+        "name": ["Ana", "Ben"],
+        "segment": ["retail", "trade"],
+    }
+    assert len(source.samples(customers, 1)["name"]) == 1
+    orders = asset(source, "orders")
+    found = source.samples(orders, 10)
+    assert found["status"] == ["done", "open"]
+    assert "amount" not in found and "id" not in found
+    assert len(found["placed"]) == 2
+    hidden = dataclasses.replace(
+        customers,
+        columns=tuple(
+            dataclasses.replace(column, sensitive=column.name == "name")
+            for column in customers.columns
+        ),
+    )
+    assert list(source.samples(hidden, 10)) == ["segment"]
+    shut = dataclasses.replace(customers, restricted=True)
+    assert not source.samples(shut, 10)
+    assert not source.samples(asset(source, "totals"), 10)
+
+
+def test_unsampled(file: pathlib.Path) -> None:
+    """A table gone since the survey drifts.
+
+    Args:
+        file: The database file.
+    """
+    source = sqlite.Sqlite("shop", file)
+    statuses = asset(source, "statuses")
+    connection = sqlite3.connect(file)
+    connection.execute("DROP TABLE statuses")
+    connection.commit()
+    connection.close()
+    with pytest.raises(errors.Drift):
+        source.samples(statuses, 5)
 
 
 def test_moment() -> None:

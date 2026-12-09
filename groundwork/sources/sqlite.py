@@ -6,8 +6,9 @@ views, their columns, primary keys and declared foreign keys, and the
 data dictionary beside the file: descriptions/<table>.csv, with the
 columns column, description and values, when it exists. A profile
 re-checks the data facts a bundle asserts with small queries, a
-sketch summarizes the values each column of a table holds, and a
-query answers a caller's SQL with at most limits.rows rows.
+sketch summarizes the values each column of a table holds, samples
+reads the distinct short values of each text column, and a query
+answers a caller's SQL with at most limits.rows rows.
 
 Nothing can write. Every connection opens the file through a mode=ro
 URI, and a caller's statement runs under an authorizer that denies
@@ -35,6 +36,7 @@ import time
 from collections.abc import Iterable, Iterator, Sequence
 
 from groundwork.core import errors
+from groundwork.core import texts
 from groundwork.core import values
 from groundwork.sources import fingerprints
 from groundwork.sources import freshness
@@ -65,6 +67,11 @@ CONTAINED = (
 )
 NEWEST = "SELECT MAX({column}) FROM {table}"
 SKETCH = "SELECT {column}, COUNT(*) FROM {table} GROUP BY 1 ORDER BY 1"
+SAMPLE = (
+    "SELECT DISTINCT {column} FROM {table} WHERE {column} IS NOT NULL"
+    " AND typeof({column}) = 'text' AND length({column}) <= {longest}"
+    " LIMIT {limit}"
+)
 # A column with at most this many distinct values is coded: its sketch
 # keeps each value's short hash with its count.
 CODES = 20
@@ -490,6 +497,50 @@ class Sqlite:
                     found.append(summarize(column.name, groups))
                 except sqlite3.Error as error:
                     raise fault(error) from error
+        return found
+
+    def samples(self, asset: values.Asset, limit: int) -> dict[str, list[str]]:
+        """Reads the distinct short values of each text column.
+
+        Each text column is read once, over one connection, for at
+        most limit distinct values of at most texts.LONGEST
+        characters. Sensitive columns are skipped, and a restricted
+        table or view is not read at all.
+
+        Args:
+            asset: The table or view to sample.
+            limit: The most distinct values read per column.
+
+        Returns:
+            The sorted values of each text column that holds any, by
+            its name; empty for a restricted asset.
+
+        Raises:
+            errors.Breach: SQLite refused a read as a write.
+            errors.Drift: The table no longer exists.
+            errors.Invalid: SQLite could not read a column.
+        """
+        if asset.restricted:
+            return {}
+        table = quote(asset.name)
+        found = {}
+        with self.connect() as connection:
+            for column in asset.columns:
+                if column.sensitive or not texts.textual(column):
+                    continue
+                statement = SAMPLE.format(
+                    column=quote(column.name),
+                    table=table,
+                    longest=texts.LONGEST,
+                    limit=int(limit),
+                )
+                try:
+                    rows = connection.execute(statement).fetchall()
+                except sqlite3.Error as error:
+                    raise fault(error) from error
+                held = sorted({str(row[0]) for row in rows})
+                if held:
+                    found[column.name] = held
         return found
 
     def holds(
