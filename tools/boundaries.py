@@ -567,6 +567,8 @@ CALLS = (
     Call("sources/bigquery.py", f"{BQ}:QueryJob.result", 0, ("max_results",)),
     Call("sources/bigquery.py", f"{BQ}:QueryJob.job_id", None),
     Call("sources/bigquery.py", f"{BQ}:QueryJob.total_bytes_processed", None),
+    Call("sources/bigquery.py", f"{BQ}:QueryJob.total_bytes_billed", None),
+    Call("server/parameters.py", f"{BQ}:QueryJob.total_bytes_billed", None),
     Call("sources/bigquery.py", f"{BQ}.table:RowIterator.schema", None),
     Call("sources/bigquery.py", f"{BQ}:Row.values", 0),
     Call("sources/bigquery.py", f"{BQ}:SchemaField.name", None),

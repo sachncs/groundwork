@@ -157,12 +157,15 @@ class Result:
         bytes: Bytes the job processed, or would process when dry.
         columns: Column names of the result.
         rows: Result rows; empty for a dry run.
+        billed: Bytes the job billed; 0 for a dry run or a cached
+            result.
     """
 
     job: str | None = None
     bytes: int = 0
     columns: tuple[str, ...] = ()
     rows: tuple[tuple[Any, ...], ...] = ()
+    billed: int = 0
 
     def records(self) -> Records:
         """Pairs every row with the column names.
@@ -203,7 +206,8 @@ class Client(Protocol):
                 for an uncapped metadata query.
 
         Returns:
-            The job, its bytes, columns and rows.
+            The job, the bytes it processed and billed, its columns
+            and rows.
         """
         ...
 
@@ -285,7 +289,8 @@ class Cloud:
                 for an uncapped metadata query.
 
         Returns:
-            The job, its bytes, columns and rows.
+            The job, the bytes it processed and billed, its columns
+            and rows.
         """
         if limits is None:
             config, count = self.config(), None
@@ -302,6 +307,7 @@ class Cloud:
             bytes=int(job.total_bytes_processed or 0),
             columns=tuple(field.name for field in rows.schema),
             rows=found,
+            billed=int(job.total_bytes_billed or 0),
         )
 
     def permits(self, table: str, permission: str) -> bool:
@@ -918,7 +924,8 @@ class Bigquery:
             limits: The caps the call must obey.
 
         Returns:
-            The receipt, with at most limits.rows rows.
+            The receipt, with at most limits.rows rows and the bytes
+            the job billed.
 
         Raises:
             errors.Breach: The statement does not open with SELECT or
@@ -946,4 +953,5 @@ class Bigquery:
             bytes=result.bytes,
             columns=result.columns,
             rows=result.rows[: limits.rows],
+            billed=result.billed,
         )

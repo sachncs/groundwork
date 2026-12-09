@@ -220,6 +220,7 @@ class Library:
         return types.SimpleNamespace(
             job_id="job-1",
             total_bytes_processed=None if config["dry_run"] else "64",
+            total_bytes_billed=None if config["dry_run"] else "128",
             result=lambda **found: Rows(found["max_results"]),
         )
 
@@ -284,6 +285,7 @@ def test_cloud() -> None:
     assert plan == bigquery.Result(job="job-1", bytes=0)
     result = cloud.submit("SELECT @basis", bound, "creds", LIMITS, False)
     assert result.columns == ("n", "s") and result.bytes == 64
+    assert result.billed == 128
     assert result.rows == ((1, "a"), (2, "b"))
     statement, options = library.sent[1]
     assert statement == "SELECT @basis"
@@ -322,6 +324,7 @@ def test_executor() -> None:
     runner = executor(jobs)
     receipt = runner.run("WITH t AS (SELECT 1) SELECT @x", (), "creds", LIMITS)
     assert receipt.source == "warehouse" and receipt.job == "run"
+    assert receipt.billed == 50
     assert [call[3] for call in jobs.calls] == [True, False]
     asset = values.Asset(
         source="warehouse", name="acme.sales.orders", kind="table"

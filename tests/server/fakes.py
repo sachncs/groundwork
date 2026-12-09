@@ -209,7 +209,7 @@ class Jobs:
         verdict: What the attester returns.
         calls: Each submit's statement, parameters, credentials and
             dry flag.
-        size: The bytes a dry run reports.
+        size: The bytes a dry run reports, and a computation bills.
         gone: BigQuery's not-found message every job fails with, if
             set.
     """
@@ -269,6 +269,7 @@ class Jobs:
         return bigquery.Result(
             job="run",
             bytes=self.size,
+            billed=self.size,
             columns=("pat",),
             rows=((decimal.Decimal("1234.50"),),),
         )

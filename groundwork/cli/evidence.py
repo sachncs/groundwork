@@ -218,6 +218,7 @@ def receipt(node: object) -> values.Receipt:
         bytes=int(fields.get("bytes", 0)),
         columns=tuple(str(column) for column in fields.get("columns", ())),
         rows=tuple(tuple(row) for row in fields.get("rows", ())),
+        billed=int(fields.get("billed", 0)),
     )
 
 

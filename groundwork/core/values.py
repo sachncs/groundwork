@@ -340,6 +340,9 @@ class Receipt:
         bytes: Bytes processed or read.
         columns: Column names of the result.
         rows: Result rows, capped by Limits.rows.
+        billed: Bytes the platform billed for the call; 0 when it
+            billed nothing, as for a cached result or a source that
+            does not bill by the byte.
     """
 
     source: str
@@ -348,6 +351,7 @@ class Receipt:
     bytes: int = 0
     columns: tuple[str, ...] = ()
     rows: tuple[tuple[object, ...], ...] = ()
+    billed: int = 0
 
     def numbers(self) -> tuple[float, ...]:
         """Lists every numeric value in the result rows.

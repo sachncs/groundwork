@@ -629,7 +629,8 @@ def test_scope() -> None:
 def test_query() -> None:
     """A SELECT runs with the caller's client and capped rows."""
     rows = tuple((number,) for number in range(10))
-    caller = Fake({"SELECT": answer("id", *rows)})
+    billed = dataclasses.replace(answer("id", *rows), billed=640)
+    caller = Fake({"SELECT": billed})
     subject = source(Fake(), caller)
     limits = values.Limits(rows=3, bytes=1000)
     receipt = subject.query("SELECT id FROM t", CREDENTIALS, limits)
@@ -639,6 +640,7 @@ def test_query() -> None:
         job="job",
         columns=("id",),
         rows=((0,), (1,), (2,)),
+        billed=640,
     )
     assert caller.plans == [("SELECT id FROM t", limits)]
     assert caller.runs == [("SELECT id FROM t", limits)]
@@ -721,6 +723,7 @@ def cloud() -> tuple[bigquery.Cloud, fakes.Recorder, fakes.Recorder]:
     job = types.SimpleNamespace(
         job_id="job",
         total_bytes_processed=512,
+        total_bytes_billed=1024,
         result=result.call,
     )
     query = fakes.Recorder(job)
@@ -740,7 +743,11 @@ def test_cloud() -> None:
     limits = values.Limits(rows=5, bytes=1234)
     found = adapter.run("SELECT 1", limits)
     assert found == bigquery.Result(
-        job="job", bytes=512, columns=("id",), rows=((1,), (2,))
+        job="job",
+        bytes=512,
+        columns=("id",),
+        rows=((1,), (2,)),
+        billed=1024,
     )
     args, options = query.calls[-1]
     assert args == ("SELECT 1",)

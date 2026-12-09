@@ -480,8 +480,8 @@ class Cloud:
             dry: True to estimate the bytes without running.
 
         Returns:
-            The job, its bytes, and for a real run its columns and
-            at most limits.rows rows.
+            The job and its bytes, and for a real run the bytes it
+            billed, its columns and at most limits.rows rows.
         """
         library = self.library or importlib.import_module(
             "google.cloud.bigquery"
@@ -505,6 +505,7 @@ class Cloud:
             bytes=processed,
             columns=tuple(field.name for field in rows.schema),
             rows=tuple(tuple(row.values()) for row in rows),
+            billed=int(job.total_bytes_billed or 0),
         )
 
 
@@ -632,7 +633,8 @@ class Executor:
             limits: The caps the call must obey.
 
         Returns:
-            The receipt, with the statement exactly as given.
+            The receipt, with the statement exactly as given and the
+            bytes the job billed.
 
         Raises:
             groundwork.core.errors.Breach: The statement does not open
@@ -662,4 +664,5 @@ class Executor:
             bytes=result.bytes,
             columns=result.columns,
             rows=result.rows[: limits.rows],
+            billed=result.billed,
         )
