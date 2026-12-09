@@ -8,7 +8,10 @@ is never overwritten: a concept whose current verification is a
 person's is kept as it is, and what the build would have written is
 recorded in the report as a proposed diff. Keys the build does not
 model are carried over, and a rebuild that changes nothing keeps the
-original generated event. Every failure is listed in the report.
+original generated event. Every failure is listed in the report,
+and a table is never left out for a step that failed on it: a draft
+the writer could not give falls back to one without its words, and a
+fingerprint that could not be read is left for the next build.
 
 Query history is opt-in: only a source given a history callable has
 its statements read. They are normalized before anything else sees
@@ -124,8 +127,9 @@ class Failure:
         source: The source's name, or the pack's for a pack step.
         asset: The asset's name, or empty for a source-wide step. For
             a pack step, the concept ID, or empty for the whole pack.
-        step: "survey", "draft", "sketch", "sample", "joins",
-            "history", "metrics", "discovery", "publish" or "packs".
+        step: "survey", "draft", "fingerprint", "sketch", "sample",
+            "joins", "history", "metrics", "discovery", "publish" or
+            "packs".
         message: What went wrong, for people.
     """
 
@@ -607,18 +611,32 @@ class Builder:
         """
         try:
             concept = self.drafter.draft(asset)
-            binding = values.Binding(
-                source=source.name,
-                kind=asset.kind,
-                name=asset.name,
-                fingerprint=source.fingerprint(asset),
-            )
-            concept = dataclasses.replace(concept, binding=binding)
         except Exception as failure:
+            # The table is still written, without the writer's words.
             tally.failures.append(
                 Failure(source.name, asset.name, "draft", describe(failure))
             )
-            return
+            try:
+                concept = self.drafter.plain(asset)
+            except Exception:  # Already listed: it fails as the draft did.
+                return
+        try:
+            printed = source.fingerprint(asset)
+        except Exception as failure:
+            # The concept is still written, with no fingerprint yet.
+            tally.failures.append(
+                Failure(
+                    source.name, asset.name, "fingerprint", describe(failure)
+                )
+            )
+            printed = None
+        binding = values.Binding(
+            source=source.name,
+            kind=asset.kind,
+            name=asset.name,
+            fingerprint=printed,
+        )
+        concept = dataclasses.replace(concept, binding=binding)
         concept = self.sketch(source, asset, concept, tally)
         concept = self.sample(source, asset, concept, tally)
         try:

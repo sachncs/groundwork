@@ -452,7 +452,6 @@ class Drafter:
                 object, or the asset has no usable concept ID.
         """
         asset = self.mark(asset)
-        path = place(asset)
         drafted: dict[str, str] = {}
         summary: dict[str, object] = {}
         for number, batch in enumerate(batches(asset.columns)):
@@ -464,6 +463,50 @@ class Drafter:
             if first:
                 summary = reply
             drafted.update(notes(reply, batch))
+        return self.written(asset, drafted, summary)
+
+    def plain(self, asset: values.Asset) -> values.Concept:
+        """Drafts an asset's concept without the writer.
+
+        The concept a draft falls back to when the writer fails: the
+        same schema, with each column's own description, and the
+        asset's own description, so a table is never left out of the
+        bundle because a reply could not be read.
+
+        Args:
+            asset: The asset.
+
+        Returns:
+            A DRAFT concept, as draft writes one, with no drafted
+            words.
+
+        Raises:
+            groundwork.core.errors.Invalid: The asset has no usable
+                concept ID.
+        """
+        return self.written(self.mark(asset), {}, {})
+
+    def written(
+        self,
+        asset: values.Asset,
+        drafted: Mapping[str, str],
+        summary: Mapping[str, object],
+    ) -> values.Concept:
+        """Writes an asset's concept from what was drafted for it.
+
+        Args:
+            asset: The asset, marked by the packs' rules.
+            drafted: Each column's drafted note, by name.
+            summary: The first reply: the description and tags.
+
+        Returns:
+            The DRAFT concept.
+
+        Raises:
+            groundwork.core.errors.Invalid: The asset has no usable
+                concept ID.
+        """
+        path = place(asset)
         name = title(asset)
         description = (
             flat(summary.get("description"))

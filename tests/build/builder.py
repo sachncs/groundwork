@@ -176,8 +176,37 @@ def test_failures() -> None:
         steps = [(failure.source, failure.step) for failure in report.failures]
         assert steps == [("broken", "survey"), ("warehouse", "draft")]
         assert "Denial: no access" in report.failures[0].message
-        assert report.written == (ORDERS,)
+        assert report.written == (CUSTOMERS, ORDERS)
+        plain = bundle.Bundle(root).read(CUSTOMERS)
+        assert plain.status == values.Status.DRAFT
+        assert "# Schema" in plain.body
         assert not report.clean()
+
+
+class Unprinted(fakes.Warehouse):
+    """A source whose fingerprints fail."""
+
+    def fingerprint(self, asset: values.Asset) -> values.Fingerprint:
+        """Fails.
+
+        Args:
+            asset: The asset.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("metadata unavailable")
+
+
+def test_unprinted() -> None:
+    """A table whose fingerprint fails is still written, unprinted."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        report = make(root, [Unprinted(fakes.sales())]).build()
+        assert {failure.step for failure in report.failures} == {"fingerprint"}
+        assert report.written == (CUSTOMERS, ORDERS)
+        binding = bundle.Bundle(root).read(ORDERS).binding
+        assert binding is not None and binding.fingerprint is None
 
 
 class Faulty(joins.Joiner):
