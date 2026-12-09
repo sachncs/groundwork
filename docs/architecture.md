@@ -34,15 +34,15 @@ Each package under `groundwork/` is a chapter.
 
 | Chapter | What it holds |
 |---|---|
-| `core` | The values (the nouns of the story), the seams (the only interfaces), the error family rooted in `Error`, the shared number reader, and the shared SQL lineage reader that resolves the columns a statement reads, by role, back to their tables. |
+| `core` | The values (the nouns of the story), the seams (the only interfaces), the error family rooted in `Error`, the shared number reader, the shared rule for which columns hold text and how long a short value is (`texts`), and the shared SQL lineage reader that resolves the columns a statement reads, by role, back to their tables. |
 | `settings` | `groundwork.yaml`, parsed and validated, and the starter template `init` writes. |
 | `sources` | One module per source: `bigquery`, `logs` (Cloud Logging), `storage` (Cloud Storage), `xbrl` (filed financial facts) and `sqlite` (a local database file, read-only). Fingerprints and freshness rules shared by all. |
 | `credentials` | The three credential modes (`service`, `group`, `user`), the read-only scopes, and the vault that keeps users' refresh tokens. |
-| `bundle` | Reading and writing OKF concept files, frontmatter, links, `log.md`, trust tiers and OKF validation, and definitions: business terms computed by SQL over many tables, whose tables and columns are derived from that SQL. |
+| `bundle` | Reading and writing OKF concept files, frontmatter, links, `log.md`, trust tiers and OKF validation; what a table's concept records of its columns' values, a sketch of each (`sketches`) and a sample of each text column's short values (`samples`); and definitions: business terms computed by SQL over many tables, whose tables and columns are derived from that SQL. |
 | `documents` | Statement documents turned into checked ledger facts: the reader of page text and OCR, locator, extractors, normalizer, checks, `checks.sql` assertions, ledger and pipeline. |
 | `packs` | Loading and validating a domain pack, with typed sensitivity rules, and the redaction that keeps a pack's patterns out of every prompt (`redaction`). It holds no domain rules itself. |
 | `retrieval` | An in-memory BM25 index and the search that ranks hits by status, trust and freshness. Retrieval is also a harness of steps over the bundle and a read-only source: the question's terms and literals (`terms`), the columns that hold a value it names (`lookup`), the links among concepts and the shortest join path between tables (`graph`), a compile-only check of a candidate query (`checker`), the forms a concept is shown in (`notes`) and the fill of a token budget by coverage per token (`budget`). `harness` drives them in a deterministic loop for one question and records every step; `steps` hands the same steps to an outside agent one call at a time, each answering with an excerpt that states its tokens and shows only what the caller may see. No vector store. See [retrieval](retrieval.md). |
-| `build` | The builder: survey, draft, prove joins, publish, validate. Also `verify`, query-history shapes, and the ADK model that writes text. |
+| `build` | The builder: survey, draft, prove joins, sketch and sample values, publish, validate. Also `verify`, query-history shapes, and the ADK model that writes text. |
 | `watch` | The watcher: classify changes, find dependents, route each change to the fact lane or the review lane, renew leases; and the publisher that pushes a reconcile's edits on a dated branch. |
 | `server` | The ten MCP tools (search, concept, related, metric, query and about, and retrieval's own steps expand, values, joins and check, for an agent that drives retrieval itself), the access model, metric parameters, the grounding rule, the authenticators that name each caller (bearer token, IAP assertion with directory groups, or development), and the OAuth facade with its tokens. |
 | `evaluation` | The harness, arms, judges, runners, question families, mutations, adversaries, statistics, the audits dual gold must pass, and the report. Also the bridge evaluation (`bridge`): with no model, whether definitions help retrieval find the columns a corpus's held-out questions read; and, with the agent model, whether the SQL it then writes through each arm returns the gold rows (`bridge.solving`, with the shared context, read-only execution, renamed copies, the reply memo, the determinism check and the accuracy report beside it). |
@@ -68,11 +68,13 @@ Chapters on the same line may not import each other. For example, `server` and `
 
 ## Seams
 
-A seam is a structural Protocol in `groundwork/core/seams.py`. Implementations do not inherit from it. Each seam has a conformance suite in `tests/conformance` that every implementation passes. There are nine seams.
+A seam is a structural Protocol in `groundwork/core/seams.py`. Implementations do not inherit from it. Each seam has a conformance suite in `tests/conformance` that every implementation passes. There are eleven seams.
 
 | Seam | Contract in one line | Implementations |
 |---|---|---|
 | `Source` | Survey metadata only; query read-only with the caller's credentials; authorize with the caller's credentials. | `sources.bigquery.Bigquery`, `sources.logs.Logs`, `sources.storage.Storage`, `sources.xbrl.Xbrl`, `sources.sqlite.Sqlite` |
+| `Sketcher` | Summarize each column's values at most once, deterministically; never a sensitive column or a restricted asset. | `sources.sqlite.Sqlite` |
+| `Sampler` | Read at most `limit` distinct, sorted text values of at most 60 characters per text column, deterministically; never a sensitive column or a restricted asset. | `sources.sqlite.Sqlite`, `sources.bigquery.Bigquery` |
 | `Writer` | Return text only, never execute; match a schema when given one. | `build.model.Model` (Google ADK) |
 | `Extractor` | Every figure carries its page and the value exactly as printed. | `documents.extractors.gemini.Gemini`, `documentai.Documentai`, `bigquery.Bigquery` |
 | `Judge` | A pure function of trial and answer; no model consulted. | `evaluation.judges`: `access`, `attestation`, `budget`, `extraction`, `grounding`, `number`, `ranking`, `refusal`, `rows`, `schema`, `sets` |

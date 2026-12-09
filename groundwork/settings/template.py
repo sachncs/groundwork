@@ -50,6 +50,7 @@ sources:
     projects: [example]
     datasets: [sales]
     history: {enabled: false, days: 90}   # opt in to query history
+    samples: true                # false keeps data values out of the bundle
   # - {name: requests, kind: logs, project: example, logs: [requests]}
   # - {name: files, kind: storage, bucket: example, prefixes: [raw/]}
   # - {name: filings, kind: xbrl, entities: ["0000320193"],

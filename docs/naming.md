@@ -93,6 +93,7 @@ These are the words of the story. Each has **one** meaning. Add a word only by a
 | `novel` | said of a held-out question no past query is near |
 | `literal` | what a question names exactly: a quoted phrase, a run of capitalized words, a date |
 | `lookup` | the index of the values a source's text columns hold, read from the data dictionary and a sample of the source |
+| `sample` | the distinct short values one text column holds, read once; a build records each table's samples in its concept so the server's lookup needs no source |
 | `route` | the shortest join path that connects some tables |
 | `memo` | a model's reply kept on disk, so a rerun asks the model nothing twice |
 | `determinism` | the share of prompts a model, asked again, answers with the identical reply |

@@ -46,7 +46,7 @@ A concept bound to an asset is visible only when the asset's source, asked with 
 
 A concept whose `x-groundwork-visibility` frontmatter lists groups is also hidden from callers in none of them. A concept with neither a binding nor that list is visible to everyone.
 
-Every failure hides: an unknown source, credentials that cannot be issued, or a source that cannot answer all leave the concept hidden. A hidden concept is left out of search results, link walks, conflict lists and the counts that `about` reports, and out of what retrieval's step tools show: `expand` never reaches it, and `values`, `search` and `joins` show no column or value of a table that any hidden concept binds, nor a join path through it. Asking for it by path returns exactly the same "concept not found" message as asking for one that does not exist, and a hidden table named to `joins` is reported exactly as an unknown one. The step tools read the bundle, never a source: the values `values` knows are those the data dictionary lists. `check` alone reaches a source, a SQLite one, which it asks to EXPLAIN the query as the caller, so no row is read.
+Every failure hides: an unknown source, credentials that cannot be issued, or a source that cannot answer all leave the concept hidden. A hidden concept is left out of search results, link walks, conflict lists and the counts that `about` reports, and out of what retrieval's step tools show: `expand` never reaches it, and `values`, `search` and `joins` show no column or value of a table that any hidden concept binds, nor a join path through it. Asking for it by path returns exactly the same "concept not found" message as asking for one that does not exist, and a hidden table named to `joins` is reported exactly as an unknown one. The step tools read the bundle, never a source: the values `values` knows are those the data dictionary lists and those the build sampled into each table's concept (see [below](#sampled-values-in-the-bundle)), shown under the same rule. `check` alone reaches a source, a SQLite one, which it asks to EXPLAIN the query as the caller, so no row is read.
 
 Each decision is reused per caller and asset for `access.cache` (five minutes by default), so a search does not ask the platform again for every hit. A revoked grant can therefore stay visible for up to that long.
 
@@ -119,11 +119,11 @@ Prompts go to the builder model (drafting) and the extractor model (reading docu
 
 | Never enters | How the code keeps it out |
 |---|---|
-| Data values from tables | Drafting prompts carry declared metadata only: names, types, keys, declared descriptions and references. |
+| Data values from tables, in prompts | Drafting prompts carry declared metadata only: names, types, keys, declared descriptions and references. The bundle may hold a sample of short text values; see [sampled values in the bundle](#sampled-values-in-the-bundle). |
 | Descriptions of sensitive columns | A column with a BigQuery policy tag is marked sensitive. Its name and type are used; its description is not, since a description may quote a value. |
 | Row counts and values of restricted tables | A table with a row access policy is restricted, and so is any asset whose name matches a pack's `restricted` glob. It is described by structure only, its profile reports no row count, and value claims are never read from it. |
 | Text a pack's patterns match | Every writer the commands build is wrapped so each prompt is redacted first: a match of a pack's `patterns` becomes `[redacted:<name>]` in drafting prompts, query-history shapes and document pages alike. `build` redacts the concepts it drafts the same way before writing them to the bundle. |
-| Samples from sensitive or restricted columns | Join proofs never sample a sensitive or restricted side; such a candidate is rejected with its reason. |
+| Samples from sensitive or restricted columns | Join proofs never sample a sensitive or restricted side; such a candidate is rejected with its reason. The build's value sample never reads a sensitive column or a restricted table either. |
 | Literals from query history | History is off by default. When enabled, every string and number literal is replaced with `?` and comments are dropped before anything else sees the statement. |
 | Refresh tokens | Kept only in the vault, sealed with a Cloud KMS key. The principal's name is bound in as additional authenticated data, so a token moved to another principal's record cannot be opened. |
 | Secrets | `groundwork.yaml` holds none. A secret key holds only an environment variable name or a Secret Manager resource name; anything else fails validation. The value is read only when a command needs it. |
@@ -135,6 +135,19 @@ Two things do enter prompts on purpose, and you should know them:
 - **Query shapes.** With history enabled, normalized, literal-free statement shapes are sent to the writer to name and describe, after the packs' patterns redact them.
 
 A pack's `sensitivity.yaml` lists column names and text patterns that must never enter the bundle or a prompt, assets that are restricted, and row access policies (see [packs](packs.md#sensitivity)). `build` applies its `columns` and `restricted`: a column whose name matches one is treated as sensitive in drafts and join proofs, and an asset whose name matches a glob as restricted, exactly as if BigQuery had said so. Its `patterns` are applied to every prompt and to every drafted concept. A pattern only finds what its expression describes: a value printed in a form the pack did not foresee is not redacted.
+
+### Sampled values in the bundle
+
+One thing from the data does enter the bundle on purpose. Unless a source sets `samples: false` (see [configuration](configuration.md#sources)), `build` stores in each table's concept, under `x-groundwork-values`, up to 200 distinct values of at most 60 characters from each text column, so the server's `values` step can find the column that holds a value a question names without reading the source. Whoever can read the bundle can read these values.
+
+| Kept out | How |
+|---|---|
+| Sensitive columns | A column with a policy tag, or whose name a pack's `columns` match, is never sampled. |
+| Restricted tables | A table with a row access policy, or whose name a pack's `restricted` glob matches, is never sampled. |
+| Text a pack's patterns match | A sampled value any pack's `patterns` match is dropped, not redacted, so no part of it is stored. |
+| Hidden tables, at serve time | `values` shows no sampled value of a table that any concept the caller may not see binds, nor of a column the concept marks sensitive. |
+
+The sample is read with the build's own identity, not a caller's: a person who may not read a table can still read its sampled values in the bundle. Set `samples: false` on a source whose short text values must not be shared with everyone who reads the bundle. On BigQuery, the sample reads up to 50 text columns of a table in one query, with `maximum_bytes_billed` set to 10 GiB, the source's own cap.
 
 ### Row access policies on the ledger
 
@@ -151,8 +164,9 @@ These are the risks we know of, stated plainly.
 3. **Signing key.** Every token is signed with one shared HS256 secret of at least 32 bytes. Anyone who holds it can mint tokens for any user. Rotating it signs every user out.
 4. **Revocation lag.** An access token stays valid until it expires (at most an hour), and a visibility decision is reused for `access.cache`. Revoking a user's grant stops refresh, not tokens already issued.
 5. **Groups in user mode.** The groups in a token come from a directory lookup at sign-in. The default directory returns no groups, so concepts restricted by `x-groundwork-visibility` stay hidden from everyone until a directory is wired in.
-6. **Sign-in in group mode behind run.invoker.** Behind IAP, IAP signs people in and the server reads its assertion. Behind `run.invoker` alone, the server validates its own tokens but does not exchange Google sign-ins, so a client has no way to obtain one; only the evaluation harness, which issues tokens for test identities, can call it. Use IAP for interactive group-mode clients.
-7. **Unverified against a live cloud.** Every cloud call in the test suite runs against a fake. The behaviours below are stated in the code's docstrings and relied on, but have not been verified against a live project in this repository:
+6. **Sampled values are as readable as the bundle.** A build samples short text values with its own identity and stores them in the bundle (see [sampled values in the bundle](#sampled-values-in-the-bundle)). The server shows them only for tables the caller may see, but anyone who reads the bundle's files reads them all, and a value in a form no pack's pattern describes is kept. `samples: false` keeps a source's values out.
+7. **Sign-in in group mode behind run.invoker.** Behind IAP, IAP signs people in and the server reads its assertion. Behind `run.invoker` alone, the server validates its own tokens but does not exchange Google sign-ins, so a client has no way to obtain one; only the evaluation harness, which issues tokens for test identities, can call it. Use IAP for interactive group-mode clients.
+8. **Unverified against a live cloud.** Every cloud call in the test suite runs against a fake. The behaviours below are stated in the code's docstrings and relied on, but have not been verified against a live project in this repository:
    - The `bigquery.readonly` scope admits `jobs.query`, including dry runs, and refuses any write through it.
    - `maximum_bytes_billed` stops a job that would bill more.
    - Cloud KMS refuses to decrypt under a different additional authenticated data context.
@@ -162,4 +176,5 @@ These are the risks we know of, stated plainly.
    - The job's worker can push the watch branch to `watch.remote` with the credentials it is given, and can upload to `evaluation.archive`.
    - Document AI's Enterprise OCR returns page numbers as the PDF numbers them.
    - BigQuery accepts the finance pack's row access policy filter, which reads `ledger.entities` in a subquery, and the worker's roles let it create and replace row access policies on `ledger.facts`.
+   - BigQuery bills a sample query, a `UNION ALL` of one bounded `DISTINCT` per column over the same table, for the table's columns once, not once per column.
    - The exact flags of the `add-iam-policy-binding` commands in the release plan; the code says they are to be verified against the gcloud release in use.
