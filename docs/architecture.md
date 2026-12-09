@@ -180,7 +180,7 @@ Services hold no state of their own, so any number of server instances can run b
 Some things sit beside these and are worth knowing about:
 
 - **Spent authorization codes.** To make each OAuth code work once, the server claims the code's identifier in a Firestore collection (`server.codes`, in user mode). Records carry an expiry so a TTL policy can delete them once the code is dead.
-- **Daily byte counts.** To hold each caller to `server.limits.budget`, the server adds the bytes each BigQuery call billed to that caller's UTC day in a Firestore collection (`server.spending`, in user mode; in memory otherwise). Records carry an expiry so a TTL policy can delete them a few days later.
+- **Daily byte counts.** To hold each caller to `server.limits.budget`, the server adds the bytes each BigQuery call billed to that caller's UTC day in a Firestore collection (`server.spending`, in user mode and in group mode on Cloud Run; in memory otherwise). Records carry an expiry so a TTL policy can delete them a few days later.
 - **Evaluation runs.** `evaluate` writes `runs/<timestamp>/` with the report and the evidence the gate reads. These are local files, kept as long as you keep them; with `evaluation.archive` they are also copied to Cloud Storage.
 - **Watch branches.** With `watch.remote`, a reconcile's edits are pushed to the bundle repository on a `watch-<date>` branch, never to `main`, for a person to merge.
 - **The image.** A release bakes the bundle into the container image at the commit the gate admitted. The running server reads the bundle from the image, not from Git.

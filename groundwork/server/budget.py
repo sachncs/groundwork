@@ -4,13 +4,28 @@
 limits.bytes caps one query, but nothing in it stops a caller from
 running many. A Budget holds each caller to limits.budget bytes a
 UTC day, across every BigQuery query and metric they run, on every
-instance of the server. Before a statement runs, allow gives the
-caps it runs under: the byte cap narrowed to what is left of the
-caller's day, so the source's dry run refuses a statement that would
+instance of the server that shares its meter, even when the caller
+runs many at once.
+
+Before a statement runs, allow holds bytes for it: it adds the byte
+cap to the caller's day in one atomic step, reads what was counted
+before, and keeps the part of the cap the day still has room for,
+giving the rest back. The statement runs under a byte cap narrowed
+to what it holds, so the source's dry run refuses one that would
 pass the budget and maximum_bytes_billed stops BigQuery from billing
-more. When nothing is left, allow refuses at once. After a statement
-runs, charge adds the bytes BigQuery billed for it; a statement that
-failed billed nothing and is not charged.
+more. When the day has no room left, allow gives the whole hold back
+and refuses at once. After the statement runs, charge settles the
+hold: it adds what BigQuery billed and takes back what was held, so
+the day counts what was billed. A statement that failed billed
+nothing, and its hold is given back.
+
+Because each hold is taken atomically from what all earlier holds
+and charges left, statements that run at the same time never hold
+more, together, than the budget, and none can bill more than it
+holds. The cost of that is caution: while one statement holds bytes
+it will not bill, another may be narrowed or refused for them. A
+process that stops between allow and charge leaves its hold counted
+for the rest of the day.
 
 A Meter keeps the count, by caller and day. Memory holds it in one
 process, for tests and a server that runs alone; Collection holds it
@@ -20,10 +35,6 @@ document is named by a hash of the caller's name and the day, so it
 is a valid ID whatever the name holds, and carries an expiry for a
 TTL policy to delete it once the day is long past.
 
-Each statement is held to what was left when it began, so statements
-that run at the same time can together pass the budget, by at most
-the bytes those statements bill.
-
 Typical use:
 
     >>> import datetime
@@ -32,10 +43,11 @@ Typical use:
     >>> purse = budget.Budget(values.Limits(bytes=10, budget=25))
     >>> ada = values.Principal(name="ada@example.com")
     >>> now = datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
-    >>> purse.allow(ada, now).bytes
+    >>> held = purse.allow(ada, now)
+    >>> held.limits.bytes
     10
-    >>> purse.charge(ada, now, 20)
-    >>> purse.allow(ada, now).bytes
+    >>> purse.charge(ada, held, 20)
+    >>> purse.allow(ada, now).limits.bytes
     5
 """
 
@@ -68,6 +80,7 @@ class Meter(Protocol):
         spend is atomic: of any number of concurrent spends for one
         caller and day, every one counts. Each returns the total
         after its own bytes were added, which may include others'.
+        A spend may be negative, to give bytes back.
         spent reads the total and changes nothing; a caller and day
         never spent read 0. Callers and days are counted apart.
     """
@@ -78,7 +91,7 @@ class Meter(Protocol):
         Args:
             name: The caller's name.
             day: The UTC day.
-            billed: The bytes to add.
+            billed: The bytes to add; negative to give bytes back.
 
         Returns:
             The day's total, these bytes included.
@@ -102,7 +115,8 @@ class Memory:
     """A meter held in one process's memory.
 
     Attributes:
-        counts: Each caller's total, by name and day.
+        counts: Each caller's total, by name and day; a total that
+            comes back to 0 is dropped.
         lock: Makes each spend atomic across threads.
     """
 
@@ -124,7 +138,10 @@ class Memory:
         """
         with self.lock:
             total = self.counts.get((name, day), 0) + billed
-            self.counts[(name, day)] = total
+            if total:
+                self.counts[(name, day)] = total
+            else:
+                self.counts.pop((name, day), None)
             return total
 
     def spent(self, name: str, day: datetime.date) -> int:
@@ -269,6 +286,22 @@ def utc(moment: datetime.datetime) -> datetime.date:
     return moment.astimezone(datetime.timezone.utc).date()
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class Hold:
+    """The bytes held for one statement until it is charged.
+
+    Attributes:
+        limits: The caps the statement runs under, its byte cap
+            narrowed to what it holds when that is less.
+        day: The UTC day the bytes are held on and charged to.
+        held: The bytes held; 0 when no daily limit is set.
+    """
+
+    limits: values.Limits
+    day: datetime.date
+    held: int
+
+
 class Budget:
     """Holds each caller's BigQuery bytes to the limits, by day.
 
@@ -276,7 +309,7 @@ class Budget:
         limits: The caps every data call obeys; limits.bytes caps
             one statement and limits.budget one caller's UTC day, 0
             setting no daily limit.
-        meter: Counts each caller's billed bytes, by day.
+        meter: Counts each caller's billed and held bytes, by day.
     """
 
     def __init__(
@@ -286,62 +319,71 @@ class Budget:
 
         Args:
             limits: The caps every data call obeys.
-            meter: Counts each caller's billed bytes; by default a
-                Memory, which only this process sees.
+            meter: Counts each caller's bytes; by default a Memory,
+                which only this process sees.
         """
         self.limits = limits
         self.meter: Meter = meter or Memory()
 
     def allow(
         self, principal: values.Principal, moment: datetime.datetime
-    ) -> values.Limits:
-        """Gives the caps the caller's next BigQuery statement obeys.
+    ) -> Hold:
+        """Holds bytes for the caller's next BigQuery statement.
+
+        Adds the byte cap to the caller's day atomically, then gives
+        back what the day has no room for, so concurrent statements
+        never hold more than the budget together.
 
         Args:
             principal: The caller.
             moment: Now; its UTC day is the one charged.
 
         Returns:
-            The limits, with the byte cap narrowed to what is left
-            of the caller's budget for the day when that is less.
+            The hold: the limits, with the byte cap narrowed to what
+            is left of the caller's budget for the day when that is
+            less, and the bytes held.
 
         Raises:
-            groundwork.core.errors.Breach: The caller has billed the
-                whole budget for the day, or the count cannot be
-                read.
+            groundwork.core.errors.Breach: The caller's budget for
+                the day is spent or held by statements still running,
+                or the count cannot be read or written.
         """
+        day = utc(moment)
         if not self.limits.budget:
-            return self.limits
-        spent = self.meter.spent(principal.name, utc(moment))
-        left = self.limits.budget - spent
+            return Hold(self.limits, day, 0)
+        cap = self.limits.bytes
+        before = self.meter.spend(principal.name, day, cap) - cap
+        left = self.limits.budget - before
         if left <= 0:
+            self.meter.spend(principal.name, day, -cap)
             raise errors.Breach(
                 f"the daily byte budget of {self.limits.budget} bytes"
-                f" is reached: {spent} bytes billed today (UTC)"
+                f" is reached: {before} bytes billed or held today (UTC)"
             )
-        if left >= self.limits.bytes:
-            return self.limits
-        return dataclasses.replace(self.limits, bytes=left)
+        if left >= cap:
+            return Hold(self.limits, day, cap)
+        self.meter.spend(principal.name, day, left - cap)
+        return Hold(dataclasses.replace(self.limits, bytes=left), day, left)
 
     def charge(
-        self,
-        principal: values.Principal,
-        moment: datetime.datetime,
-        billed: int,
+        self, principal: values.Principal, hold: Hold, billed: int
     ) -> None:
-        """Adds the bytes a statement billed to the caller's day.
+        """Settles a hold with the bytes its statement billed.
 
-        Nothing is counted when no daily limit is set, or when the
-        statement billed nothing.
+        Adds the billed bytes and gives back the held ones, in one
+        step, so the day counts what was billed. Nothing is counted
+        when no daily limit is set. A failed statement is charged 0,
+        which gives its whole hold back.
 
         Args:
             principal: The caller.
-            moment: Now; its UTC day is the one charged.
+            hold: The hold allow gave for the statement.
             billed: The bytes BigQuery billed.
 
         Raises:
             groundwork.core.errors.Breach: The count cannot be
                 recorded.
         """
-        if self.limits.budget and billed > 0:
-            self.meter.spend(principal.name, utc(moment), billed)
+        change = max(billed, 0) - hold.held
+        if self.limits.budget and change:
+            self.meter.spend(principal.name, hold.day, change)

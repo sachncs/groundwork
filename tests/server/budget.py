@@ -2,6 +2,7 @@
 """Tests: each caller's daily budget of BigQuery bytes."""
 
 import datetime
+import threading
 import types
 from typing import Any
 
@@ -91,20 +92,65 @@ def test_firestore(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_allow() -> None:
     """The byte cap narrows to what is left, then the budget refuses."""
     purse = budget.Budget(LIMITS)
-    assert purse.allow(ADA, NOON) is LIMITS
-    purse.charge(ADA, NOON, 70)
-    assert purse.allow(ADA, NOON) == values.Limits(bytes=30, budget=100)
-    purse.charge(ADA, NOON, 30)
+    held = purse.allow(ADA, NOON)
+    assert held.limits is LIMITS and held.held == LIMITS.bytes
+    purse.charge(ADA, held, 70)
+    narrowed = purse.allow(ADA, NOON)
+    assert narrowed.limits == values.Limits(bytes=30, budget=100)
+    assert narrowed.held == 30
+    purse.charge(ADA, narrowed, 30)
     with pytest.raises(errors.Breach, match="daily byte budget.*reached"):
         purse.allow(ADA, NOON)
-    assert purse.allow(BOB, NOON) is LIMITS
+    assert purse.meter.spent(ADA.name, NOON.date()) == 100
+    assert purse.allow(BOB, NOON).limits is LIMITS
+
+
+def test_held() -> None:
+    """Bytes held for a running statement narrow or refuse the next."""
+    purse = budget.Budget(LIMITS)
+    first = purse.allow(ADA, NOON)
+    purse.charge(ADA, purse.allow(ADA, NOON), 60)
+    assert purse.meter.spent(ADA.name, NOON.date()) == 60 + LIMITS.bytes
+    with pytest.raises(errors.Breach, match="100 bytes billed or held"):
+        purse.allow(ADA, NOON)
+    assert purse.meter.spent(ADA.name, NOON.date()) == 60 + LIMITS.bytes
+    purse.charge(ADA, first, 0)
+    assert purse.meter.spent(ADA.name, NOON.date()) == 60
+    assert purse.allow(ADA, NOON).held == 40
+
+
+def test_concurrent() -> None:
+    """Statements run at once never hold more than the budget."""
+    limits = values.Limits(bytes=7, budget=100)
+    purse = budget.Budget(limits)
+    holds: list[budget.Hold] = []
+    refused: list[errors.Breach] = []
+    gate = threading.Barrier(40)
+
+    def take() -> None:
+        gate.wait()
+        try:
+            holds.append(purse.allow(ADA, NOON))
+        except errors.Breach as error:
+            refused.append(error)
+
+    workers = [threading.Thread(target=take) for _ in range(40)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    assert sum(hold.held for hold in holds) <= limits.budget
+    assert refused and len(holds) + len(refused) == 40
+    for hold in holds:
+        purse.charge(ADA, hold, hold.held)
+    assert purse.meter.spent(ADA.name, NOON.date()) <= limits.budget
 
 
 def test_rollover() -> None:
-    """A new UTC day starts from nothing."""
+    """A new UTC day starts from nothing; a hold keeps its own day."""
     purse = budget.Budget(LIMITS)
     late = datetime.datetime(2026, 12, 1, 23, 59, tzinfo=datetime.timezone.utc)
-    purse.charge(ADA, late, 100)
+    purse.charge(ADA, purse.allow(ADA, late), 100)
     with pytest.raises(errors.Breach):
         purse.allow(ADA, late)
     east = datetime.timezone(datetime.timedelta(hours=5))
@@ -112,7 +158,8 @@ def test_rollover() -> None:
     with pytest.raises(errors.Breach):
         purse.allow(ADA, same)
     after = datetime.datetime(2026, 12, 2, 0, 1, tzinfo=datetime.timezone.utc)
-    assert purse.allow(ADA, after) is LIMITS
+    held = purse.allow(ADA, after)
+    assert held.limits is LIMITS and held.day == after.date()
     naive = datetime.datetime(2026, 12, 1, 23, 59)
     assert budget.utc(naive) == late.date()
 
@@ -122,15 +169,16 @@ def test_unlimited() -> None:
     meter = budget.Memory()
     limits = values.Limits(bytes=40, budget=0)
     purse = budget.Budget(limits, meter)
-    purse.charge(ADA, NOON, 10**15)
-    assert purse.allow(ADA, NOON) is limits
+    held = purse.allow(ADA, NOON)
+    assert held.limits is limits and held.held == 0
+    purse.charge(ADA, held, 10**15)
     assert not meter.counts
 
 
 def test_free() -> None:
-    """A statement that billed nothing is not counted."""
+    """A statement that billed nothing leaves nothing counted."""
     meter = budget.Memory()
     purse = budget.Budget(LIMITS, meter)
-    purse.charge(ADA, NOON, 0)
+    purse.charge(ADA, purse.allow(ADA, NOON), 0)
     assert not meter.counts
     assert isinstance(budget.Budget(LIMITS).meter, budget.Memory)

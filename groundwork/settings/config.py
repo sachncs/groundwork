@@ -494,7 +494,7 @@ class Server(pydantic.BaseModel, extra="forbid", frozen=True):
         codes: The Firestore collection that spends each
             authorization code once.
         spending: The Firestore collection that counts each caller's
-            billed BigQuery bytes by day, in user mode.
+            billed BigQuery bytes by day, when deployed.
         development: The caller of every request, in service mode.
     """
 

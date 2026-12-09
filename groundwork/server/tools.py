@@ -684,10 +684,11 @@ class Tools:
     ) -> values.Receipt:
         """Runs one BigQuery statement within the caller's daily budget.
 
-        The statement runs with the byte cap narrowed to what is left
-        of the caller's UTC day, as the tools' clock reads it, and the
-        bytes it billed are then charged to that day. A statement
-        that fails is charged nothing.
+        Bytes are held for the statement from the caller's UTC day, as
+        the tools' clock reads it, before it runs; it runs with the
+        byte cap narrowed to what it holds; the hold is then settled
+        with the bytes it billed. A statement that fails is charged
+        nothing and its hold is given back.
 
         Args:
             principal: The caller.
@@ -698,13 +699,15 @@ class Tools:
 
         Raises:
             groundwork.core.errors.Breach: The caller's budget for the
-                day is spent, or the statement would bill more than
-                is left of it or the cap, or would write.
+                day is spent or held, or the statement would bill more
+                than is left of it or the cap, or would write.
         """
-        moment = self.engine.clock()
-        limits = self.budget.allow(principal, moment)
+        hold = self.budget.allow(principal, self.engine.clock())
+        limits = hold.limits
+        billed = 0
         try:
             receipt = run(limits)
+            billed = receipt.billed
         except errors.Breach as error:
             if limits.bytes < self.budget.limits.bytes:
                 raise errors.Breach(
@@ -712,7 +715,8 @@ class Tools:
                     " bytes today (UTC)"
                 ) from error
             raise
-        self.budget.charge(principal, moment, receipt.billed)
+        finally:
+            self.budget.charge(principal, hold, billed)
         return receipt
 
     def guard(

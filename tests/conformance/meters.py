@@ -27,6 +27,8 @@ def verify(subject: budget.Meter) -> None:
     assert subject.spend(ada, DAY, 7) == 12, "spends add up"
     assert subject.spent(ada, DAY) == 12, "spent reads the total"
     assert subject.spent(ada, DAY) == 12, "spent changes nothing"
+    assert subject.spend(ada, DAY, -4) == 8, "a negative spend gives back"
+    assert subject.spend(ada, DAY, 4) == 12
     assert subject.spent(bob, DAY) == 0, "callers are counted apart"
     assert subject.spent(ada, after) == 0, "days are counted apart"
 

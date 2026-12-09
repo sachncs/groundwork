@@ -1274,22 +1274,29 @@ def toolbox(
     )
 
 
-def meter(settings: config.Config) -> budgets.Meter:
+def meter(
+    settings: config.Config, environ: Mapping[str, str] | None = None
+) -> budgets.Meter:
     """Chooses where serve counts each caller's billed BigQuery bytes.
 
-    In user mode, where the spent authorization codes are already
-    kept in Firestore, the count is kept there too, in the
-    server.spending collection, so every instance holds a caller to
-    one budget. In the other modes it is kept in this process's
-    memory, so each instance holds a caller to the budget alone.
+    A deployed server counts in the server.spending Firestore
+    collection, so every instance holds a caller to one budget: in
+    user mode always, where the spent authorization codes are already
+    kept in Firestore, and in group mode when the server runs on
+    Cloud Run (K_SERVICE is set). A server run locally in group mode,
+    and one in service mode, which is never deployed, count in this
+    process's memory.
 
     Args:
         settings: The configuration.
+        environ: The environment; by default the process's.
 
     Returns:
         The meter.
     """
-    if settings.access.mode != "user":
+    found = os.environ if environ is None else environ
+    mode = settings.access.mode
+    if mode == "service" or (mode == "group" and HOSTED not in found):
         return budgets.Memory()
     project = settings.deploy.project if settings.deploy else None
     return budgets.collection(settings.server.spending, project)

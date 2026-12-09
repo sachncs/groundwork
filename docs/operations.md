@@ -12,7 +12,7 @@ Every command takes `--config` (default `groundwork.yaml`). Exit codes: `0` on s
 | 2 | `groundwork preflight [--source S]` | Checks each source as the running identity: survey, read access, a refused write, and the expected number of writer calls. | Nothing |
 | 3 | `groundwork build [--source S]` | Surveys, drafts a concept per asset, proves joins, drafts metrics from query history when enabled, publishes the packs' glossaries and metrics, and validates the bundle. | Draft concepts, pack concepts with their `.sql` files, `index.md` files and a `log.md` entry in the bundle |
 | 4 | `groundwork verify C… --reviewer R` | Records a person's review of the named concepts. | A `human:<reviewer>` verification event on each |
-| 5 | `groundwork serve` | Serves the bundle as an MCP server over streamable HTTP, on `PORT` (8080 locally). | Users' refresh tokens in the vault on sign-in; spent-code records; each caller's daily billed BigQuery bytes (`server.spending`, in user mode) |
+| 5 | `groundwork serve` | Serves the bundle as an MCP server over streamable HTTP, on `PORT` (8080 locally). | Users' refresh tokens in the vault on sign-in; spent-code records; each caller's daily billed BigQuery bytes (`server.spending`, in user mode and in group mode) |
 | 6 | `groundwork watch [S] [--asset A]` | Reconciles the bundle with one source or all, or with `--asset` only one asset. With `watch.remote`, reconciles a fresh clone, first reconciling each asset the server's drift lines name, and pushes a branch. | Fact-lane edits and renewed leases, a `log.md` entry, `.groundwork/state.json`; with `watch.remote`, a pushed `watch-<date>` branch holding them and `.groundwork/REVIEW.md`; prints review-lane proposals |
 | 7 | `groundwork extract [collection]` | Reads each collection's PDFs from Cloud Storage and turns them into checked ledger facts. | Rows in BigQuery `ledger.documents` and `ledger.facts` |
 | 8 | `groundwork evaluate [--plan P] [--split dev\|holdout]` | Runs the evaluation harness, then the mutation self-test when `evaluation.mutations` is on. | `runs/<UTC timestamp>/report.md`, `report.json` and `evidence.json`; copies of them under `evaluation.archive` when set |
@@ -208,6 +208,8 @@ gcloud run services update-traffic <service> --project=<project> \
 ```
 
 Behind IAP, `--iap` on deploy does not grant the IAP service agent `run.invoker` when run from gcloud, so the plan grants it. Running `gcloud run jobs execute` with `--args` overrides the job's arguments, so whoever runs it needs `run.jobs.runWithOverrides` on the job, for example through `roles/run.developer`; `run.invoker` alone is refused.
+
+The release plan does not grant the server's account Firestore access. It needs `roles/datastore.user` on `deploy.project`: in user mode for the vault, the spent codes and `server.spending`, and in group mode for `server.spending`, the daily byte counts. A server that cannot write the count refuses every BigQuery call. Give each of those collections a TTL policy on its `expiry` field.
 
 ## Rollback
 

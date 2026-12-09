@@ -861,7 +861,7 @@ def serve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
         found,
         issuer(settings, parts),
         clock(parts),
-        parts.meter or wiring.meter(settings),
+        parts.meter or wiring.meter(settings, environ),
     )
     guard = wiring.authenticator(settings, authority, parts.directory, environ)
     app = wiring.application(settings, kit, authority, guard)

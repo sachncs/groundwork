@@ -85,7 +85,7 @@ server:
     collection: tokens
     key: projects/example/locations/global/keyRings/gw/cryptoKeys/tokens
   codes: codes                 # spends each authorization code once
-  spending: spending           # user mode: each caller's bytes a day
+  spending: spending           # deployed: each caller's bytes a day
   development: {enabled: false}   # service mode: {principal, enabled}
 
 watch:

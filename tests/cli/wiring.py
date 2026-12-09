@@ -895,7 +895,7 @@ def test_spent(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_meter(monkeypatch: pytest.MonkeyPatch) -> None:
-    """User mode counts bytes in Firestore; the others in memory.
+    """Deployed servers count bytes in Firestore; the others in memory.
 
     Args:
         monkeypatch: Replaces the Firestore factory.
@@ -913,8 +913,12 @@ def test_meter(monkeypatch: pytest.MonkeyPatch) -> None:
     assert asked == [("spending", None), ("bytes", "acme")]
     assert isinstance(wiring.meter(loopback()), budget.Memory)
     grouped = settle(access={"mode": "group", "groups": fakes.GROUPS})
-    assert isinstance(wiring.meter(grouped), budget.Memory)
+    assert isinstance(wiring.meter(grouped, {}), budget.Memory)
     assert len(asked) == 2
+    assert wiring.meter(grouped, {wiring.HOSTED: "groundwork"}) is counted
+    assert asked[2:] == [("spending", None)]
+    hosted = {wiring.HOSTED: "groundwork"}
+    assert isinstance(wiring.meter(loopback(), hosted), budget.Memory)
     with tempfile.TemporaryDirectory() as folder:
         shelf = serving.catalog(pathlib.Path(folder))
         kit = wiring.toolbox(settle(), shelf, {}, None, counter=counted)
