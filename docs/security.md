@@ -74,7 +74,7 @@ The MCP server is its own OAuth authorization server in user mode, and in group 
 | `/callback` | Receives Google's answer, keeps the refresh token in the vault, and returns a code to the client. Each sign-in's state finishes at most once. |
 | `/token` | Exchanges a code or a refresh token for an access token. |
 
-`/register` and `/token` read at most 16 KiB of body and answer 413 beyond it. Rate limits belong in front of the server, at the load balancer or Cloud Armor.
+`/register` and `/token` read at most 16 KiB of body and answer 413 beyond it. Rate limits belong in front of the server, at the load balancer or Cloud Armor. The server bounds what callers cost in BigQuery, per query and per caller per day (see [guardrails](#guardrails-on-every-data-call)), not how often they call.
 
 ### Server-issued tokens only
 
@@ -105,6 +105,7 @@ A refresh token from this server lives 30 days and is used once: renewal claims 
 | Guardrail | How |
 |---|---|
 | **Dry runs and byte caps** (BigQuery) | Each statement is dry-run first. It runs only when the estimate fits `limits.bytes`, and then with `maximum_bytes_billed` set, so BigQuery itself stops a run that would bill more. |
+| **Daily byte budgets** (BigQuery) | Each caller's `query` and `metric` statements together may bill at most `limits.budget` bytes in one UTC day (100 GiB by default; `0` sets no daily limit). A statement runs with its byte cap narrowed to what is left of the caller's day, so its dry run refuses it, before it runs, when it would pass the budget, and `maximum_bytes_billed` stops BigQuery at the rest. A caller whose day is spent is refused before anything runs. After a statement runs, the bytes BigQuery billed for it are added to the caller's day; a statement that fails adds nothing. Other sources are not counted. |
 | **Row caps** | At most `limits.rows` rows come back to the caller. |
 | **Bound prefixes** (Cloud Storage) | A query is `list gs://…` or `read gs://…` and must stay inside a bound prefix. A read returns at most `limits.size` bytes. |
 | **Log windows** (Cloud Logging) | A query names a filter and a time window. The window may not exceed `limits.window`, the filter is confined to the bound logs, and at most `limits.entries` entries come back. |
@@ -112,6 +113,8 @@ A refresh token from this server lives 30 days and is used once: renewal claims 
 | **Checked names** | Names written into SQL text (datasets, tables, columns) are checked first, since SQL cannot take them as parameters. |
 
 The evaluation harness has no byte cap of its own: its arms call the same server, under the same `server.limits`.
+
+So BigQuery cost is bounded twice: per statement by `limits.bytes`, and per caller per day by `limits.budget`. In user mode each caller's count lives in the Firestore collection `server.spending`, one document per caller and day, named by the day and a SHA-256 of the caller's name so no email appears in an ID, and added to with Firestore's atomic increment, so every instance of the service holds a caller to one budget. Each document carries an `expiry` three days after its day begins; a TTL policy on that field deletes old counts. In the other modes each server process counts in memory, so a caller's day can bill up to the budget on each instance, and a restart forgets the count. If the count cannot be read or written, the call is refused.
 
 ## What never enters prompts or the bundle
 
@@ -166,9 +169,11 @@ These are the risks we know of, stated plainly.
 5. **Groups in user mode.** The groups in a token come from a directory lookup at sign-in. The default directory returns no groups, so concepts restricted by `x-groundwork-visibility` stay hidden from everyone until a directory is wired in.
 6. **Sampled values are as readable as the bundle.** A build samples short text values with its own identity and stores them in the bundle (see [sampled values in the bundle](#sampled-values-in-the-bundle)). The server shows them only for tables the caller may see, but anyone who reads the bundle's files reads them all, and a value in a form no pack's pattern describes is kept. `samples: false` keeps a source's values out.
 7. **Sign-in in group mode behind run.invoker.** Behind IAP, IAP signs people in and the server reads its assertion. Behind `run.invoker` alone, the server validates its own tokens but does not exchange Google sign-ins, so a client has no way to obtain one; only the evaluation harness, which issues tokens for test identities, can call it. Use IAP for interactive group-mode clients.
-8. **Unverified against a live cloud.** Every cloud call in the test suite runs against a fake. The behaviours below are stated in the code's docstrings and relied on, but have not been verified against a live project in this repository:
+8. **Concurrent calls can pass the daily budget.** Each statement is held to what was left of its caller's day when it began, so statements a caller runs at the same time can together bill past `limits.budget`, by at most what they bill. Outside user mode the budget is also per process (see [guardrails](#guardrails-on-every-data-call)).
+9. **Unverified against a live cloud.** Every cloud call in the test suite runs against a fake. The behaviours below are stated in the code's docstrings and relied on, but have not been verified against a live project in this repository:
    - The `bigquery.readonly` scope admits `jobs.query`, including dry runs, and refuses any write through it.
    - `maximum_bytes_billed` stops a job that would bill more.
+   - A job's `total_bytes_billed` is what BigQuery bills for it, and Firestore's `Increment` merged into a document with `set(..., merge=True)` adds atomically under concurrent writers.
    - Cloud KMS refuses to decrypt under a different additional authenticated data context.
    - Impersonated group credentials honour the narrowed scopes and five-minute lifetime.
    - Cloud Run sets `CLOUD_RUN_TASK_INDEX` and `CLOUD_RUN_TASK_COUNT` for each job task.
