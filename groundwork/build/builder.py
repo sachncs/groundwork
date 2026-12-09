@@ -26,7 +26,12 @@ Without a check, shapes are drafted and reported as unchecked.
 A source can also opt in to sketches: each table's concept records a
 summary of every column's values, from a source that can sketch, so
 watch can tell later when a column keeps its name but changes what
-it holds. Sensitive columns and restricted tables are never sketched.
+it holds. Likewise, each table's concept can record samples: up to
+samples.LIMIT distinct short values of every text column, from a
+source that can sample, so the server finds the column that holds a
+value a question names without reading the source; a value any
+pack's redaction pattern matches is dropped. Sensitive columns and
+restricted tables are never sketched or sampled.
 
 Definitions can also be discovered with no model, as two steps each
 source switches on by itself. Mining reads past questions with their
@@ -87,6 +92,7 @@ from groundwork.build import mining
 from groundwork.bundle import bundle as bundles
 from groundwork.bundle import definition
 from groundwork.bundle import okf
+from groundwork.bundle import samples
 from groundwork.bundle import sketches
 from groundwork.bundle import trust
 from groundwork.bundle import validation
@@ -118,8 +124,8 @@ class Failure:
         source: The source's name, or the pack's for a pack step.
         asset: The asset's name, or empty for a source-wide step. For
             a pack step, the concept ID, or empty for the whole pack.
-        step: "survey", "draft", "sketch", "joins", "history",
-            "metrics", "discovery", "publish" or "packs".
+        step: "survey", "draft", "sketch", "sample", "joins",
+            "history", "metrics", "discovery", "publish" or "packs".
         message: What went wrong, for people.
     """
 
@@ -361,6 +367,9 @@ class Steps:
             no query history.
         sketch: True to record a sketch of every column's values in
             each table's concept, when the source can sketch.
+        samples: True to record the distinct short values of every
+            text column in each table's concept, when the source can
+            sample.
         memo: What builds of this source share; None to work
             everything out afresh.
     """
@@ -369,6 +378,7 @@ class Steps:
     past: Callable[[], Sequence[mining.Entry]] | None = None
     dictionary: bool = False
     sketch: bool = False
+    samples: bool = False
     memo: Memo | None = None
 
 
@@ -582,9 +592,9 @@ class Builder:
     ) -> None:
         """Drafts one asset's concept with its binding and joins.
 
-        The draft, the joins and the sketches see the columns the
-        packs' rules mark sensitive; the binding's fingerprint is the
-        source's own.
+        The draft, the joins, the sketches and the samples see the
+        columns the packs' rules mark sensitive; the binding's
+        fingerprint is the source's own.
 
         Args:
             source: The source that holds the asset.
@@ -610,6 +620,7 @@ class Builder:
             )
             return
         concept = self.sketch(source, asset, concept, tally)
+        concept = self.sample(source, asset, concept, tally)
         try:
             outcome = self.joiner(source).join(
                 self.drafter.mark(asset), assets
@@ -677,6 +688,57 @@ class Builder:
                 **concept.extensions,
                 sketches.KEY: sketches.record(found),
             },
+        )
+
+    def sample(
+        self,
+        source: seams.Source,
+        asset: values.Asset,
+        concept: values.Concept,
+        tally: Tally,
+    ) -> values.Concept:
+        """Records the short values of an asset's text columns.
+
+        The source reads them from the asset as the packs' rules mark
+        it, so a sensitive column or restricted asset is never read,
+        and a value any pack's redaction pattern matches is dropped,
+        so the bundle holds none of it.
+
+        Args:
+            source: The source that holds the asset.
+            asset: The asset, as the source surveyed it.
+            concept: Its drafted concept.
+            tally: The running record; a failure is added to it.
+
+        Returns:
+            The concept with its samples, or as it was when the
+            source did not opt in, cannot sample, sampled nothing
+            or failed.
+        """
+        if not self.optional(source).samples:
+            return concept
+        if not isinstance(source, seams.Sampler):
+            return concept
+        try:
+            found = source.samples(self.drafter.mark(asset), samples.LIMIT)
+        except Exception as failure:
+            # The concept is still written, without samples.
+            tally.failures.append(
+                Failure(source.name, asset.name, "sample", describe(failure))
+            )
+            return concept
+        clean = self.drafter.redactor.redact
+        kept = samples.record(
+            {
+                column: [value for value in held if clean(value) == value]
+                for column, held in found.items()
+            }
+        )
+        if not kept:
+            return concept
+        return dataclasses.replace(
+            concept,
+            extensions={**concept.extensions, samples.KEY: kept},
         )
 
     def settle(

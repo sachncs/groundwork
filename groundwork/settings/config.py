@@ -320,6 +320,11 @@ class Source(pydantic.BaseModel, extra="forbid", frozen=True):
         sketch: True to record, at build, a sketch of every column's
             values in each table's concept, so watch can tell when a
             column keeps its name but changes what it holds.
+        samples: True to record, at build, up to 200
+            distinct short values of each non-sensitive text column
+            in each table's concept, so the server finds the column
+            a question's value names; False keeps data values out of
+            the bundle. Restricted tables are never sampled.
         project: The project of a logs source.
         logs: Log names to survey.
         prefixes: Storage prefixes to survey.
@@ -342,6 +347,7 @@ class Source(pydantic.BaseModel, extra="forbid", frozen=True):
     history: History = History()
     discover: tuple[Literal["history", "dictionary"], ...] = ()
     sketch: bool = False
+    samples: bool = True
     project: str | None = None
     logs: tuple[str, ...] = ()
     prefixes: tuple[str, ...] = ()

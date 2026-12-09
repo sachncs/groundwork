@@ -16,6 +16,7 @@ from groundwork.build import joins
 from groundwork.build import mining
 from groundwork.bundle import bundle
 from groundwork.bundle import definition
+from groundwork.bundle import samples
 from groundwork.bundle import sketches
 from groundwork.bundle import validation
 from groundwork.core import errors
@@ -826,5 +827,97 @@ def test_unsketchable() -> None:
         assert report.clean()
         assert all(
             sketches.KEY not in concept.extensions
+            for concept in bundle.Bundle(root).load()
+        )
+
+
+class Unsampled(sqlite.Sqlite):
+    """A SQLite source whose samples break outside the error family."""
+
+    def samples(self, asset: values.Asset, limit: int) -> dict[str, list[str]]:
+        """Breaks.
+
+        Args:
+            asset: The table.
+            limit: The most values per column.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError(f"cannot sample {asset.name} for {limit}")
+
+
+class Secret(sqlite.Sqlite):
+    """A SQLite source whose every sampled value looks like a PAN."""
+
+    def samples(self, asset: values.Asset, limit: int) -> dict[str, list[str]]:
+        """Samples one value a pack's pattern redacts.
+
+        Args:
+            asset: The table.
+            limit: The most values per column.
+
+        Returns:
+            One column holding one PAN.
+        """
+        del asset, limit
+        return {"name": ["ABCDE1234F"]}
+
+
+def test_sampled() -> None:
+    """Tables record their text values, never sensitive or redacted."""
+    with tempfile.TemporaryDirectory() as folder:
+        home = pathlib.Path(folder)
+        source = shop(home)
+        connection = sqlite3.connect(home / "shop.sqlite")
+        connection.execute(
+            "INSERT INTO customers VALUES (3, 'QWERT5678Z', 1, 'y', 0, 1)"
+        )
+        connection.commit()
+        connection.close()
+        steps = builder.Steps(samples=True)
+        report = discovering(home / "on", source, steps).build()
+        shelf = bundle.Bundle(home / "on")
+        customers = shelf.read("bigquery/customers")
+        assert report.clean()
+        assert samples.recorded(customers) == {"name": ["Ana", "Ben"]}
+        assert samples.recorded(shelf.read("bigquery/regions")) == {
+            "label": ["North", "South"]
+        }
+        text = "".join(
+            path.read_text(encoding="utf-8")
+            for path in (home / "on").rglob("*.md")
+        )
+        assert "QWERT5678Z" not in text and "ABCDE1234F" not in text
+        report = discovering(home / "off", source, builder.Steps()).build()
+        plain = bundle.Bundle(home / "off").read("bigquery/customers")
+        assert samples.KEY not in plain.extensions
+        broken = Unsampled("shop", str(home / "shop.sqlite"))
+        report = discovering(home / "broken", broken, steps).build()
+        kept = bundle.Bundle(home / "broken").read("bigquery/customers")
+        assert "sample" in {failure.step for failure in report.failures}
+        assert samples.KEY not in kept.extensions
+        secret = Secret("shop", str(home / "shop.sqlite"))
+        report = discovering(home / "secret", secret, steps).build()
+        hushed = bundle.Bundle(home / "secret").read("bigquery/customers")
+        assert report.clean() and samples.KEY not in hushed.extensions
+
+
+def test_unsamplable() -> None:
+    """A source that cannot sample is never asked to."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = pathlib.Path(folder)
+        source = fakes.Warehouse(fakes.sales())
+        built = builder.Builder(
+            [source],
+            drafts.Drafter(fakes.Scribe(), "groundwork", fakes.clock),
+            joins.Joiner,
+            bundle.Bundle(root),
+            validation.validate,
+            steps={source.name: builder.Steps(samples=True)},
+        )
+        assert built.build().clean()
+        assert all(
+            samples.KEY not in concept.extensions
             for concept in bundle.Bundle(root).load()
         )

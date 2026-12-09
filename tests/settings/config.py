@@ -165,6 +165,9 @@ def test_discover() -> None:
     )
     assert loaded.sources[0].discover == ("dictionary",)
     assert loaded.sources[0].history.path is None
+    assert loaded.sources[0].samples, "values are sampled by default"
+    kept = read(dict(MINIMAL, sources=[{**shop, "samples": False}]))
+    assert not kept.sources[0].samples
     mined = {
         **shop,
         "discover": ["history", "dictionary"],

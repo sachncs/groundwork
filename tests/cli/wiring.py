@@ -657,7 +657,8 @@ def test_builder() -> None:
             loaded=tuple(loaded.values()),
         )
         assert isinstance(made, builder.Builder)
-        assert set(made.steps) == {"warehouse"}
+        assert set(made.steps) == {"warehouse", "logs"}
+        assert made.steps["logs"].samples
         assert made.steps["warehouse"].history is not None
         assert made.steps["warehouse"].past is None
         assert made.drafter.packs == (loaded["finance"],)
@@ -712,7 +713,7 @@ def test_history() -> None:
 
 
 def test_steps() -> None:
-    """Mining, the dictionary and sketches are switched per source."""
+    """Mining, the dictionary, sketches and samples are per source."""
     with tempfile.TemporaryDirectory() as folder:
         root = pathlib.Path(folder)
         history = root / "history.jsonl"
@@ -745,7 +746,12 @@ def test_steps() -> None:
                     "discover": ["history"],
                     "history": {"path": str(history), "database": "bank"},
                 },
-                {"name": "quiet", "kind": "sqlite", "path": "quiet.sqlite"},
+                {
+                    "name": "quiet",
+                    "kind": "sqlite",
+                    "path": "quiet.sqlite",
+                    "samples": False,
+                },
                 {
                     "name": "drawn",
                     "kind": "sqlite",
@@ -758,6 +764,7 @@ def test_steps() -> None:
         assert set(chosen) == {"shop", "bank", "named", "drawn"}
         assert chosen["drawn"].sketch and not chosen["drawn"].dictionary
         assert not chosen["shop"].sketch
+        assert chosen["drawn"].samples and chosen["shop"].samples
         shop, bank, named = chosen["shop"], chosen["bank"], chosen["named"]
         assert shop.past is not None and not shop.dictionary
         assert [entry.sql for entry in shop.past()] == ["SELECT 1"]
