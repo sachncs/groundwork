@@ -10,9 +10,12 @@ value. It reads two places, and nothing else:
 * the data dictionary's listed values, after "Values:" in a
   column's description;
 * a sample of the distinct short text values each column holds,
-  read from the source once, when the lookup is made. A column the
-  source refuses or fails to read is skipped and recorded with the
-  reason, so two runs can tell whether they read the same columns.
+  either read from the source once, when the lookup is made, or
+  read back from the bundle, where a build recorded it (see
+  bundle.samples), so the server never reads the source for it. A
+  column the source refuses or fails to read is skipped and
+  recorded with the reason, so two runs can tell whether they read
+  the same columns.
 
 No vector store and no model: an exact match of folded text.
 
@@ -37,6 +40,7 @@ import dataclasses
 import re
 from collections.abc import Iterable, Mapping, Sequence
 
+from groundwork.bundle import samples as recordings
 from groundwork.core import errors
 from groundwork.core import seams
 from groundwork.core import texts
@@ -222,6 +226,44 @@ class Lookup:
             The lookup.
         """
         return cls(listings(assets))
+
+    @classmethod
+    def recorded(
+        cls,
+        concepts: Iterable[values.Concept],
+        assets: Iterable[values.Asset],
+    ) -> "Lookup":
+        """Makes a lookup of listed values and of those a bundle keeps.
+
+        Nothing is read from a source: the sampled values are those
+        a build recorded in each table's concept. A value is indexed
+        only for a column its table lists and does not mark
+        sensitive, so a column the bundle hides stays hidden.
+
+        Args:
+            concepts: The bundle's concepts.
+            assets: The tables, as their concepts list them.
+
+        Returns:
+            The lookup; a listed value keeps its dictionary origin,
+            and a recorded one has the origin "database".
+        """
+        tables = list(assets)
+        allowed = {
+            asset.name: {
+                column.name for column in asset.columns if not column.sensitive
+            }
+            for asset in tables
+        }
+        found = listings(tables)
+        for concept in concepts:
+            if concept.binding is None:
+                continue
+            table = concept.binding.name
+            for column, held in recordings.recorded(concept).items():
+                if column in allowed.get(table, set()):
+                    found.append((f"{table}.{column}", held, DATABASE))
+        return cls(found)
 
     @classmethod
     def sample(

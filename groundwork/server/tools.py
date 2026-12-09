@@ -29,7 +29,8 @@ candidate query without reading a row. Each answers with an excerpt,
 compact text of bounded size that states the tokens it takes. The
 steps read the bundle, never a source, and show only what the
 caller may see, so a hidden concept reads as a missing one here too;
-the values they know are those the data dictionary lists. check
+the values they know are those the data dictionary lists and those
+the build sampled into each table's concept. check
 alone reaches a source: it asks a SQLite source to EXPLAIN the
 query, as the caller, with the caller's credentials.
 
@@ -75,6 +76,7 @@ from groundwork.core import seams
 from groundwork.core import values
 from groundwork.retrieval import checker
 from groundwork.retrieval import harness
+from groundwork.retrieval import lookup as lookups
 from groundwork.retrieval import search
 from groundwork.retrieval import steps as stepping
 from groundwork.server import access
@@ -254,7 +256,8 @@ class Tools:
         visibility: Decides which concepts exist for a caller.
         steps: Retrieval's steps over the engine's concepts, for an
             agent to drive: each table's columns read back from its
-            concept, and the values the dictionary lists.
+            concept, and the values the dictionary lists or the build
+            sampled into it.
         sha: The SHA-256 of the bundle's files at startup.
     """
 
@@ -285,8 +288,10 @@ class Tools:
         self.limits = limits
         self.visibility = visibility
         concepts = list(engine.concepts.values())
+        tables = stepping.tables(concepts)
+        lookup = lookups.Lookup.recorded(concepts, tables)
         self.steps = stepping.Steps(
-            harness.Harness(concepts, stepping.tables(concepts), None, engine)
+            harness.Harness(concepts, tables, lookup, engine)
         )
         self.sha = digest(shelf.root)
 
@@ -922,6 +927,7 @@ class Tools:
 
         Returns:
             A line for each run of the text's words that a visible
-            table's column lists among its values.
+            table's column lists among its values or holds in its
+            recorded sample.
         """
         return self.steps.values(text, self.visibility.view(principal))

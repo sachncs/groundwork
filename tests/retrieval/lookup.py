@@ -5,6 +5,7 @@ import pathlib
 import sqlite3
 import tempfile
 
+from groundwork.bundle import samples
 from groundwork.core import errors
 from groundwork.core import values
 from groundwork.retrieval import lookup
@@ -138,6 +139,50 @@ def test_refused() -> None:
     found = lookup.Lookup.sample(Refusing(), [table])  # type: ignore[arg-type]
     assert [match.column for match in found.find("alpha")] == ["t.c"]
     assert found.skipped == {"t.c": "Denial: no"}
+
+
+def test_recorded() -> None:
+    """Recorded values are indexed for the columns the bundle shows."""
+    shops = values.Asset(
+        source="shop",
+        name="shops",
+        kind="table",
+        columns=(
+            values.Column("city", "TEXT"),
+            values.Column("kind", "TEXT", "Values: kiosk"),
+            values.Column("secret", "TEXT", sensitive=True),
+        ),
+    )
+    binding = values.Binding(source="shop", kind="table", name="shops")
+    recorded = {
+        "city": ["Lisbon"],
+        "kind": ["kiosk", "outlet"],
+        "secret": ["hidden"],
+        "gone": ["Ghost town"],
+    }
+    concepts = [
+        values.Concept(
+            path="shop/shops",
+            kind="SQLite Table",
+            binding=binding,
+            extensions={samples.KEY: recorded},
+        ),
+        values.Concept(
+            path="terms/loose",
+            kind="Reference",
+            extensions={samples.KEY: {"city": ["Porto"]}},
+        ),
+    ]
+    found = lookup.Lookup.recorded(concepts, [shops])
+    matches = found.find("kiosk or outlet shops in Lisbon")
+    assert [(match.text, match.column, match.origin) for match in matches] == [
+        ("kiosk", "shops.kind", lookup.DICTIONARY),
+        ("outlet", "shops.kind", lookup.DATABASE),
+        ("Lisbon", "shops.city", lookup.DATABASE),
+    ]
+    for hidden in ("hidden", "Ghost town", "Porto"):
+        assert not found.find(hidden)
+    assert not found.skipped
 
 
 def test_listed() -> None:

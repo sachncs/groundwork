@@ -8,6 +8,7 @@ import tempfile
 
 import pytest
 
+from groundwork.bundle import samples
 from groundwork.core import errors
 from groundwork.core import values
 from groundwork.retrieval import graph
@@ -372,6 +373,7 @@ def stepped(root: pathlib.Path) -> tools.Tools:
             graph.JOINS: [
                 {"column": "payee", "target": fakes.SALARIES, "field": "id"}
             ],
+            samples.KEY: {"payee": ["Globex Corp"], "ghost": ["Nobody"]},
         },
     )
     salaries = values.Concept(
@@ -383,6 +385,7 @@ def stepped(root: pathlib.Path) -> tools.Tools:
             ("grade", "STRING", "", "Values: senior"),
         ),
         binding=fakes.binding(fakes.SALARIES),
+        extensions={samples.KEY: {"grade": ["principal"]}},
     )
     customers = values.Concept(
         path="sqlite/shop/customers",
@@ -421,6 +424,13 @@ def test_steps() -> None:
         found = kit.values(ADA, "open orders by senior staff").text
         assert "- 'open' -> acme.sales.orders.state (dictionary)" in found
         assert "senior" not in found
+        sampled = kit.values(ADA, "paid to Globex Corp by principal staff")
+        assert (
+            "- 'Globex Corp' -> acme.sales.orders.payee (database)"
+            in sampled.text
+        )
+        assert "principal" not in sampled.text, "a hidden table's sample"
+        assert kit.values(ADA, "Nobody").text.startswith("nothing found")
         path = kit.joins(ADA, [fakes.ORDERS, fakes.SALARIES, "ghosts"]).text
         assert "not found: acme.hr.salaries, ghosts" in path
         assert kit.joins(ADA, [fakes.ORDERS]).text.startswith("nothing")
