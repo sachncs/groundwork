@@ -372,6 +372,20 @@ def test_tight() -> None:
     assert any(len(note.covers) == 41 for note in briefs)
 
 
+def test_owner() -> None:
+    """A column's table is read from the survey, else from the graph."""
+    dotted = values.Asset(
+        source="warehouse",
+        name="acme.sales.orders",
+        kind="table",
+        columns=(values.Column("id", "INT64", key=True),),
+    )
+    loop = harness.Harness([table("acme.sales.orders", [])], (dotted,))
+    assert loop.owner("acme.sales.orders.id") == "acme.sales.orders"
+    assert loop.owner("acme.sales.orders.extra.part") == "acme.sales.orders"
+    assert loop.owner("elsewhere.table.column") == "elsewhere.table"
+
+
 def test_answer() -> None:
     """A question's cue weighs the date or name column it implies."""
     tables = (

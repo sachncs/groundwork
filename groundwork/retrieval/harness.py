@@ -191,6 +191,7 @@ class Harness:
         lookup: The values the source's columns hold.
         columns: Each column's words: its name's, then its
             description's, as "<table>.<column>".
+        owners: Each surveyed column's table, by "<table>.<column>".
         rarity: Each word's inverse document frequency over the
             columns.
         reach: What each concept's largest form covers, and the
@@ -221,8 +222,10 @@ class Harness:
         self.scribe = notes.Scribe(tables)
         self.lookup = lookup or lookups.Lookup.listed(tables)
         self.columns: dict[str, tuple[set[str], set[str]]] = {}
+        self.owners: dict[str, str] = {}
         for asset in tables:
             for column in asset.columns:
+                self.owners[f"{asset.name}.{column.name}"] = asset.name
                 self.columns[f"{asset.name}.{column.name}"] = (
                     set(terms.words(f"{asset.name} {column.name}")),
                     set(terms.words(column.description)),
@@ -241,6 +244,19 @@ class Harness:
             word: math.log(1 + (size - count + 0.5) / (count + 0.5))
             for word, count in counts.items()
         }
+
+    def owner(self, column: str) -> str:
+        """Names the table a qualified column belongs to.
+
+        Args:
+            column: A column, as "<table>.<column>".
+
+        Returns:
+            Its table, by the survey's columns when it is one of them;
+            else as graph.owner reads it.
+        """
+        found = self.owners.get(column)
+        return found or graph.owner(column, self.graph.tables)
 
     def gather(
         self, question: str, budget: int, view: View = search.everyone
@@ -363,7 +379,7 @@ class Harness:
             holders[match.text] = holders.get(match.text, 0) + 1
         for match in found:
             weight = max(VALUE / holders[match.text], FLOOR)
-            table = match.column.split(".", 1)[0]
+            table = self.owner(match.column)
             tally.lift(match.column, weight)
             tally.lift(f"{table}.{notes.EVERY}", weight)
         unread = len(self.lookup.skipped)
@@ -565,14 +581,14 @@ class Harness:
         )
         heaviest: dict[str, float] = {}
         for name in focus:
-            table = name.split(".", 1)[0]
+            table = self.owner(name)
             heaviest[table] = max(
                 heaviest.get(table, 0.0), tally.weights[name]
             )
         tight = {
             name
             for name in focus
-            if tally.weights[name] >= TIGHT * heaviest[name.split(".", 1)[0]]
+            if tally.weights[name] >= TIGHT * heaviest[self.owner(name)]
         }
         found: list[notes.Note] = []
         for concept in ranked[:DEPTH]:
@@ -617,7 +633,7 @@ class Harness:
         """
         weights = dict(tally.weights)
         for column in self.columns:
-            table = column.split(".", 1)[0]
+            table = self.owner(column)
             share = BACKGROUND * tally.weights.get(f"{table}.{notes.EVERY}", 0)
             weights[column] = max(weights.get(column, 0.0), share)
         taken = budgets.fill(self.candidates(tally, view), weights, budget)

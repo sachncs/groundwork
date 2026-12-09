@@ -180,3 +180,29 @@ def test_leaders() -> None:
         "terms/male",
     ]
     assert graph.leaders([second, first]) == [second]
+
+
+def test_dotted() -> None:
+    """Dotted table names keep their joins and their columns' tables."""
+    orders = table("acme.sales.orders", ("payee", "acme.hr.staff", "id"))
+    staff = table("acme.hr.staff", ("site", "sites", "id"))
+    sites = table("acme.ops.sites")
+    found = graph.Graph([orders, staff, sites])
+    route = found.route(["acme.sales.orders", "acme.ops.sites"])
+    assert route.tables == (
+        "acme.sales.orders",
+        "acme.hr.staff",
+        "acme.ops.sites",
+    )
+    assert ("acme.hr.staff.site", "acme.ops.sites.id") in route.keys
+    known = found.tables.keys()
+    assert graph.owner("acme.sales.orders.payee", known) == (
+        "acme.sales.orders"
+    )
+    assert graph.owner("acme.hr.staff.address.city", known) == (
+        "acme.hr.staff"
+    )
+    assert graph.owner("other.thing.x", known) == "other.thing"
+    assert found.resolve("staff") == "acme.hr.staff"
+    assert found.resolve("main.ghost") == "ghost"
+    assert graph.paired(["a.x", "a.y"]) is None

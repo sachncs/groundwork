@@ -100,8 +100,8 @@ def joins(concept: values.Concept) -> list[tuple[str, str, str]]:
         concept: Any concept.
 
     Returns:
-        Each join's own column, target table and target column; a
-        target named with its dataset keeps only its last part.
+        Each join's own column, target table and target column, the
+        target as the concept names it; Graph resolves it.
     """
     listed = concept.extensions.get(JOINS)
     if not isinstance(listed, list):
@@ -114,7 +114,7 @@ def joins(concept: values.Concept) -> list[tuple[str, str, str]]:
             str(entry.get(key) or "") for key in ("column", "target", "field")
         )
         if column and target and field:
-            found.append((column, target.rsplit(".", 1)[-1], field))
+            found.append((column, target, field))
     return found
 
 
@@ -132,9 +132,31 @@ def paired(found: Iterable[str]) -> tuple[str, str] | None:
     if len(columns) != 2:
         return None
     left, right = columns
-    if left.split(".", 1)[0] == right.split(".", 1)[0]:
+    if left.rsplit(".", 1)[0] == right.rsplit(".", 1)[0]:
         return None
     return left, right
+
+
+def owner(column: str, tables: Collection[str]) -> str:
+    """Names the table a qualified column belongs to.
+
+    A table's name may hold dots, as "acme.sales.orders" does, and so
+    may a nested field's, so the column's table is the longest known
+    table whose name and a dot begin it.
+
+    Args:
+        column: A column, as "<table>.<column>".
+        tables: The known tables' names.
+
+    Returns:
+        That table; for a column no known table begins, the name
+        before its last dot.
+    """
+    best = ""
+    for table in tables:
+        if len(table) > len(best) and column.startswith(table + "."):
+            best = table
+    return best or column.rsplit(".", 1)[0]
 
 
 class Graph:
@@ -166,11 +188,33 @@ class Graph:
             if concept.binding is not None:
                 own = concept.binding.name
                 for column, target, field in joins(concept):
-                    self.link(f"{own}.{column}", f"{target}.{field}")
+                    known = self.resolve(target)
+                    self.link(f"{own}.{column}", f"{known}.{field}")
             recorded = definition.recorded(concept)
             pair = paired(recorded.joined) if recorded else None
             if pair is not None:
                 self.link(*pair)
+
+    def resolve(self, target: str) -> str:
+        """Names the known table a join's target means.
+
+        Args:
+            target: The target as a concept names it: in full, or
+                with its leading parts left out, or with more of them.
+
+        Returns:
+            The known table named exactly; else the one known table
+            whose name ends with the target's, or whose name the
+            target's ends with; else the target's last part.
+        """
+        if target in self.tables:
+            return target
+        fits = [
+            table
+            for table in self.tables
+            if table.endswith("." + target) or target.endswith("." + table)
+        ]
+        return fits[0] if len(fits) == 1 else target.rsplit(".", 1)[-1]
 
     def link(self, left: str, right: str) -> None:
         """Records that two columns join, each way, once.
@@ -182,7 +226,7 @@ class Graph:
             left: One column, as "<table>.<column>".
             right: The other column.
         """
-        one, two = left.split(".", 1)[0], right.split(".", 1)[0]
+        one, two = owner(left, self.tables), owner(right, self.tables)
         if one == two or not {one, two} <= self.tables.keys():
             return
         self.edges[one].setdefault(two, (left, right))
@@ -254,9 +298,9 @@ class Graph:
                 continue
             for step in steps:
                 keys.append(step)
-                owner = step[1].split(".", 1)[0]
-                if owner not in reached:
-                    reached.append(owner)
+                held = owner(step[1], self.tables)
+                if held not in reached:
+                    reached.append(held)
         return Route(tuple(reached), tuple(keys), tuple(missing))
 
     def walk(
