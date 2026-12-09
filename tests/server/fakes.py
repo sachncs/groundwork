@@ -33,6 +33,7 @@ from groundwork.core import values
 from groundwork.credentials import vault as vaults
 from groundwork.retrieval import search
 from groundwork.server import access
+from groundwork.server import budget as budgets
 from groundwork.server import directory as directories
 from groundwork.server import journal as journals
 from groundwork.server import parameters
@@ -123,10 +124,10 @@ class Engine:
             limits: The caps.
 
         Returns:
-            A tiny estimate.
+            The platform's estimate, small by default.
         """
-        del statement, limits  # Unused: every estimate is small.
-        return bigquery.Result(bytes=1)
+        del statement, limits  # Unused: every estimate is the same.
+        return bigquery.Result(bytes=self.platform.size)
 
     def run(
         self, statement: str, limits: values.Limits | None = None
@@ -138,11 +139,16 @@ class Engine:
             limits: The caps.
 
         Returns:
-            One row holding 7.
+            One row holding 7, billed at the platform's price.
         """
         del limits  # Unused: the answer is fixed.
         self.platform.log.append((statement, self.credentials))
-        return bigquery.Result(job="job", columns=("n",), rows=((7,),))
+        return bigquery.Result(
+            job="job",
+            columns=("n",),
+            rows=((7,),),
+            billed=self.platform.billed,
+        )
 
     def permits(self, table: str, permission: str) -> bool:
         """Tests the caller's permission on a table.
@@ -177,6 +183,8 @@ class Platform:
         grants: Pairs of credentials and the tables they may read.
         log: Each statement run, with the credentials it ran as.
         asked: How many times a permission was tested.
+        size: The bytes every dry run estimates.
+        billed: The bytes every statement run bills.
     """
 
     def __init__(self, grants: Sequence[tuple[object, str]]) -> None:
@@ -188,6 +196,8 @@ class Platform:
         self.grants = set(grants)
         self.log: list[tuple[str, object]] = []
         self.asked = 0
+        self.size = 1
+        self.billed = 3
 
     def connect(self, credentials: object, project: str) -> Engine:
         """Builds a client for a caller.
@@ -613,6 +623,7 @@ def toolbox(
     root: pathlib.Path,
     jobs: Jobs | None = None,
     issuer: Issuer | None = None,
+    budget: budgets.Budget | None = None,
 ) -> tuple[tools.Tools, Platform, Logbook]:
     """Builds tools over the test bundle and fake platform.
 
@@ -623,6 +634,8 @@ def toolbox(
         jobs: Answers parameterized jobs; a passing one by default.
         issuer: Issues credentials; one that grants everyone by
             default.
+        budget: The caps and the daily byte budget; by default five
+            rows and the default budget, counted in memory.
 
     Returns:
         The tools, the platform and the logs source.
@@ -643,7 +656,7 @@ def toolbox(
         shelf,
         sources,
         issuer,
-        values.Limits(rows=5),
+        budget or budgets.Budget(values.Limits(rows=5)),
         access.Access(sources, issuer),
     )
     return kit, platform, logbook

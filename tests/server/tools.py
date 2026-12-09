@@ -2,6 +2,7 @@
 """Tests: the tools hide what the caller may not see and bind values."""
 
 import dataclasses
+import datetime
 import decimal
 import pathlib
 import tempfile
@@ -14,6 +15,7 @@ from groundwork.core import values
 from groundwork.retrieval import graph
 from groundwork.retrieval import search
 from groundwork.server import access
+from groundwork.server import budget as budgets
 from groundwork.server import parameters
 from groundwork.server import tools
 from groundwork.sources import sqlite
@@ -320,6 +322,112 @@ def test_drifted() -> None:
         )
 
 
+def budgeted(
+    root: pathlib.Path, daily: int, jobs: fakes.Jobs | None = None
+) -> tuple[tools.Tools, fakes.Platform, budgets.Memory]:
+    """Builds the fake tools under a daily byte budget.
+
+    Args:
+        root: An empty folder for the bundle.
+        daily: The bytes each caller may bill a day; 0 for no limit.
+        jobs: Answers parameterized jobs; a passing one by default.
+
+    Returns:
+        The tools, the platform and the meter that counts the bytes.
+    """
+    meter = budgets.Memory()
+    limits = values.Limits(rows=5, bytes=40, budget=daily)
+    kit, platform, _ = fakes.toolbox(
+        root, jobs, budget=budgets.Budget(limits, meter)
+    )
+    return kit, platform, meter
+
+
+def test_charged() -> None:
+    """A BigQuery query or metric is charged the bytes it billed."""
+    with tempfile.TemporaryDirectory() as folder:
+        kit, platform, meter = budgeted(pathlib.Path(folder), 100)
+        today = fakes.NOW.date()
+        kit.query(ADA, "warehouse", "SELECT 7")
+        assert meter.counts == {(ADA.name, today): platform.billed}
+        kit.metric(ADA, "metrics/pat", GIVEN)
+        assert meter.counts == {(ADA.name, today): platform.billed + 10}
+        kit.query(ADA, "logs", 'severity="ERROR"')
+        assert meter.spent(ADA.name, today) == platform.billed + 10
+
+
+def test_spent() -> None:
+    """A caller whose day is spent is refused before anything runs."""
+    with tempfile.TemporaryDirectory() as folder:
+        jobs = fakes.Jobs()
+        kit, platform, meter = budgeted(pathlib.Path(folder), 100, jobs)
+        meter.spend(ADA.name, fakes.NOW.date(), 100)
+        with pytest.raises(errors.Breach, match="daily byte budget.*reached"):
+            kit.query(ADA, "warehouse", "SELECT 7")
+        with pytest.raises(errors.Breach, match="daily byte budget.*reached"):
+            kit.metric(ADA, "metrics/pat", GIVEN)
+        assert not platform.log and not jobs.calls
+        assert kit.query(ADA, "logs", "x").source == "logs"
+        assert kit.query(STRANGER, "warehouse", "SELECT 7").rows == ((7,),)
+
+
+def test_narrowed() -> None:
+    """A statement estimated past what is left of the day never runs."""
+    with tempfile.TemporaryDirectory() as folder:
+        jobs = fakes.Jobs(size=10)
+        kit, platform, meter = budgeted(pathlib.Path(folder), 100, jobs)
+        meter.spend(ADA.name, fakes.NOW.date(), 95)
+        platform.size = 6
+        with pytest.raises(errors.Breach, match="leaves 5 bytes today"):
+            kit.query(ADA, "warehouse", "SELECT 7")
+        assert not platform.log
+        with pytest.raises(errors.Breach, match="leaves 5 bytes today"):
+            kit.metric(ADA, "metrics/pat", GIVEN)
+        assert [call[3] for call in jobs.calls] == [True]
+        platform.size = 50
+        meter.counts.clear()
+        with pytest.raises(errors.Breach) as caught:
+            kit.query(ADA, "warehouse", "SELECT 7")
+        assert "budget" not in str(caught.value)
+        assert meter.spent(ADA.name, fakes.NOW.date()) == 0
+
+
+def test_failed() -> None:
+    """A statement that fails is charged nothing."""
+    with tempfile.TemporaryDirectory() as folder:
+        jobs = fakes.Jobs(gone="Not found: Table acme:sales.orders")
+        kit, _, meter = budgeted(pathlib.Path(folder), 100, jobs)
+        with pytest.raises(errors.Drift):
+            kit.metric(ADA, "metrics/pat", GIVEN)
+        with pytest.raises(errors.Breach, match="SELECT or WITH"):
+            kit.query(ADA, "warehouse", "DELETE FROM t")
+        assert not meter.counts
+
+
+def test_rollover() -> None:
+    """A new UTC day by the tools' clock starts the budget afresh."""
+    with tempfile.TemporaryDirectory() as folder:
+        kit, platform, meter = budgeted(pathlib.Path(folder), 100)
+        meter.spend(ADA.name, fakes.NOW.date(), 100)
+        with pytest.raises(errors.Breach, match="reached"):
+            kit.query(ADA, "warehouse", "SELECT 7")
+        tomorrow = fakes.NOW + datetime.timedelta(days=1)
+        kit.engine.clock = lambda: tomorrow
+        assert kit.query(ADA, "warehouse", "SELECT 7").rows == ((7,),)
+        assert meter.spent(ADA.name, tomorrow.date()) == platform.billed
+
+
+def test_unlimited() -> None:
+    """A budget of 0 refuses nothing and counts nothing."""
+    with tempfile.TemporaryDirectory() as folder:
+        kit, platform, meter = budgeted(pathlib.Path(folder), 0)
+        platform.billed = 10**15
+        for _ in range(3):
+            kit.query(ADA, "warehouse", "SELECT 7")
+        kit.metric(ADA, "metrics/pat", GIVEN)
+        assert len(platform.log) == 3 and not meter.counts
+
+
 def schema(*rows: tuple[str, str, str, str]) -> str:
     """Writes a table concept's body with a Schema section.
 
@@ -406,7 +514,7 @@ def stepped(root: pathlib.Path) -> tools.Tools:
         kit.shelf,
         sources,
         kit.credentials,
-        kit.limits,
+        kit.budget,
         access.Access(sources, kit.credentials),
     )
 
@@ -457,7 +565,7 @@ def test_steps() -> None:
             kit.shelf,
             kit.sources,
             None,
-            kit.limits,
+            kit.budget,
             kit.visibility,
         )
         with pytest.raises(errors.Denial, match="credentials"):

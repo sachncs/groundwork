@@ -15,6 +15,14 @@ hidden table reads as missing, and on a SQLite source, which has no
 credentials of its own behind the server, so does any table the
 bundle does not bind.
 
+Every BigQuery statement, a query or a metric's computation or
+attester, is also held to the caller's daily byte budget (see
+budget): it runs with the byte cap narrowed to what is left of the
+caller's UTC day, is refused before it runs when nothing is left,
+and once it has run, the bytes it billed are charged to that day. A
+statement that fails is charged nothing, and no other source is
+charged at all.
+
 When a data call finds that a source no longer holds what the bundle
 describes, the source raises errors.Drift. The tools raise it again
 with a hint that the concept may be stale, naming the source, the
@@ -44,6 +52,7 @@ Typical use:
     >>> from groundwork.core import values
     >>> from groundwork.retrieval import search
     >>> from groundwork.server import access
+    >>> from groundwork.server import budget
     >>> from groundwork.server import tools
     >>> pat = values.Concept(path="glossary/pat", kind="Reference",
     ...                      title="Profit after tax")
@@ -51,17 +60,19 @@ Typical use:
     ...     shelf = bundle.Bundle(pathlib.Path(folder))
     ...     shelf.publish([pat])
     ...     kit = tools.Tools(search.Search(shelf.load()), shelf, {}, None,
-    ...                       values.Limits(), access.Access({}, None))
+    ...                       budget.Budget(values.Limits()),
+    ...                       access.Access({}, None))
     ...     ada = values.Principal(name="ada@example.com")
     ...     [hit.path for hit in kit.search(ada, "profit")]
     ['glossary/pat']
 """
 
 import dataclasses
+import functools
 import hashlib
 import pathlib
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 
 from sqlglot import exp
 
@@ -80,6 +91,7 @@ from groundwork.retrieval import lookup as lookups
 from groundwork.retrieval import search
 from groundwork.retrieval import steps as stepping
 from groundwork.server import access
+from groundwork.server import budget as budgets
 from groundwork.server import parameters
 from groundwork.sources import bigquery
 from groundwork.sources import sqlite
@@ -252,7 +264,8 @@ class Tools:
         shelf: The bundle the concepts were loaded from.
         sources: Each configured source, by name.
         credentials: Issues a caller's Google credentials.
-        limits: The caps every data call obeys.
+        budget: The caps every data call obeys, and the meter that
+            holds each caller's BigQuery bytes to a daily budget.
         visibility: Decides which concepts exist for a caller.
         steps: Retrieval's steps over the engine's concepts, for an
             agent to drive: each table's columns read back from its
@@ -267,7 +280,7 @@ class Tools:
         shelf: bundle.Bundle,
         sources: Mapping[str, seams.Source],
         credentials: seams.Credentials | None,
-        limits: values.Limits,
+        budget: budgets.Budget,
         visibility: access.Access,
     ) -> None:
         """Creates the tools and hashes the bundle.
@@ -278,14 +291,15 @@ class Tools:
             sources: Each configured source, by name.
             credentials: Issues a caller's Google credentials; None
                 refuses every data call.
-            limits: The caps every data call obeys.
+            budget: The caps every data call obeys, with the meter
+                of each caller's daily BigQuery bytes.
             visibility: Decides which concepts exist for a caller.
         """
         self.engine = engine
         self.shelf = shelf
         self.sources = dict(sources)
         self.credentials = credentials
-        self.limits = limits
+        self.budget = budget
         self.visibility = visibility
         concepts = list(engine.concepts.values())
         tables = stepping.tables(concepts)
@@ -497,7 +511,7 @@ class Tools:
                 Attested Computation, a parameter is missing or
                 malformed, or its SQL or source cannot be found.
             groundwork.core.errors.Breach: A statement would write or
-                exceed a limit.
+                exceed a limit, or the caller's daily byte budget.
             groundwork.core.errors.Drift: A table the SQL reads is
                 gone; the message says the metric may be stale.
         """
@@ -519,11 +533,14 @@ class Tools:
         credentials = self.issue(principal)
         try:
             receipts = [
-                executor.run(
-                    script,
-                    parameters.used(bound, script),
-                    credentials,
-                    self.limits,
+                self.charge(
+                    principal,
+                    functools.partial(
+                        executor.run,
+                        script,
+                        parameters.used(bound, script),
+                        credentials,
+                    ),
                 )
                 for script in (computation, attester)
                 if script is not None
@@ -632,7 +649,8 @@ class Tools:
             groundwork.core.errors.Denial: The platform denied the
                 caller.
             groundwork.core.errors.Breach: The statement would write
-                or exceed a limit.
+                or exceed a limit, or on BigQuery the caller's daily
+                byte budget.
             groundwork.core.errors.Drift: What the statement names is
                 gone; the message says which concept may be stale.
         """
@@ -642,10 +660,53 @@ class Tools:
         self.guard(principal, source, target, statement)
         credentials = self.issue(principal)
         try:
-            return target.query(statement, credentials, self.limits)
+            if isinstance(target, (bigquery.Bigquery, parameters.Executor)):
+                return self.charge(
+                    principal,
+                    functools.partial(target.query, statement, credentials),
+                )
+            return target.query(statement, credentials, self.budget.limits)
         except errors.Drift as error:
             texts = (str(error), statement)
             raise self.drift(principal, error, source, texts) from error
+
+    def charge(
+        self,
+        principal: values.Principal,
+        run: Callable[[values.Limits], values.Receipt],
+    ) -> values.Receipt:
+        """Runs one BigQuery statement within the caller's daily budget.
+
+        The statement runs with the byte cap narrowed to what is left
+        of the caller's UTC day, as the tools' clock reads it, and the
+        bytes it billed are then charged to that day. A statement
+        that fails is charged nothing.
+
+        Args:
+            principal: The caller.
+            run: Runs the statement under the caps it is given.
+
+        Returns:
+            The statement's receipt.
+
+        Raises:
+            groundwork.core.errors.Breach: The caller's budget for the
+                day is spent, or the statement would bill more than
+                is left of it or the cap, or would write.
+        """
+        moment = self.engine.clock()
+        limits = self.budget.allow(principal, moment)
+        try:
+            receipt = run(limits)
+        except errors.Breach as error:
+            if limits.bytes < self.budget.limits.bytes:
+                raise errors.Breach(
+                    f"{error}; the daily byte budget leaves {limits.bytes}"
+                    " bytes today (UTC)"
+                ) from error
+            raise
+        self.budget.charge(principal, moment, receipt.billed)
+        return receipt
 
     def guard(
         self,

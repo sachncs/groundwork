@@ -126,6 +126,7 @@ from groundwork.release import gate
 from groundwork.release import plan as releases
 from groundwork.retrieval import search
 from groundwork.server import access
+from groundwork.server import budget as budgets
 from groundwork.server import directory as directories
 from groundwork.server import identity as callers
 from groundwork.server import oauth
@@ -1236,6 +1237,7 @@ def toolbox(
     found: Mapping[str, seams.Source],
     issuer: seams.Credentials | None,
     clock: Callable[[], datetime.datetime] = now,
+    counter: budgets.Meter | None = None,
 ) -> tools.Tools:
     """Builds the server's tools over the bundle.
 
@@ -1248,7 +1250,10 @@ def toolbox(
         bundle: The bundle.
         found: The sources, by name, BigQuery ones as Executors.
         issuer: Issues callers' credentials.
-        clock: Reads the current moment, for freshness.
+        clock: Reads the current moment, for freshness and for the
+            day a caller's BigQuery bytes are charged to.
+        counter: Counts each caller's billed BigQuery bytes, by day;
+            by default in this process's memory.
 
     Returns:
         The tools.
@@ -1261,7 +1266,7 @@ def toolbox(
         bundle,
         found,
         issuer if settings.server.expose else None,
-        config.limits(settings),
+        budgets.Budget(config.limits(settings), counter),
         visibility,
     )
 
