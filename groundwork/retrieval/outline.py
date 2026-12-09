@@ -20,6 +20,10 @@ an answer names and the columns of those tables it names; each answer
 is followed by the schema it reached for the first time (grown), and
 that text is charged like the answer.
 
+fit puts notes and the schema they reach into one budget: the
+evaluation fits every arm's context with it under "found", and the
+server fits the context it serves with it, so the two are the same.
+
 Nothing in an outline is read from anything but the tables it is
 handed and what the notes cover.
 
@@ -45,7 +49,7 @@ For example:
 
 import dataclasses
 import re
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 
 from groundwork.core import lineage
 from groundwork.core import values
@@ -56,6 +60,7 @@ FULL = "full"
 FOUND = "found"
 SCHEMAS = (FULL, FOUND)
 EVERY = "*"
+STEP = 16
 PLAIN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -307,3 +312,63 @@ def size(text: str) -> int:
         How many whitespace-separated tokens it holds.
     """
     return len(text.split())
+
+
+def fit(
+    show: Callable[[int], Sequence[notes.Note]],
+    assets: Sequence[values.Asset],
+    budget: int,
+) -> tuple[list[notes.Note], str]:
+    """Fits some notes and the schema they reach into one budget.
+
+    The notes are filled first at the whole budget; while they and
+    the schema they reach together run over it, the notes are filled
+    again at a budget smaller by what was run over. Since a smaller
+    fill can drop more than it had to, the limits between the one
+    that fits and the last that ran over are then halved down to
+    within STEP tokens, keeping the largest that fits.
+
+    Args:
+        show: Fills the notes within a limit of whitespace tokens,
+            returning them in the order they were taken.
+        assets: The tables the schema is drawn from.
+        budget: The most whitespace tokens the notes and the schema
+            may take together.
+
+    Returns:
+        The notes, in the order they were taken, and the schema they
+        reach, as drawn writes it; nothing when no notes fit.
+    """
+
+    def attempt(limit: int) -> tuple[list[notes.Note], str, int]:
+        """Fills the notes at one limit and draws their schema.
+
+        Args:
+            limit: The budget the notes are filled at.
+
+        Returns:
+            The notes, their schema, and how far both together run
+            over the whole budget.
+        """
+        taken = list(show(limit))
+        covered = frozenset().union(*(note.covers for note in taken))
+        reached = drawn(assets, covered)
+        spent = sum(note.size for note in taken) + size(reached)
+        return taken, reached, spent - budget
+
+    limit, above = budget, budget + 1
+    while True:
+        if limit <= 0:
+            return [], ""
+        taken, reached, over = attempt(limit)
+        if over <= 0:
+            break
+        above, limit = limit, limit - over
+    while above - limit > STEP:
+        middle = (limit + above) // 2
+        tried, found, over = attempt(middle)
+        if over <= 0:
+            taken, reached, limit = tried, found, middle
+        else:
+            above = middle
+    return taken, reached

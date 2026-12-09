@@ -2,6 +2,7 @@
 """Tests: the part of a schema a context shows, whole or as reached."""
 
 from groundwork.core import values
+from groundwork.retrieval import notes
 from groundwork.retrieval import outline
 
 CUSTOMERS = values.Asset(
@@ -103,3 +104,35 @@ def test_grown() -> None:
         'CREATE TABLE "order" (customer INTEGER, FOREIGN KEY (customer)'
         " REFERENCES customers (id));",
     ]
+
+
+def test_fit() -> None:
+    """Notes and the schema they reach fit one budget together."""
+    found = [
+        notes.Note(f"n{place}", "w " * 20, frozenset({column}))
+        for place, column in enumerate(
+            ("order.amount", "customers.name", "regions.label")
+        )
+    ]
+
+    def show(limit: int) -> list[notes.Note]:
+        """Takes the notes in order while they fit a limit.
+
+        Args:
+            limit: The most whitespace tokens the notes may take.
+
+        Returns:
+            The first notes that fit together.
+        """
+        return found[: max(limit, 0) // 20]
+
+    taken, drawn = outline.fit(show, ASSETS, 50)
+    assert [note.path for note in taken] == ["n0"]
+    assert drawn == outline.drawn(ASSETS, {"order.amount"})
+    for budget in range(0, 200, 7):
+        taken, drawn = outline.fit(show, ASSETS, budget)
+        spent = sum(note.size for note in taken) + outline.size(drawn)
+        assert spent <= budget
+    taken, drawn = outline.fit(show, ASSETS, 500)
+    assert len(taken) == 3 and len(drawn.splitlines()) == 3
+    assert outline.fit(show, ASSETS, 0) == ([], "")
