@@ -16,7 +16,11 @@ count what it has read:
 * expand: the concepts one concept links to;
 * values: the columns that hold a value a text names;
 * joins: the shortest join path that connects some tables;
-* check: whether a candidate query compiles, reading no row.
+* check: whether a candidate query compiles, reading no row;
+* context: the harness's own gathering for a question, run in one
+  call: the notes it fills, then the schema of the tables they reach
+  (see outline), both fitted into one budget as the evaluation fits
+  them.
 
 Every step that reads the bundle is handed the caller's view of it,
 and shows nothing the view hides: a hidden concept, a column or a
@@ -45,16 +49,18 @@ Typical use:
 
 import dataclasses
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 
 from groundwork.core import errors
 from groundwork.core import values
 from groundwork.retrieval import checker as checkers
 from groundwork.retrieval import harness as harnesses
 from groundwork.retrieval import notes
+from groundwork.retrieval import outline
 from groundwork.retrieval import terms
 
 LIMIT = 400
+BUDGET = 4000
 SHOWN = 10
 HITS = 50
 WORDS = 12
@@ -74,7 +80,7 @@ class Excerpt:
 
     Attributes:
         step: The step that answered: "search", "concept", "expand",
-            "values", "joins" or "check".
+            "values", "joins", "check" or "context".
         text: The compact text, its last line stating its tokens.
         tokens: The whitespace tokens the text takes, that line
             included.
@@ -266,6 +272,8 @@ class Steps:
         harness: The loop whose search, links, forms and lookup the
             steps share.
         binders: The concepts that bind each table, by its name.
+        assets: Each table, with the joins the graph knows from it
+            written as foreign keys (see relate).
     """
 
     def __init__(self, harness: harnesses.Harness) -> None:
@@ -281,6 +289,47 @@ class Steps:
                 self.binders.setdefault(concept.binding.name, []).append(
                     concept
                 )
+        keys = frozenset(
+            f"{asset.name}.{column.name}"
+            for asset in harness.scribe.assets.values()
+            for column in asset.columns
+            if column.key
+        )
+        self.assets = [
+            dataclasses.replace(asset, references=self.relate(name, keys))
+            for name, asset in harness.scribe.assets.items()
+        ]
+
+    def relate(
+        self, name: str, keys: Collection[str]
+    ) -> tuple[values.Reference, ...]:
+        """Writes the joins the graph knows of a table as foreign keys.
+
+        The graph keeps no direction for a join, so each is written
+        once, on the side whose column refers to the other's key:
+        on the table whose own column is no key when the other's
+        is, else on the table whose name sorts first.
+
+        Args:
+            name: The table's name.
+            keys: Every key column, as "<table>.<column>".
+
+        Returns:
+            A foreign key for each join written on this table, by
+            the name of the table it joins.
+        """
+        found = []
+        edges = self.harness.graph.edges.get(name, {})
+        for other, (left, right) in sorted(edges.items()):
+            if (right in keys, other) > (left in keys, name):
+                found.append(
+                    values.Reference(
+                        left.removeprefix(f"{name}."),
+                        other,
+                        right.removeprefix(f"{other}."),
+                    )
+                )
+        return tuple(found)
 
     def find(self, path: str, view: View) -> values.Concept:
         """Looks up a concept the caller may see.
@@ -372,6 +421,69 @@ class Steps:
         """
         found = self.binders.get(name, [])
         return bool(found) and all(view(concept) for concept in found)
+
+    def screen(self, view: View) -> View:
+        """Narrows a caller's view to what reaches no hidden table.
+
+        Args:
+            view: Reports whether the caller may see a concept.
+
+        Returns:
+            A view that admits a concept when the caller may see it
+            and every table its largest form speaks of, as shown
+            decides; a definition that reads a hidden table is
+            hidden with it.
+        """
+
+        def admits(concept: values.Concept) -> bool:
+            """Reports whether a concept and all it reaches are seen.
+
+            Args:
+                concept: Any concept.
+
+            Returns:
+                True when the caller may see it and its tables.
+            """
+            reached = outline.tables(self.harness.covers(concept.path))
+            return view(concept) and all(
+                self.shown(table, view) for table in reached
+            )
+
+        return admits
+
+    def context(
+        self, question: str, view: View = everyone, budget: int = BUDGET
+    ) -> Excerpt:
+        """Runs the harness for a question, in one call.
+
+        The harness gathers within the caller's screened view (see
+        screen): every concept is weighed, but only those the caller
+        sees, reaching only tables the caller sees, are filled. The
+        notes and the schema of the tables they reach are then
+        fitted into the budget together by outline.fit, the fit the
+        evaluation scores. A table is reached only by a note, so
+        the schema holds no table the caller does not see, and a
+        join only between tables it holds.
+
+        Args:
+            question: The question, in plain words.
+            view: Reports whether the caller may see a concept.
+            budget: The most whitespace tokens the excerpt may take,
+                its closing line included.
+
+        Returns:
+            The notes' text, in the order taken, then one compact
+            CREATE TABLE line for each table they reach, with its
+            key and its joins to the others.
+        """
+        screened = self.screen(view)
+        taken, drawn = outline.fit(
+            lambda limit: self.harness.gather(question, limit, screened).notes,
+            self.assets,
+            budget - CLOSING - CUT,
+        )
+        parts = [note.text for note in taken] + ([drawn] if drawn else [])
+        return bound("context", "\n\n".join(parts).splitlines(), budget)
 
     def search(
         self,

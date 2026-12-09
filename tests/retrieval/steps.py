@@ -117,6 +117,72 @@ def test_joins() -> None:
     assert secret.startswith("not found: customers")
 
 
+def test_context() -> None:
+    """Context fits the harness's notes and their schema together."""
+    walk = made()
+    found = walk.context(looped.QUESTION, budget=400)
+    lines = found.text.splitlines()
+    assert lines[-1] == f"[context: {found.tokens} tokens]"
+    assert found.tokens == notes.size(found.text) <= 400
+    assert "# Total spend" in found.text
+    assert (
+        "CREATE TABLE orders (id INTEGER, customer INTEGER, amount REAL,"
+        " PRIMARY KEY (id), FOREIGN KEY (customer) REFERENCES customers"
+        " (id));"
+    ) in lines
+    assert lines.index("# Total spend") < lines.index(
+        "CREATE TABLE audits (entry TEXT);"
+    )
+    small = walk.context(looped.QUESTION, budget=60)
+    assert small.tokens <= 60 and "CREATE TABLE" in small.text
+    assert walk.context("zzz qqq").text.startswith("nothing found")
+
+
+def test_hidden() -> None:
+    """A hidden table leaves no note, column or join in the context."""
+    walk = made()
+    seen = walk.context(looped.QUESTION, hidden, 400).text
+    assert "customers" not in seen and "segment" not in seen
+    assert "CREATE TABLE orders (" in seen and "FOREIGN KEY" not in seen
+
+    def secret(concept: values.Concept) -> bool:
+        """Hides the orders table.
+
+        Args:
+            concept: Any concept.
+
+        Returns:
+            False for the orders table's concept only.
+        """
+        return concept.path != "shop/orders"
+
+    alone = walk.context(looped.QUESTION, secret, 400).text
+    assert "orders" not in alone and "Total spend" not in alone
+    assert "CREATE TABLE customers (" in alone
+
+
+def test_relate() -> None:
+    """A join is written once, on the side that refers to a key."""
+    walk = made()
+    keys = {"customers.id", "orders.id"}
+    assert walk.relate("orders", keys) == (
+        values.Reference("customer", "customers", "id"),
+    )
+    assert not walk.relate("customers", keys)
+    assert walk.assets[1].references == walk.relate("orders", keys)
+    joined = [{"column": "entry", "target": "orders", "field": "amount"}]
+    loop = harness.Harness(
+        (*looped.CONCEPTS[:2], looped.table("audits", joined)),
+        looped.ASSETS,
+    )
+    plain = steps.Steps(loop)
+    assert plain.relate("audits", keys) == (
+        values.Reference("entry", "orders", "amount"),
+    )
+    assert plain.relate("orders", keys) == walk.relate("orders", keys)
+    assert plain.relate("audits", set()) == plain.relate("audits", keys)
+
+
 def test_check() -> None:
     """Check says whether a query compiles and names what it lacks."""
     with tempfile.TemporaryDirectory() as folder:
