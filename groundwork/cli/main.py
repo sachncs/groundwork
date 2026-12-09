@@ -851,6 +851,9 @@ def serve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
     """
     settings = settle(arguments)
     environ = environment(parts)
+    authority = parts.authority
+    if authority is None and wiring.issuing(settings):
+        authority = wiring.authority(settings, environ)
     found = wiring.executors(gather(settings, parts), parts.submit)
     kit = wiring.toolbox(
         settings,
@@ -858,10 +861,8 @@ def serve(arguments: argparse.Namespace, parts: wiring.Overrides) -> int:
         found,
         issuer(settings, parts),
         clock(parts),
+        parts.meter or wiring.meter(settings),
     )
-    authority = parts.authority
-    if authority is None and wiring.issuing(settings):
-        authority = wiring.authority(settings, environ)
     guard = wiring.authenticator(settings, authority, parts.directory, environ)
     app = wiring.application(settings, kit, authority, guard)
     if parts.serve is not None:

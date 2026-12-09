@@ -164,6 +164,7 @@ Every collection's facts are also audited by the pack's `checks.sql` after they 
 | `google` | block | see below | The server's own Google OAuth client. |
 | `vault` | block | see below | Where users' refresh tokens are kept, in user mode. |
 | `codes` | *word* | `codes` | The Firestore collection that records spent authorization codes, in user mode. |
+| `spending` | *word* | `spending` | The Firestore collection that counts the bytes each caller's BigQuery calls billed, by UTC day, in user mode, so every instance holds a caller to one `limits.budget`. |
 | `development` | block | see below | The one caller of every request, in service mode. |
 
 ### `server.limits`
@@ -174,7 +175,7 @@ The caps every data call obeys. All must be greater than 0, except `budget`, whi
 |---|---|---|---|
 | `rows` | whole number | `100` | Rows returned to a caller. |
 | `bytes` | whole number | `10737418240` (10 GiB) | Bytes one query may bill. |
-| `budget` | whole number | `107374182400` (100 GiB) | Bytes one caller's BigQuery queries and metrics may bill in one UTC day, all together. A call that would pass it is refused before it runs. `0` sets no daily limit. |
+| `budget` | whole number | `107374182400` (100 GiB) | Bytes one caller's BigQuery queries and metrics may bill in one UTC day, all together. A call that would pass it is refused before it runs. `0` sets no daily limit. In user mode the count is kept in the `server.spending` Firestore collection and shared by every instance; in the other modes each server process counts alone. See [security](security.md#guardrails-on-every-data-call). |
 | `window` | duration | `24h` | Longest time window of a log query. |
 | `entries` | whole number | `500` | Log entries returned. |
 | `size` | whole number | `1048576` (1 MiB) | Bytes read from one stored object. |
@@ -380,6 +381,7 @@ server:
     collection: tokens
     key: projects/acme/locations/global/keyRings/gw/cryptoKeys/tokens
   codes: codes
+  spending: spending
   development: {enabled: false}
 
 watch:

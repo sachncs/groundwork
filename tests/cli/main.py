@@ -6,6 +6,7 @@ import datetime
 import json
 import pathlib
 import tempfile
+import time
 from collections.abc import Iterator, Sequence
 from typing import Any
 
@@ -23,6 +24,8 @@ from groundwork.documents import ledger
 from groundwork.evaluation import report
 from groundwork.evaluation.arms import agent
 from groundwork.release import archive
+from groundwork.server import budget
+from groundwork.server import oauth
 from groundwork.settings import config
 from tests.build import fakes as building
 from tests.cli import fakes
@@ -711,6 +714,52 @@ def test_serve(folder: pathlib.Path) -> None:
     )
     assert run(folder, "serve", parts=parts) == 0
     assert isinstance(apps[0], starlette.applications.Starlette)
+
+
+def test_spending(
+    folder: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Serve counts bytes with the meter it is given, or chooses one.
+
+    Args:
+        folder: The test's folder.
+        monkeypatch: Replaces the Firestore meter's factory.
+    """
+    fakes.settings(folder, access={"mode": "user"})
+    serving.catalog(folder / "bundle")
+    asked: list[str] = []
+
+    def counter(name: str, project: str | None = None) -> Any:
+        """Records the collection serve would count in.
+
+        Args:
+            name: The collection's name.
+            project: The project.
+
+        Returns:
+            An in-memory meter.
+        """
+        del project  # Unused: no deploy block is configured.
+        asked.append(name)
+        return budget.Memory()
+
+    monkeypatch.setattr(budget, "collection", counter)
+    identity = oauth.Config(
+        url="http://localhost:8080", secret="s" * 32, client="client"
+    )
+    apps: list[Any] = []
+    parts = wiring.Overrides(
+        sources={},
+        credentials=serving.Issuer(),
+        environ={},
+        serve=apps.append,
+        authority=oauth.Authority(identity, None, None, time.time),
+    )
+    assert run(folder, "serve", parts=parts) == 0
+    assert asked == ["spending"]
+    given = dataclasses.replace(parts, meter=budget.Memory())
+    assert run(folder, "serve", parts=given) == 0
+    assert asked == ["spending"] and len(apps) == 2
 
 
 def test_stdio(folder: pathlib.Path) -> None:

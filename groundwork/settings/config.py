@@ -493,6 +493,8 @@ class Server(pydantic.BaseModel, extra="forbid", frozen=True):
         vault: Where users' refresh tokens are kept.
         codes: The Firestore collection that spends each
             authorization code once.
+        spending: The Firestore collection that counts each caller's
+            billed BigQuery bytes by day, in user mode.
         development: The caller of every request, in service mode.
     """
 
@@ -505,6 +507,7 @@ class Server(pydantic.BaseModel, extra="forbid", frozen=True):
     google: Google = Google()
     vault: Vault = Vault()
     codes: Word = "codes"
+    spending: Word = "spending"
     development: Development = Development()
 
 

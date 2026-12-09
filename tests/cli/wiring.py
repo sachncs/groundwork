@@ -43,6 +43,7 @@ from groundwork.evaluation.runners import local
 from groundwork.evolve import classify
 from groundwork.packs import redaction
 from groundwork.release import gate
+from groundwork.server import budget
 from groundwork.server import directory
 from groundwork.server import identity as callers
 from groundwork.server import oauth
@@ -891,6 +892,36 @@ def test_spent(monkeypatch: pytest.MonkeyPatch) -> None:
     found = wiring.authority(settings, fakes.ENVIRON, keeper())
     assert found.spent is not None and found.spent.store is ledger
     assert asked == [("codes", "acme")]
+
+
+def test_meter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """User mode counts bytes in Firestore; the others in memory.
+
+    Args:
+        monkeypatch: Replaces the Firestore factory.
+    """
+    asked: list[Any] = []
+    counted = budget.Memory()
+    monkeypatch.setattr(budget, "collection", remember(asked, counted))
+    assert wiring.meter(delegation()) is counted
+    deployed = settle(
+        access={"mode": "user"},
+        server={**SERVER, "spending": "bytes"},
+        deploy=fakes.DEPLOY,
+    )
+    assert wiring.meter(deployed) is counted
+    assert asked == [("spending", None), ("bytes", "acme")]
+    assert isinstance(wiring.meter(loopback()), budget.Memory)
+    grouped = settle(access={"mode": "group", "groups": fakes.GROUPS})
+    assert isinstance(wiring.meter(grouped), budget.Memory)
+    assert len(asked) == 2
+    with tempfile.TemporaryDirectory() as folder:
+        shelf = serving.catalog(pathlib.Path(folder))
+        kit = wiring.toolbox(settle(), shelf, {}, None, counter=counted)
+        assert kit.budget.meter is counted
+        assert kit.budget.limits.budget == 100 * 1024**3
+        alone = wiring.toolbox(settle(), shelf, {}, None)
+        assert isinstance(alone.budget.meter, budget.Memory)
 
 
 def test_packs() -> None:

@@ -244,6 +244,8 @@ class Overrides:
             stdout log.
         speaker: Takes the solving model's turns with tools for the
             agent arm of solve, instead of ADK on models.agent.
+        meter: Counts each caller's billed BigQuery bytes for serve,
+            instead of the one wiring.meter chooses.
     """
 
     sources: Mapping[str, seams.Source] | None = None
@@ -273,6 +275,7 @@ class Overrides:
     models: Writers | None = None
     drift: seams.Source | None = None
     speaker: speakers.Speak | None = None
+    meter: budgets.Meter | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1269,6 +1272,27 @@ def toolbox(
         budgets.Budget(config.limits(settings), counter),
         visibility,
     )
+
+
+def meter(settings: config.Config) -> budgets.Meter:
+    """Chooses where serve counts each caller's billed BigQuery bytes.
+
+    In user mode, where the spent authorization codes are already
+    kept in Firestore, the count is kept there too, in the
+    server.spending collection, so every instance holds a caller to
+    one budget. In the other modes it is kept in this process's
+    memory, so each instance holds a caller to the budget alone.
+
+    Args:
+        settings: The configuration.
+
+    Returns:
+        The meter.
+    """
+    if settings.access.mode != "user":
+        return budgets.Memory()
+    project = settings.deploy.project if settings.deploy else None
+    return budgets.collection(settings.server.spending, project)
 
 
 def authority(
