@@ -132,6 +132,37 @@ class Sketcher(Protocol):
 
 
 @runtime_checkable
+class Sampler(Protocol):
+    """A source that can read a sample of its text columns' values.
+
+    It is a seam beside Source, as Sketcher is, so a source opts in
+    to it by having a samples method; one that holds no columns, such
+    as a log, does not.
+
+    Contract:
+        samples reads values only and is deterministic for an
+        unchanged asset. It never reads a sensitive column or a
+        restricted asset. For each text column (see texts.textual) it
+        gives at most limit distinct non-null values, each at most
+        texts.LONGEST characters long, sorted.
+    """
+
+    def samples(
+        self, asset: values.Asset, limit: int
+    ) -> Mapping[str, Sequence[str]]:
+        """Reads the distinct short values of each text column.
+
+        Args:
+            asset: An asset returned by survey.
+            limit: The most distinct values read per column.
+
+        Returns:
+            The sorted values of each column sampled, by its name.
+        """
+        ...
+
+
+@runtime_checkable
 class Writer(Protocol):
     """A language model that writes text for build, evolve and agents.
 

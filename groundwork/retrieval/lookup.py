@@ -39,11 +39,11 @@ from collections.abc import Iterable, Mapping, Sequence
 
 from groundwork.core import errors
 from groundwork.core import seams
+from groundwork.core import texts
 from groundwork.core import values
 from groundwork.retrieval import terms
 
 LIMIT = 2000
-LONGEST = 60
 SPAN = 4
 SHORTEST = 3
 DICTIONARY = "dictionary"
@@ -51,7 +51,6 @@ DATABASE = "database"
 LISTED = re.compile(r"Values:\s*(.*)$", re.IGNORECASE)
 SPLIT = re.compile(r"[;,|()=]|\s:\s|:\s|\s-\s|\bor\b|\band\b")
 TOKEN = re.compile(r"[A-Za-z0-9][\w\-/.'&]*[\w]|[A-Za-z0-9]")
-TEXTS = ("char", "text", "clob", "string", "")
 SAMPLE = (
     "SELECT DISTINCT {column} FROM {table} WHERE {column} IS NOT NULL"
     " AND typeof({column}) = 'text' AND length({column}) <= {longest}"
@@ -122,19 +121,6 @@ def listed(description: str) -> list[str]:
     ]
 
 
-def textual(column: values.Column) -> bool:
-    """Reports whether a column may hold text values.
-
-    Args:
-        column: The column.
-
-    Returns:
-        True when its declared type names text, or it declares none.
-    """
-    kind = column.kind.lower()
-    return any(word in kind for word in TEXTS[:-1]) or not kind
-
-
 def listings(
     assets: Iterable[values.Asset],
 ) -> list[tuple[str, list[str], str]]:
@@ -160,9 +146,9 @@ def samples(
     """Reads a sample of the distinct short values of each text column.
 
     Each text column is read once, for at most limit distinct values
-    of at most LONGEST characters. A sensitive column is never read,
-    and a column the source refuses, fails or runs out of time to
-    read is skipped.
+    of at most texts.LONGEST characters. A sensitive column is never
+    read, and a column the source refuses, fails or runs out of time
+    to read is skipped.
 
     Args:
         source: The source, read-only.
@@ -179,12 +165,12 @@ def samples(
     skipped = {}
     for asset in assets:
         for column in asset.columns:
-            if column.sensitive or not textual(column):
+            if column.sensitive or not texts.textual(column):
                 continue
             statement = SAMPLE.format(
                 column=quote(column.name),
                 table=quote(asset.name),
-                longest=LONGEST,
+                longest=texts.LONGEST,
             )
             name = f"{asset.name}.{column.name}"
             try:

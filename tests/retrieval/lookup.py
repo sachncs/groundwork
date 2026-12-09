@@ -148,9 +148,6 @@ def test_listed() -> None:
         "other",
     ]
     assert lookup.listed("No list here") == []
-    assert lookup.textual(values.Column("a", "VARCHAR(20)"))
-    assert lookup.textual(values.Column("a", ""))
-    assert not lookup.textual(values.Column("a", "REAL"))
     assert lookup.quote('a"b') == '"a""b"'
 
 
