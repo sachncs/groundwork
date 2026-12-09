@@ -233,6 +233,10 @@ def test_query() -> None:
         assert platform.log == [("SELECT 7", "credentials:ada@example.com")]
         with pytest.raises(errors.Invalid, match="no source named"):
             kit.query(ADA, "nowhere", "SELECT 1")
+        assert isinstance(kit.sources["warehouse"], parameters.Executor)
+        with pytest.raises(errors.Denial, match="not found"):
+            kit.query(ADA, "warehouse", "SELECT * FROM acme.hr.salaries")
+        assert platform.log[-1][0] == "SELECT 7"
 
 
 def test_ungranted() -> None:
@@ -399,7 +403,7 @@ def test_failed() -> None:
         kit, _, meter = budgeted(pathlib.Path(folder), 100, jobs)
         with pytest.raises(errors.Drift):
             kit.metric(ADA, "metrics/pat", GIVEN)
-        with pytest.raises(errors.Breach, match="SELECT or WITH"):
+        with pytest.raises(errors.Breach, match="read-only query"):
             kit.query(ADA, "warehouse", "DELETE FROM t")
         assert not meter.counts
 
@@ -548,10 +552,11 @@ def test_steps() -> None:
             "SELECT name FROM sqlite_master",
             "SELECT * FROM orders",
             "WITH c AS (SELECT 1) SELECT * FROM c JOIN secrets",
-            "SELECT 1; SELECT 2",
         ):
             with pytest.raises(errors.Denial):
                 kit.check(ADA, "shop", hidden)
+        with pytest.raises(errors.Breach, match="read-only query"):
+            kit.check(ADA, "shop", "SELECT 1; SELECT 2")
         with pytest.raises(errors.Denial, match="sqlite_master"):
             kit.query(ADA, "shop", "SELECT name FROM sqlite_master")
         named = "WITH c AS (SELECT id FROM customers) SELECT * FROM c"

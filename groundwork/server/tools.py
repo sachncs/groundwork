@@ -721,8 +721,9 @@ class Tools:
         missing, in the words a missing table gets. A SQLite source
         has no credentials of its own behind the server, so on one
         every table read must be bound to concepts the caller sees.
-        A BigQuery source runs as the caller, so a table no concept
-        binds is left to the platform's access control. SQL that
+        A BigQuery source, bare or wrapped to run parameterized
+        statements, runs as the caller, so a table no concept binds is
+        left to the platform's access control. SQL that
         does not parse as one query is refused on both; a statement
         for any other source is not SQL and is not read here.
 
@@ -733,9 +734,13 @@ class Tools:
             statement: The statement.
 
         Raises:
+            groundwork.core.errors.Breach: The statement is not one
+                query that parses.
             groundwork.core.errors.Denial: The statement reads a
-                table the caller may not see, or does not parse.
+                table the caller may not see.
         """
+        if isinstance(target, parameters.Executor):
+            target = target.source
         if isinstance(target, sqlite.Sqlite):
             dialect, closed = target.dialect, True
         elif isinstance(target, bigquery.Bigquery):
@@ -745,7 +750,9 @@ class Tools:
         try:
             tree = lineage.parse(statement, dialect)
         except errors.Invalid as error:
-            raise errors.Denial(str(error)) from error
+            raise errors.Breach(
+                f"only one read-only query may run: {error}"
+            ) from error
         catalog = lineage.Catalog(
             {
                 name: ()
